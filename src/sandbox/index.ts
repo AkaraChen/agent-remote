@@ -1,0 +1,538 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  getAvailableBackends,
+  getPlatformSupport,
+  policy,
+  run as mxcRun,
+  spawn as mxcSpawn,
+  type AvailableBackend,
+  type ContainerRequest,
+  type Containment,
+  type ExecutionResult,
+  type FilesystemPolicy,
+  type MxcProcess,
+  type NetworkPolicy,
+  type PlatformSupport,
+} from "@microsoft/mxc-sdk/v1";
+import type { AgentPlacement } from "../contracts/index.ts";
+import { startAntiLanProxy, type AntiLanProxyServer } from "../network/anti-lan-proxy.ts";
+import { FORBIDDEN_EGRESS_CIDRS } from "../network/ip-guard.ts";
+import { ensureNativeAssetsExtracted } from "../runtime/native-assets.ts";
+
+export type SandboxNetworkMode = "none" | "public-only";
+
+export class SandboxPlacementError extends Error {
+  readonly code = "SANDBOX_PLACEMENT_FORBIDDEN";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "SandboxPlacementError";
+  }
+}
+
+export class SandboxCapabilityError extends Error {
+  readonly code = "SANDBOX_CAPABILITY_UNAVAILABLE";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "SandboxCapabilityError";
+  }
+}
+
+/**
+ * Enforces the hard placement invariant:
+ * - `"inside"` sandbox is ONLY allowed when a static API key is configured.
+ * - Subscription-authenticated agents MUST ALWAYS run `"outside"` the sandbox.
+ */
+export function assertPlacementAllowed(params: {
+  placement: AgentPlacement;
+  hasStaticApiKey: boolean;
+}): void {
+  if (params.placement === "inside" && !params.hasStaticApiKey) {
+    throw new SandboxPlacementError(
+      'Agent placement "inside" requires a configured static API key. Subscription-authenticated agents must run "outside" the sandbox.',
+    );
+  }
+}
+
+export interface SandboxCapabilities {
+  platform: NodeJS.Platform;
+  support: PlatformSupport;
+  backends: AvailableBackend[];
+  canEnforceNoneNetwork: boolean;
+  canEnforcePublicOnlyNetwork: boolean;
+  publicOnlyUnavailableReason: string | null;
+}
+
+export function probeSandboxCapabilities(): SandboxCapabilities {
+  ensureNativeAssetsExtracted();
+  const support = getPlatformSupport();
+  const backends = getAvailableBackends();
+  const platform = process.platform;
+
+  const canEnforceNoneNetwork = support.isSupported && support.availableMethods.length > 0;
+
+  let canEnforcePublicOnlyNetwork = false;
+  let publicOnlyUnavailableReason: string | null = null;
+
+  if (!support.isSupported || support.availableMethods.length === 0) {
+    publicOnlyUnavailableReason =
+      support.reason || "No supported MXC sandbox backend is available on this host.";
+  } else if (platform === "linux") {
+    const bwNet = support.bubblewrapNetwork;
+    if (bwNet?.proxyEnforcement === "supported") {
+      canEnforcePublicOnlyNetwork = true;
+    } else {
+      const details = bwNet?.warnings?.join("; ") || "slirp4netns / private network namespace unavailable";
+      publicOnlyUnavailableReason = `Linux bubblewrap cannot enforce "public-only" network isolation on this host: ${details}`;
+    }
+  } else if (platform === "win32") {
+    canEnforcePublicOnlyNetwork = support.availableMethods.includes("processcontainer");
+    if (!canEnforcePublicOnlyNetwork) {
+      publicOnlyUnavailableReason =
+        "Windows processcontainer backend is required for public-only network enforcement.";
+    }
+  } else if (platform === "darwin") {
+    canEnforcePublicOnlyNetwork = support.availableMethods.includes("seatbelt");
+    if (!canEnforcePublicOnlyNetwork) {
+      publicOnlyUnavailableReason =
+        "macOS seatbelt backend is required for public-only network enforcement.";
+    }
+  } else {
+    publicOnlyUnavailableReason = `Unsupported platform for public-only network enforcement: ${platform}`;
+  }
+
+  return {
+    platform,
+    support,
+    backends,
+    canEnforceNoneNetwork,
+    canEnforcePublicOnlyNetwork,
+    publicOnlyUnavailableReason,
+  };
+}
+
+const SYSTEM_READONLY_CANDIDATES_POSIX = [
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/etc/resolv.conf",
+  "/etc/ssl",
+  "/etc/ca-certificates",
+  "/etc/alternatives",
+  "/etc/ld.so.cache",
+  "/etc/ld.so.conf",
+  "/etc/ld.so.conf.d",
+];
+
+const DEFAULT_SENSITIVE_HOME_SUBDIRS = [".ssh", ".aws", ".gnupg", ".config"];
+
+function dedupeExistingPaths(paths: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const candidate of paths) {
+    if (!candidate) continue;
+    const resolved = path.resolve(candidate);
+    if (seen.has(resolved)) continue;
+    try {
+      if (fs.existsSync(resolved)) {
+        seen.add(resolved);
+        result.push(resolved);
+      }
+    } catch {
+      // Ignore unreadable paths
+    }
+  }
+  return result;
+}
+
+export interface BuildSandboxFilesystemPolicyOptions {
+  workspaceRoot: string;
+  sessionTempDir: string;
+  extraReadonlyPaths?: readonly string[];
+  extraDeniedPaths?: readonly string[];
+}
+
+export function buildSandboxFilesystemPolicy(
+  options: BuildSandboxFilesystemPolicyOptions,
+): FilesystemPolicy {
+  const workspaceRoot = path.resolve(options.workspaceRoot);
+  const sessionTempDir = path.resolve(options.sessionTempDir);
+
+  const readwritePaths = Array.from(new Set([workspaceRoot, sessionTempDir]));
+  const readwriteSet = new Set(readwritePaths);
+
+  const homeDir = os.homedir();
+  const defaultDeniedCandidates = DEFAULT_SENSITIVE_HOME_SUBDIRS.map((sub) =>
+    path.join(homeDir, sub),
+  );
+  const deniedPaths = dedupeExistingPaths([
+    ...defaultDeniedCandidates,
+    ...(options.extraDeniedPaths ?? []),
+  ]).filter((p) => !readwriteSet.has(p));
+  const deniedSet = new Set(deniedPaths);
+
+  const toolsPolicy = policy.filesystem.getAvailableToolsPolicy();
+  const systemCandidates =
+    process.platform === "win32" ? [] : SYSTEM_READONLY_CANDIDATES_POSIX;
+
+  const readonlyPaths = dedupeExistingPaths([
+    ...toolsPolicy.readonlyPaths,
+    ...systemCandidates,
+    ...(options.extraReadonlyPaths ?? []),
+  ]).filter((p) => !readwriteSet.has(p) && !deniedSet.has(p));
+
+  return {
+    readwritePaths,
+    readonlyPaths,
+    deniedPaths,
+    clearPolicyOnExit: true,
+  };
+}
+
+export interface BuildSandboxNetworkPolicyOptions {
+  mode: SandboxNetworkMode;
+  platform?: NodeJS.Platform;
+  support?: PlatformSupport;
+  /** Anti-LAN proxy URL used for Seatbelt or proxy-enforced backends. */
+  proxyUrl?: string;
+}
+
+/**
+ * Constructs a fail-closed MXC V1 `NetworkPolicy`.
+ * Throws `SandboxCapabilityError` if the host cannot enforce `"public-only"`
+ * without silently degrading to shared host networking.
+ */
+export function buildSandboxNetworkPolicy(
+  options: BuildSandboxNetworkPolicyOptions,
+): NetworkPolicy {
+  if (options.mode === "none") {
+    return {
+      egress: { default: "deny" },
+      ingress: { default: "deny", hostLoopback: "deny" },
+    };
+  }
+
+  const platform = options.platform ?? process.platform;
+  const support = options.support ?? probeSandboxCapabilities().support;
+
+  if (!support.isSupported || support.availableMethods.length === 0) {
+    throw new SandboxCapabilityError(
+      support.reason || 'Cannot enforce "public-only" network policy: no supported sandbox backend.',
+    );
+  }
+
+  if (platform === "linux") {
+    if (support.bubblewrapNetwork?.proxyEnforcement !== "supported") {
+      const reasons =
+        support.bubblewrapNetwork?.warnings?.join("; ") ||
+        "slirp4netns / unprivileged network namespace enforcement is unavailable";
+      throw new SandboxCapabilityError(
+        `Fail-closed: Linux host cannot enforce "public-only" network isolation (${reasons}).`,
+      );
+    }
+
+    return {
+      egress: {
+        default: "allow",
+        deny: [
+          {
+            to: FORBIDDEN_EGRESS_CIDRS.map((cidr) => ({ cidr })),
+          },
+        ],
+      },
+      ingress: { default: "deny", hostLoopback: "deny" },
+      ...(options.proxyUrl ? { runtimeConfig: { networkProxy: options.proxyUrl } } : {}),
+    };
+  }
+
+  if (platform === "win32") {
+    if (!support.availableMethods.includes("processcontainer")) {
+      throw new SandboxCapabilityError(
+        'Fail-closed: Windows processcontainer backend is unavailable for "public-only" policy.',
+      );
+    }
+    return {
+      egress: {
+        default: "allow",
+        deny: [
+          {
+            to: FORBIDDEN_EGRESS_CIDRS.map((cidr) => ({ cidr })),
+          },
+        ],
+      },
+      ingress: { default: "deny", hostLoopback: "deny" },
+    };
+  }
+
+  if (platform === "darwin") {
+    if (!support.availableMethods.includes("seatbelt")) {
+      throw new SandboxCapabilityError(
+        'Fail-closed: macOS seatbelt backend is unavailable for "public-only" policy.',
+      );
+    }
+    if (!options.proxyUrl) {
+      throw new SandboxCapabilityError(
+        'Fail-closed: macOS seatbelt "public-only" mode requires an anti-LAN proxyUrl.',
+      );
+    }
+    return {
+      egress: { default: "deny" },
+      ingress: { default: "deny", hostLoopback: "deny" },
+      runtimeConfig: { networkProxy: options.proxyUrl },
+    };
+  }
+
+  throw new SandboxCapabilityError(
+    `Fail-closed: unsupported platform "${platform}" for "public-only" network enforcement.`,
+  );
+}
+
+export function buildSandboxEnvironment(options: {
+  sessionTempDir: string;
+  extraEnv?: Record<string, string>;
+}): Record<string, string> {
+  const safePath =
+    process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  return {
+    PATH: safePath,
+    HOME: path.resolve(options.sessionTempDir),
+    TMPDIR: path.resolve(options.sessionTempDir),
+    LANG: process.env.LANG ?? "C.UTF-8",
+    TERM: process.env.TERM ?? "xterm-256color",
+    ...options.extraEnv,
+  };
+}
+
+export interface SandboxExecutionOptions {
+  command: string;
+  workspaceRoot: string;
+  workingDirectory?: string;
+  sessionTempDir?: string;
+  networkMode?: SandboxNetworkMode;
+  timeoutMs?: number;
+  extraEnv?: Record<string, string>;
+  extraReadonlyPaths?: readonly string[];
+  extraDeniedPaths?: readonly string[];
+  containment?: Containment;
+  signal?: AbortSignal;
+  /** Optional platform support override (primarily for tests). */
+  platformSupport?: PlatformSupport;
+  /** Optional explicit proxy URL (otherwise started automatically when needed). */
+  proxyUrl?: string;
+}
+
+export function buildSandboxContainerRequest(
+  options: SandboxExecutionOptions & { sessionTempDir: string },
+): ContainerRequest {
+  const workspaceRoot = path.resolve(options.workspaceRoot);
+  const workingDirectory = options.workingDirectory
+    ? path.resolve(options.workingDirectory)
+    : workspaceRoot;
+
+  const filesystem = buildSandboxFilesystemPolicy({
+    workspaceRoot,
+    sessionTempDir: options.sessionTempDir,
+    extraReadonlyPaths: options.extraReadonlyPaths,
+    extraDeniedPaths: options.extraDeniedPaths,
+  });
+
+  const network = buildSandboxNetworkPolicy({
+    mode: options.networkMode ?? "none",
+    support: options.platformSupport,
+    proxyUrl: options.proxyUrl,
+  });
+
+  const environment = buildSandboxEnvironment({
+    sessionTempDir: options.sessionTempDir,
+    extraEnv: options.extraEnv,
+  });
+
+  return {
+    command: options.command,
+    workingDirectory,
+    filesystem,
+    network,
+    environment,
+    inheritDefaultEnvironment: false,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.containment ? { containment: options.containment } : { containment: { type: "process" } }),
+  };
+}
+
+export interface SpawnedSandboxProcess {
+  readonly process: MxcProcess;
+  readonly sessionTempDir: string;
+  wait(): Promise<{ exitCode: number; timedOut: boolean }>;
+  kill(): void;
+  dispose(): Promise<void>;
+}
+
+/**
+ * Spawns a command inside an MXC sandbox with `AbortSignal` cancellation and
+ * deterministic cleanup (`dispose()`).
+ */
+export async function spawnInSandbox(
+  options: SandboxExecutionOptions,
+): Promise<SpawnedSandboxProcess> {
+  ensureNativeAssetsExtracted();
+
+  const createdTempDir = !options.sessionTempDir;
+  const sessionTempDir =
+    options.sessionTempDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "agent-remote-sandbox-"));
+  fs.mkdirSync(sessionTempDir, { recursive: true, mode: 0o700 });
+
+  let managedProxy: AntiLanProxyServer | null = null;
+  let proxyUrl = options.proxyUrl;
+
+  try {
+    const networkMode = options.networkMode ?? "none";
+    if (networkMode === "public-only" && process.platform === "darwin" && !proxyUrl) {
+      managedProxy = await startAntiLanProxy();
+      proxyUrl = managedProxy.url;
+    }
+
+    const request = buildSandboxContainerRequest({
+      ...options,
+      sessionTempDir,
+      proxyUrl,
+    });
+
+    if (options.signal?.aborted) {
+      throw new Error("Sandbox execution aborted before launch.");
+    }
+
+    const child = await mxcSpawn(request);
+
+    let disposed = false;
+    const onAbort = () => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore if already exited
+      }
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const dispose = async () => {
+      if (disposed) return;
+      disposed = true;
+      options.signal?.removeEventListener("abort", onAbort);
+      try {
+        child.dispose();
+      } catch {
+        // Ignore double-dispose
+      }
+      if (managedProxy) {
+        await managedProxy.close().catch(() => {});
+        managedProxy = null;
+      }
+      if (createdTempDir) {
+        fs.rmSync(sessionTempDir, { recursive: true, force: true });
+      }
+    };
+
+    return {
+      process: child,
+      sessionTempDir,
+      wait: () => child.wait(),
+      kill: () => child.kill(),
+      dispose,
+    };
+  } catch (err) {
+    if (managedProxy) {
+      await managedProxy.close().catch(() => {});
+    }
+    if (createdTempDir) {
+      fs.rmSync(sessionTempDir, { recursive: true, force: true });
+    }
+    throw err;
+  }
+}
+
+/**
+ * Runs a command to completion inside an MXC sandbox and captures stdout/stderr/exitCode.
+ * Uses `mxc.spawn` when an `AbortSignal` is supplied so cancellation kills the sandbox
+ * process immediately; otherwise delegates directly to `mxc.run`.
+ */
+export async function runInSandbox(options: SandboxExecutionOptions): Promise<ExecutionResult> {
+  ensureNativeAssetsExtracted();
+
+  if (options.signal) {
+    const spawned = await spawnInSandbox(options);
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    const outStream = spawned.process.standardOutput;
+    const errStream = spawned.process.standardError;
+
+    const collectStream = (
+      stream: NodeJS.ReadableStream | null,
+      target: Buffer[],
+    ): Promise<void> =>
+      new Promise((resolve) => {
+        if (!stream) {
+          resolve();
+          return;
+        }
+        stream.on("data", (chunk: Buffer | string) => {
+          target.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+        });
+        stream.once("end", () => resolve());
+        stream.once("error", () => resolve());
+      });
+
+    try {
+      const [waitResult] = await Promise.all([
+        spawned.wait(),
+        collectStream(outStream, stdoutChunks),
+        collectStream(errStream, stderrChunks),
+      ]);
+      return {
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        exitCode: waitResult.exitCode,
+        timedOut: waitResult.timedOut,
+        warnings: [...spawned.process.warnings],
+        outputMetadata: spawned.process.outputMetadata,
+      };
+    } finally {
+      await spawned.dispose();
+    }
+  }
+
+  const createdTempDir = !options.sessionTempDir;
+  const sessionTempDir =
+    options.sessionTempDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "agent-remote-sandbox-"));
+  fs.mkdirSync(sessionTempDir, { recursive: true, mode: 0o700 });
+
+  let managedProxy: AntiLanProxyServer | null = null;
+  let proxyUrl = options.proxyUrl;
+
+  try {
+    const networkMode = options.networkMode ?? "none";
+    if (networkMode === "public-only" && process.platform === "darwin" && !proxyUrl) {
+      managedProxy = await startAntiLanProxy();
+      proxyUrl = managedProxy.url;
+    }
+
+    const request = buildSandboxContainerRequest({
+      ...options,
+      sessionTempDir,
+      proxyUrl,
+    });
+
+    return await mxcRun(request);
+  } finally {
+    if (managedProxy) {
+      await managedProxy.close().catch(() => {});
+    }
+    if (createdTempDir) {
+      fs.rmSync(sessionTempDir, { recursive: true, force: true });
+    }
+  }
+}
