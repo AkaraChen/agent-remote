@@ -7,12 +7,13 @@
     "agent-remote": "./src/cli/index.ts"
   },
   "scripts": {
+    "postinstall": "bun install --cwd web",
     "dev": "bun run src/cli/index.ts serve",
-    "web:build": "bun run --cwd web build && bun run scripts/embed-web-dist.ts",
+    "web:build": "bun run --cwd web build",
     "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
     "lint": "oxlint src test web/src",
     "test": "bun test",
-    "compile": "bun run web:build && bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote",
+    "compile": "bun run scripts/compile.ts",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {

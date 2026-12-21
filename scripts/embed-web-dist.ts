@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const WEB_DIST_DIR = path.join(REPO_ROOT, "web", "dist");
-const OUTPUT_FILE = path.join(REPO_ROOT, "src", "web", "embedded-assets.gen.ts");
+export const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+export const WEB_DIST_DIR = path.join(REPO_ROOT, "web", "dist");
+export const EMBEDDED_ASSETS_FILE = path.join(REPO_ROOT, "src", "web", "embedded-assets.gen.ts");
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -23,7 +23,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-function getContentType(filePath: string): string {
+export function getContentType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
   return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
@@ -44,7 +44,7 @@ function walkFiles(dir: string): string[] {
   return results.sort();
 }
 
-function generate(): void {
+export function generateEmbeddedWebAssets(): number {
   const files = walkFiles(WEB_DIST_DIR);
   const imports: string[] = [];
   const entries: string[] = [];
@@ -79,11 +79,14 @@ function generate(): void {
     "",
   ];
 
-  fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
-  fs.writeFileSync(OUTPUT_FILE, lines.join("\n"), "utf8");
+  fs.mkdirSync(path.dirname(EMBEDDED_ASSETS_FILE), { recursive: true });
+  fs.writeFileSync(EMBEDDED_ASSETS_FILE, lines.join("\n"), "utf8");
   console.info(
-    `[embed-web-dist] Generated ${path.relative(REPO_ROOT, OUTPUT_FILE)} with ${files.length} asset(s).`,
+    `[embed-web-dist] Generated ${path.relative(REPO_ROOT, EMBEDDED_ASSETS_FILE)} with ${files.length} asset(s).`,
   );
+  return files.length;
 }
 
-generate();
+if (import.meta.main) {
+  generateEmbeddedWebAssets();
+}

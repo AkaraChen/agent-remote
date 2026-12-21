@@ -66,7 +66,7 @@ const happyWindow = new Window({ url: "http://localhost:3000" });
 }
 
 const { createMemoryHistory } = await import("@tanstack/react-router");
-const { cleanup, fireEvent, render, screen, waitFor, within } = await import(
+const { act, cleanup, fireEvent, render, screen, waitFor, within } = await import(
   "@testing-library/react"
 );
 const { createAuth } = await import("../../../src/auth/index.ts");
@@ -321,6 +321,12 @@ describe("Web UI + Hono RPC integration", () => {
       expect(screen.getByLabelText("API Key（只写不回显）")).toBeTruthy();
     });
 
+    // Submitting empty API Key on first-time configuration must show inline validation error
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => {
+      expect(screen.getByText("首次配置请输入静态 API Key")).toBeTruthy();
+    });
+
     fireEvent.change(screen.getByLabelText("API Key（只写不回显）"), {
       target: { value: "sk-ant-api03-test-secret-9876" },
     });
@@ -374,7 +380,9 @@ describe("Web UI + Hono RPC integration", () => {
     });
 
     // Direct navigation to /admin/users as non-admin must redirect to /connect
-    history.push("/admin/users");
+    await act(async () => {
+      history.push("/admin/users");
+    });
     await waitFor(() => {
       expect(history.location.pathname).toBe("/connect");
     });

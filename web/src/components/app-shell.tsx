@@ -74,7 +74,6 @@ export function AppShell({
       await navigate({ to: "/login", replace: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "退出登录失败");
-    } finally {
       setLoggingOut(false);
     }
   };

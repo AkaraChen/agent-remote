@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { Hono } from "hono";
 import { probeHostAgents, type AgentProbeFn } from "../agents/index.ts";
 import {
@@ -18,7 +20,27 @@ export interface CreateWebAppOptions {
   loginRateLimit?: LoginRateLimitOptions;
 }
 
-function serveEmbeddedAsset(asset: EmbeddedWebAsset, method: string): Response {
+const DISK_CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+const WEB_DIST_DIR = path.resolve(import.meta.dirname, "..", "..", "web", "dist");
+
+function serveAssetFile(asset: EmbeddedWebAsset, method: string): Response {
   const headers = new Headers({
     "Content-Type": asset.contentType,
     "Cache-Control": asset.immutable
@@ -29,6 +51,41 @@ function serveEmbeddedAsset(asset: EmbeddedWebAsset, method: string): Response {
     return new Response(null, { status: 200, headers });
   }
   return new Response(Bun.file(asset.filePath), { status: 200, headers });
+}
+
+function resolveDiskWebAsset(reqPath: string): EmbeddedWebAsset | null {
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(reqPath);
+  } catch {
+    return null;
+  }
+
+  // Strip leading slashes and resolve strictly within WEB_DIST_DIR
+  const relPath = decodedPath.replace(/^\/+/, "");
+  if (!relPath) return null;
+
+  const candidate = path.resolve(WEB_DIST_DIR, relPath);
+  const boundaryPrefix = WEB_DIST_DIR.endsWith(path.sep)
+    ? WEB_DIST_DIR
+    : `${WEB_DIST_DIR}${path.sep}`;
+  if (!candidate.startsWith(boundaryPrefix)) {
+    return null;
+  }
+
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return null;
+  } catch {
+    return null;
+  }
+
+  const ext = path.extname(candidate).toLowerCase();
+  return {
+    filePath: candidate,
+    contentType: DISK_CONTENT_TYPES[ext] ?? "application/octet-stream",
+    immutable: decodedPath.startsWith("/assets/"),
+  };
 }
 
 export function createWebApp(options: CreateWebAppOptions) {
@@ -50,6 +107,8 @@ export function createWebApp(options: CreateWebAppOptions) {
     probeAgents,
   });
 
+  const hasEmbeddedAssets = Object.keys(EMBEDDED_WEB_ASSETS).length > 0;
+
   const app = new Hono<{ Variables: AuthVariables }>()
     .get("/api/health", (c) => c.json({ ok: true }))
     .use("/api/auth/*", loginRateLimitMiddleware)
@@ -58,24 +117,51 @@ export function createWebApp(options: CreateWebAppOptions) {
     .use("/api/me/*", requireAuth)
     .route("/api/admin", adminRoutes)
     .route("/api/me", meRoutes)
+    .all("/api", (c) => c.json({ error: "Not found" }, 404))
     .all("/api/*", (c) => c.json({ error: "Not found" }, 404))
     .on(["GET", "HEAD"], "*", (c) => {
       const reqPath = c.req.path;
-      const directAsset = EMBEDDED_WEB_ASSETS[reqPath];
-      if (directAsset) {
-        return serveEmbeddedAsset(directAsset, c.req.method);
+
+      if (hasEmbeddedAssets) {
+        const directAsset = EMBEDDED_WEB_ASSETS[reqPath];
+        if (directAsset) {
+          return serveAssetFile(directAsset, c.req.method);
+        }
+
+        if (reqPath.startsWith("/assets/") || path.posix.extname(reqPath) !== "") {
+          return c.text("Not found", 404);
+        }
+
+        const indexHtml = EMBEDDED_WEB_ASSETS["/index.html"];
+        if (!indexHtml) {
+          return c.text("Web UI assets not built. Run `bun run web:build`.", 404);
+        }
+        return serveAssetFile(indexHtml, c.req.method);
       }
 
-      // Do not SPA-fallback missing hashed asset files
-      if (reqPath.startsWith("/assets/")) {
+      // Source / dev fallback when EMBEDDED_WEB_ASSETS is empty and web/dist/index.html exists on disk
+      const diskIndex = path.join(WEB_DIST_DIR, "index.html");
+      if (!fs.existsSync(diskIndex)) {
+        return c.text("Web UI assets not built. Run `bun run web:build`.", 404);
+      }
+
+      const directDiskAsset = resolveDiskWebAsset(reqPath);
+      if (directDiskAsset) {
+        return serveAssetFile(directDiskAsset, c.req.method);
+      }
+
+      if (reqPath.startsWith("/assets/") || path.posix.extname(reqPath) !== "") {
         return c.text("Not found", 404);
       }
 
-      const indexHtml = EMBEDDED_WEB_ASSETS["/index.html"];
-      if (!indexHtml) {
-        return c.text("Web UI assets not built. Run `bun run web:build`.", 404);
-      }
-      return serveEmbeddedAsset(indexHtml, c.req.method);
+      return serveAssetFile(
+        {
+          filePath: diskIndex,
+          contentType: "text/html; charset=utf-8",
+          immutable: false,
+        },
+        c.req.method,
+      );
     });
 
   return app;

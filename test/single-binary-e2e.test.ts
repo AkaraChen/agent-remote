@@ -101,8 +101,38 @@ function generateEd25519KeypairFiles(dir: string): {
   };
 }
 
+function getLatestMtimeMs(targetPath: string): number {
+  if (!fs.existsSync(targetPath)) return 0;
+  const stat = fs.statSync(targetPath);
+  if (stat.isFile()) return stat.mtimeMs;
+  if (!stat.isDirectory()) return 0;
+
+  let maxMtime = stat.mtimeMs;
+  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+    const full = path.join(targetPath, entry.name);
+    if (entry.isDirectory()) {
+      maxMtime = Math.max(maxMtime, getLatestMtimeMs(full));
+    } else if (entry.isFile()) {
+      maxMtime = Math.max(maxMtime, fs.statSync(full).mtimeMs);
+    }
+  }
+  return maxMtime;
+}
+
+function isBinaryStale(): boolean {
+  if (!fs.existsSync(BINARY_PATH)) return true;
+  const binMtime = fs.statSync(BINARY_PATH).mtimeMs;
+  const watchedPaths = [
+    path.join(REPO_ROOT, "src"),
+    path.join(REPO_ROOT, "web", "src"),
+    path.join(REPO_ROOT, "web", "index.html"),
+    path.join(REPO_ROOT, "scripts"),
+  ];
+  return watchedPaths.some((p) => getLatestMtimeMs(p) > binMtime);
+}
+
 async function ensureCompiledBinary(): Promise<void> {
-  if (fs.existsSync(BINARY_PATH)) {
+  if (!isBinaryStale()) {
     return;
   }
   const proc = Bun.spawn(["bun", "run", "compile"], {
@@ -120,6 +150,14 @@ async function ensureCompiledBinary(): Promise<void> {
 describe("True single-binary /tmp release E2E", () => {
   it("runs standalone dist/agent-remote from an empty /tmp dir with embedded UI, API, and SSH ACP round-trip", async () => {
     await ensureCompiledBinary();
+
+    // Verify compile left src/web/embedded-assets.gen.ts as a clean empty stub
+    const stubContent = fs.readFileSync(
+      path.join(REPO_ROOT, "src", "web", "embedded-assets.gen.ts"),
+      "utf8",
+    );
+    expect(stubContent).toContain("export const EMBEDDED_WEB_ASSETS: Record<string, EmbeddedWebAsset> = {};");
+    expect(stubContent).not.toContain('with { type: "file" }');
 
     // 1. Copy ONLY dist/agent-remote into a brand-new empty /tmp/ar-release-... directory
     const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-release-"));
@@ -240,11 +278,20 @@ describe("True single-binary /tmp release E2E", () => {
       expect(body.length).toBeGreaterThan(100);
     }
 
+    const notFoundApiRootRes = await fetch(`${baseUrl}/api`);
+    expect(notFoundApiRootRes.status).toBe(404);
+    expect(notFoundApiRootRes.headers.get("content-type")).toContain("application/json");
+    const notFoundRootBody = (await notFoundApiRootRes.json()) as { error?: string };
+    expect(notFoundRootBody.error).toBe("Not found");
+
     const notFoundApiRes = await fetch(`${baseUrl}/api/does-not-exist`);
     expect(notFoundApiRes.status).toBe(404);
     expect(notFoundApiRes.headers.get("content-type")).toContain("application/json");
     const notFoundBody = (await notFoundApiRes.json()) as { error?: string };
     expect(notFoundBody.error).toBe("Not found");
+
+    const missingFaviconRes = await fetch(`${baseUrl}/favicon.ico`);
+    expect(missingFaviconRes.status).toBe(404);
 
     // 4. Login as admin via HTTP API, create alice, register alice's Ed25519 SSH key, set publicSshHost
     const adminFetch = createCookieFetch();

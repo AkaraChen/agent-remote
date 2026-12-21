@@ -181,6 +181,11 @@ export function AdminAgentsPage() {
 
   const handleSaveApiKey = async (values: ApiKeyFormValues) => {
     if (!configuringAgent) return;
+    if (!configuringAgent.hasStaticApiKey && values.apiKey.trim().length === 0) {
+      apiKeyForm.setError("apiKey", { message: "首次配置请输入静态 API Key" });
+      return;
+    }
+
     const provider =
       values.providerPreset === "custom"
         ? values.customProvider?.trim() || null
@@ -471,6 +476,11 @@ export function AdminAgentsPage() {
                 }
                 {...apiKeyForm.register("apiKey")}
               />
+              {apiKeyForm.formState.errors.apiKey && (
+                <p className="text-xs text-destructive">
+                  {apiKeyForm.formState.errors.apiKey.message}
+                </p>
+              )}
             </div>
 
             <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
