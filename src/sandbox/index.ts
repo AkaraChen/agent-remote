@@ -573,7 +573,9 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
     );
 
     const invocation = buildSelfCliInvocation("__sandbox-exec", ["--config", configPath]);
+    const isPosix = process.platform !== "win32";
     const child = spawnChild(invocation.command, invocation.args, {
+      detached: isPosix,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -585,13 +587,22 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
     let aborted = false;
     const onAbort = () => {
       aborted = true;
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore
-      }
       if (child.pid !== undefined) {
-        void killProcessTree(child.pid, "SIGKILL");
+        if (isPosix) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // Process group may have already exited
+          }
+        } else {
+          void killProcessTree(child.pid, "SIGKILL");
+        }
+      } else {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore
+        }
       }
     };
     options.signal.addEventListener("abort", onAbort, { once: true });

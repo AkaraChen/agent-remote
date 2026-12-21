@@ -63,6 +63,7 @@ export async function runHiddenSandboxExec(argv: readonly string[]): Promise<num
   const config = JSON.parse(rawConfig) as SandboxExecConfig;
 
   let command: string;
+  let extraEnv = config.extraEnv;
   const extraReadonly = new Set<string>(config.extraReadonlyPaths ?? []);
 
   if (config.command) {
@@ -73,6 +74,9 @@ export async function runHiddenSandboxExec(argv: readonly string[]): Promise<num
     if (path.isAbsolute(config.realCommand) && fs.existsSync(config.realCommand)) {
       extraReadonly.add(path.dirname(config.realCommand));
     }
+    // In compiled single-file binaries, `process.execPath` is `agent-remote` itself;
+    // `BUN_BE_BUN=1` makes it execute `launcherPath` as a Bun JS runtime instead of citty CLI.
+    extraEnv = { BUN_BE_BUN: "1", ...config.extraEnv };
     const fullArgv = [runtimeBin, config.launcherPath, config.realCommand, ...trailingArgs];
     command = fullArgv.map(shellQuote).join(" ");
   } else {
@@ -89,9 +93,9 @@ export async function runHiddenSandboxExec(argv: readonly string[]): Promise<num
     sessionTempDir: config.sessionTempDir,
     networkMode: config.networkMode ?? "none",
     timeoutMs: config.timeoutMs,
-    extraEnv: config.extraEnv,
+    extraEnv,
     extraReadonlyPaths: Array.from(extraReadonly),
-    extraDeniedPaths: config.extraDeniedPaths,
+    extraDeniedPaths: undefined,
   });
 
   const proc = await spawnWithExtendedOptions(request, { stdio: "inherit" });

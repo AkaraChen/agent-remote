@@ -31,7 +31,11 @@ import { loginToRemote, openRemoteAcpSession } from "../src/client/index.ts";
 import { parseOpenSshPublicKey } from "../src/contracts/ssh-key.ts";
 import { openDatabase, user, userSshKeys, type DatabaseContext } from "../src/db/index.ts";
 import { updateServerSettings } from "../src/db/settings.ts";
-import { runCommandInsideSandboxWithRelays } from "../src/engine/sandbox-relay.ts";
+import {
+  runCommandInsideSandboxWithRelays,
+  startHostUnixRelay,
+  writeSandboxRelayLauncher,
+} from "../src/engine/sandbox-relay.ts";
 import {
   createSessionProxyTokenStore,
   createStaticApiKeyProxyApp,
@@ -1876,5 +1880,89 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
     expect(elapsed).toBeLessThan(3000);
     await Bun.sleep(200);
     expect(fs.existsSync(markerFile)).toBe(false);
+  });
+
+  it("compiled dist/agent-remote __sandbox-exec runs sandbox-relay-launcher.mjs via BUN_BE_BUN=1 in empty /tmp", async () => {
+    const caps = probeSandboxCapabilities();
+    if (!caps.canEnforceNoneNetwork) {
+      return;
+    }
+
+    const compiledBin = path.resolve(process.cwd(), "dist/agent-remote");
+    if (!fs.existsSync(compiledBin)) {
+      return;
+    }
+
+    const emptyTmp = createTempDir("agent-remote-compiled-relay-");
+    const ws = path.join(emptyTmp, "ws");
+    const sessTmp = path.join(emptyTmp, "sess");
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(sessTmp, { recursive: true, mode: 0o700 });
+
+    const mockServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return Response.json({ ok: true, from: "compiled-binary-relay" });
+      },
+    });
+
+    const proxySocketPath = path.join(sessTmp, "proxy.sock");
+    const relay = await startHostUnixRelay({
+      socketPath: proxySocketPath,
+      targetPort: mockServer.port!,
+    });
+
+    try {
+      const launcherPath = writeSandboxRelayLauncher({
+        sessionTempDir: sessTmp,
+        spec: {
+          proxySocketPath,
+          proxySessionToken: "ar_sess_compiled_test_token",
+          agentId: "codex",
+          provider: "openai",
+        },
+      });
+
+      const targetScript = path.join(sessTmp, "echo-env.sh");
+      fs.writeFileSync(
+        targetScript,
+        `#!/bin/sh
+echo "TOKEN=$OPENAI_API_KEY"
+echo "BASE=$OPENAI_BASE_URL"
+`,
+        { mode: 0o755 },
+      );
+
+      const configPath = path.join(sessTmp, "sandbox-exec.json");
+      fs.writeFileSync(
+        configPath,
+        JSON.stringify({
+          workspaceRoot: ws,
+          workingDirectory: ws,
+          sessionTempDir: sessTmp,
+          networkMode: "none",
+          launcherPath,
+          realCommand: targetScript,
+        }),
+        { mode: 0o600 },
+      );
+
+      const proc = Bun.spawnSync([compiledBin, "__sandbox-exec", "--config", configPath, "--"], {
+        cwd: emptyTmp,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      const stdout = proc.stdout.toString("utf8");
+      const stderr = proc.stderr.toString("utf8");
+      expect(proc.exitCode).toBe(0);
+      expect(stderr).not.toContain("Unknown command");
+      expect(stdout).toContain("TOKEN=ar_sess_compiled_test_token");
+      expect(stdout).toContain("BASE=http://127.0.0.1:");
+    } finally {
+      await relay.close();
+      mockServer.stop();
+    }
   });
 });
