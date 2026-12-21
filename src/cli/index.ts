@@ -114,12 +114,14 @@ const serveCommand = defineCommand({
       fetch: webApp.fetch,
     });
 
+    const dbDir = args.db !== ":memory:" ? path.dirname(path.resolve(args.db)) : undefined;
     const { startSshGatewayServer } = await import("../ssh/index.ts");
     const sshServer = await startSshGatewayServer({
       db: dbCtx.db,
       host: sshHost,
       port: sshPort,
       dataDir,
+      extraDeniedPaths: dbDir ? [dbDir] : undefined,
       proxyServerPort: proxyServer.port,
     });
 
@@ -374,7 +376,25 @@ export const mainCommand = defineCommand({
 });
 
 if (import.meta.main) {
-  ensureNativeAssetsExtracted();
-  await ensureKoffiAddonExtracted();
-  await runMain(mainCommand);
+  const internalCmd = process.argv[2];
+  if (internalCmd === "__sandbox-exec") {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
+    const { runHiddenSandboxExec } = await import("../engine/sandbox-exec-runner.ts");
+    const exitCode = await runHiddenSandboxExec(process.argv.slice(3));
+    process.exit(exitCode);
+  }
+
+  if (internalCmd === "__mcp-remote") {
+    const subArgs = process.argv.slice(3);
+    if (!subArgs.includes("--no-oauth")) {
+      subArgs.push("--no-oauth");
+    }
+    process.argv = [process.argv[0] ?? "agent-remote", "mcp-remote", ...subArgs];
+    await import("mcp-remote/dist/proxy.js");
+  } else {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
+    await runMain(mainCommand);
+  }
 }

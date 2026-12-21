@@ -1,3 +1,4 @@
+import { spawn as spawnChild } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -24,6 +25,8 @@ import {
   ensureKoffiAddonExtracted,
   ensureNativeAssetsExtracted,
 } from "../runtime/native-assets.ts";
+import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
+import { killProcessTree } from "../tools/workspace-path.ts";
 
 export type SandboxNetworkMode = "none" | "public-only";
 
@@ -546,22 +549,76 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
       return await mxcRun(request);
     }
 
-    return await new Promise<ExecutionResult>((resolve, reject) => {
-      const onAbort = () => {
-        reject(new Error("Sandbox execution aborted."));
-      };
-      options.signal!.addEventListener("abort", onAbort, { once: true });
-      mxcRun(request).then(
-        (res) => {
-          options.signal!.removeEventListener("abort", onAbort);
-          resolve(res);
-        },
-        (err) => {
-          options.signal!.removeEventListener("abort", onAbort);
-          reject(err);
-        },
-      );
+    // When an AbortSignal is provided, run via our hidden `__sandbox-exec`
+    // (which invokes `@microsoft/mxc-sdk/v1` `spawnWithExtendedOptions(..., { stdio: "inherit" })`)
+    // so aborting genuinely kills the sandboxed process tree and waits for exit
+    // BEFORE `finally` removes `sessionTempDir`.
+    const configPath = path.join(sessionTempDir, `run-sandbox-${process.pid}-${Date.now()}.json`);
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        command: options.command,
+        workspaceRoot: path.resolve(options.workspaceRoot),
+        workingDirectory: options.workingDirectory
+          ? path.resolve(options.workingDirectory)
+          : path.resolve(options.workspaceRoot),
+        sessionTempDir: path.resolve(sessionTempDir),
+        networkMode,
+        timeoutMs: options.timeoutMs,
+        extraEnv: options.extraEnv,
+        extraReadonlyPaths: options.extraReadonlyPaths ? [...options.extraReadonlyPaths] : undefined,
+        extraDeniedPaths: options.extraDeniedPaths ? [...options.extraDeniedPaths] : undefined,
+      }),
+      { mode: 0o600 },
+    );
+
+    const invocation = buildSelfCliInvocation("__sandbox-exec", ["--config", configPath]);
+    const child = spawnChild(invocation.command, invocation.args, {
+      stdio: ["ignore", "pipe", "pipe"],
     });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore
+      }
+      if (child.pid !== undefined) {
+        void killProcessTree(child.pid, "SIGKILL");
+      }
+    };
+    options.signal.addEventListener("abort", onAbort, { once: true });
+
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code));
+    }).finally(() => {
+      options.signal?.removeEventListener("abort", onAbort);
+      try {
+        fs.unlinkSync(configPath);
+      } catch {
+        // Ignore
+      }
+    });
+
+    if (aborted) {
+      throw new Error("Sandbox execution aborted.");
+    }
+
+    return {
+      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      exitCode: exitCode ?? 1,
+      timedOut: exitCode === 124,
+      warnings: [],
+    };
   } finally {
     if (managedProxy) {
       await managedProxy.close().catch(() => {});

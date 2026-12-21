@@ -112,10 +112,14 @@ export function listUserAcpSessions(
   db: AppDatabase,
   params: {
     userId: string;
+    agentId: string;
     cwd?: string | null;
   },
 ): SessionInfo[] {
-  const conditions = [eq(acpSessions.userId, params.userId)];
+  const conditions = [
+    eq(acpSessions.userId, params.userId),
+    eq(acpSessions.agentId, params.agentId),
+  ];
   if (params.cwd) {
     conditions.push(eq(acpSessions.cwd, params.cwd));
   }
@@ -140,12 +144,19 @@ export function getUserAcpSession(
   params: {
     sessionId: string;
     userId: string;
+    agentId: string;
   },
 ): StoredAcpSessionRow | null {
   const row = db
     .select()
     .from(acpSessions)
-    .where(and(eq(acpSessions.id, params.sessionId), eq(acpSessions.userId, params.userId)))
+    .where(
+      and(
+        eq(acpSessions.id, params.sessionId),
+        eq(acpSessions.userId, params.userId),
+        eq(acpSessions.agentId, params.agentId),
+      ),
+    )
     .get();
   return row ?? null;
 }

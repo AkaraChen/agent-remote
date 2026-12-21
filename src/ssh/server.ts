@@ -34,6 +34,8 @@ export interface StartSshGatewayOptions {
   host?: string;
   port?: number;
   dataDir: string;
+  /** Additional host paths explicitly denied inside sandboxes (e.g. server SQLite DB directory). */
+  extraDeniedPaths?: readonly string[];
   runtimes?: readonly Runtime[];
   probeAgents?: AgentProbeFn;
   proxyServerPort?: number;
@@ -403,6 +405,7 @@ export async function startSshGatewayServer(
                 user: authenticatedUser,
                 execCommand: parsedCommand,
                 dataDir: options.dataDir,
+                extraDeniedPaths: options.extraDeniedPaths,
                 runtimes: options.runtimes,
                 probeAgents: options.probeAgents,
                 openReverseStream,

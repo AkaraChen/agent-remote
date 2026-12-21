@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import type { SessionUpdate, ToolKind } from "@agentclientprotocol/sdk";
 import {
   installedSessionCapabilities,
@@ -9,6 +8,7 @@ import {
   type SessionOptions,
 } from "@botiverse/oar";
 import { toolResultText } from "@botiverse/oar/observe";
+import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
 
 export const CONFLICTING_BUILTIN_TOOLS = [
   "Read",
@@ -22,16 +22,14 @@ export const CONFLICTING_BUILTIN_TOOLS = [
 ] as const;
 
 export const WORKSPACE_MCP_SYSTEM_PROMPT_APPENDIX = [
-  "You are connected to a remote workspace via the `workspace` MCP server.",
+  "You are connected to the user's remote workspace via the `workspace` MCP server.",
+  "Your local working directory is an isolated empty stub on the server and does NOT contain the user's files.",
   "Always use the `workspace` MCP tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`) to inspect and modify files or run commands in the user's workspace.",
 ].join(" ");
 
 function resolveMcpRemoteCommand(): { command: string; prefixArgs: string[] } {
-  const localBin = path.resolve(process.cwd(), "node_modules", ".bin", "mcp-remote");
-  if (Bun.which("mcp-remote")) {
-    return { command: Bun.which("mcp-remote")!, prefixArgs: [] };
-  }
-  return { command: localBin, prefixArgs: [] };
+  const invocation = buildSelfCliInvocation("__mcp-remote", []);
+  return { command: invocation.command, prefixArgs: invocation.args };
 }
 
 /**
@@ -80,7 +78,13 @@ export function buildOarMcpServerConfig(params: {
   return {
     name,
     command,
-    args: [...prefixArgs, params.url, "--header", `Authorization:Bearer ${params.token}`],
+    args: [
+      ...prefixArgs,
+      params.url,
+      "--header",
+      `Authorization:Bearer ${params.token}`,
+      "--no-oauth",
+    ],
   };
 }
 

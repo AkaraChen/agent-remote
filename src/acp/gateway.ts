@@ -79,6 +79,8 @@ export interface AcpGatewayOptions {
   user: AuthenticatedSshUser;
   execCommand: ParsedAcpExecCommand;
   dataDir: string;
+  /** Additional host paths explicitly denied inside sandboxes (e.g. server SQLite DB directory). */
+  extraDeniedPaths?: readonly string[];
   runtimes?: readonly Runtime[];
   probeAgents?: AgentProbeFn;
   openReverseStream?: OpenReverseTunnelStreamFn;
@@ -99,6 +101,7 @@ interface ActiveManagedSession {
   relays: HostUnixRelay[];
   proxyToken?: string;
   sessionTempDir?: string;
+  clientStubDir?: string;
   nextSeq: number;
   allowedAlwaysTools: Set<string>;
   activeTurnAbort: AbortController | null;
@@ -286,6 +289,10 @@ export async function serveAcpOverChannel(
       fs.rmSync(managed.sessionTempDir, { recursive: true, force: true });
       managed.sessionTempDir = undefined;
     }
+    if (managed.clientStubDir) {
+      fs.rmSync(managed.clientStubDir, { recursive: true, force: true });
+      managed.clientStubDir = undefined;
+    }
   };
 
   const disposeAll = async (): Promise<void> => {
@@ -398,12 +405,25 @@ export async function serveAcpOverChannel(
       fs.chmodSync(sessionTempDir, 0o700);
     }
 
-    let workspaceRoot = params.sessionCwd;
+    let workspaceRoot: string;
+    let clientStubDir: string | undefined;
     let mcpEndpoint: { url: string; token: string } | undefined;
     let mcpPortForRelay: number | undefined;
 
     try {
       if (options.execCommand.tools === "client") {
+        // NEVER pass the client's remote filesystem path as the server-side OAR cwd:
+        // cross-machine paths don't exist on the server (ENOENT) and colliding paths
+        // would expose host owner directories to outside-sandbox agents.
+        clientStubDir = path.resolve(
+          options.dataDir,
+          "client-stubs",
+          options.user.id,
+          params.sessionId,
+        );
+        fs.mkdirSync(clientStubDir, { recursive: true, mode: 0o700 });
+        workspaceRoot = clientStubDir;
+
         if (
           options.execCommand.mcpPort !== undefined &&
           options.execCommand.mcpToken &&
@@ -437,6 +457,7 @@ export async function serveAcpOverChannel(
           sandbox: {
             networkMode: "none",
             sessionTempDir,
+            extraDeniedPaths: options.extraDeniedPaths,
           },
           authorizeToolCall,
         });
@@ -506,6 +527,7 @@ export async function serveAcpOverChannel(
           agentId: options.execCommand.agentId,
           provider,
           ...(mcpSocketPath ? { mcpSocketPath } : {}),
+          ...(mcpPortForRelay !== undefined ? { mcpPort: mcpPortForRelay } : {}),
           ...(mcpEndpoint ? { mcpToken: mcpEndpoint.token } : {}),
         };
 
@@ -515,6 +537,7 @@ export async function serveAcpOverChannel(
             workspaceRoot,
             realCommand: admission.installation.command,
             spec: relaySpec,
+            extraDeniedPaths: options.extraDeniedPaths,
           });
           effectiveInstallation = {
             ...admission.installation,
@@ -531,13 +554,16 @@ export async function serveAcpOverChannel(
             AGENT_REMOTE_PROXY_TOKEN: proxyToken,
             AGENT_REMOTE_PROXY_PROVIDER: provider,
             ...(mcpSocketPath ? { AGENT_REMOTE_MCP_SOCKET: mcpSocketPath } : {}),
+            ...(mcpPortForRelay !== undefined
+              ? { AGENT_REMOTE_MCP_PORT: String(mcpPortForRelay) }
+              : {}),
             ...(mcpEndpoint ? { AGENT_REMOTE_MCP_TOKEN: mcpEndpoint.token } : {}),
           };
         }
       }
 
       const oarOptions = buildOarSessionOptions({
-        cwd: options.execCommand.tools === "sandbox" ? workspaceRoot : params.sessionCwd,
+        cwd: workspaceRoot,
         runtime: admission.runtime,
         installation: effectiveInstallation,
         mcpEndpoint,
@@ -552,7 +578,7 @@ export async function serveAcpOverChannel(
         if (params.resumeNativeSessionId) {
           // Fallback: if runtime cannot resume nativeSessionId, open a fresh runtime session
           const freshOptions = buildOarSessionOptions({
-            cwd: options.execCommand.tools === "sandbox" ? workspaceRoot : params.sessionCwd,
+            cwd: workspaceRoot,
             runtime: admission.runtime,
             installation: effectiveInstallation,
             mcpEndpoint,
@@ -575,6 +601,7 @@ export async function serveAcpOverChannel(
         relays,
         proxyToken,
         sessionTempDir,
+        clientStubDir,
         nextSeq: params.initialNextSeq,
         allowedAlwaysTools,
         activeTurnAbort: null,
@@ -664,6 +691,7 @@ export async function serveAcpOverChannel(
       for (const relay of relays) await relay.close().catch(() => {});
       if (proxyToken) revokeToken(proxyToken);
       if (sessionTempDir) fs.rmSync(sessionTempDir, { recursive: true, force: true });
+      if (clientStubDir) fs.rmSync(clientStubDir, { recursive: true, force: true });
       throw err;
     }
   };
@@ -723,6 +751,7 @@ export async function serveAcpOverChannel(
         const row = getUserAcpSession(options.db, {
           sessionId: params.sessionId,
           userId: options.user.id,
+          agentId: options.execCommand.agentId,
         });
         if (!row) {
           throw RequestError.resourceNotFound(params.sessionId);
@@ -767,6 +796,7 @@ export async function serveAcpOverChannel(
         const existingRow = getUserAcpSession(options.db, {
           sessionId: managed.sessionId,
           userId: options.user.id,
+          agentId: options.execCommand.agentId,
         });
         updateAcpSession(options.db, managed.sessionId, {
           nativeSessionId: managed.oarSession.id,
@@ -804,6 +834,7 @@ export async function serveAcpOverChannel(
     .onRequest("session/list", async ({ params }) => {
       const sessions = listUserAcpSessions(options.db, {
         userId: options.user.id,
+        agentId: options.execCommand.agentId,
         cwd: params.cwd ?? undefined,
       });
       return { sessions };
@@ -812,6 +843,7 @@ export async function serveAcpOverChannel(
       const row = getUserAcpSession(options.db, {
         sessionId: params.sessionId,
         userId: options.user.id,
+        agentId: options.execCommand.agentId,
       });
       if (!row) {
         throw RequestError.resourceNotFound(params.sessionId);

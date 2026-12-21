@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { spawn as spawnChild } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -21,6 +22,7 @@ import {
   type SessionOptions,
 } from "@botiverse/oar";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eq } from "drizzle-orm";
 import { Client as Ssh2Client, utils as sshUtils } from "ssh2";
@@ -34,7 +36,7 @@ import {
   createSessionProxyTokenStore,
   createStaticApiKeyProxyApp,
 } from "../src/proxy/index.ts";
-import { probeSandboxCapabilities } from "../src/sandbox/index.ts";
+import { probeSandboxCapabilities, runInSandbox } from "../src/sandbox/index.ts";
 import { startSshGatewayServer, type SshGatewayServer } from "../src/ssh/index.ts";
 import { createWebApp } from "../src/web/index.ts";
 
@@ -527,6 +529,7 @@ async function setupServerFixture(options: {
     host: "127.0.0.1",
     port: 0,
     dataDir,
+    extraDeniedPaths: [path.dirname(dbPath)],
     runtimes,
     proxyServerPort: proxyServer.port,
     proxyTokenStore,
@@ -772,11 +775,21 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
       expect(init.agentCapabilities?.loadSession).toBe(true);
       expect(init.agentCapabilities?.sessionCapabilities?.list).toBeDefined();
 
+      const remoteFakeCwd = "/nonexistent/client/macos/Users/alice/my-repo";
       const { sessionId } = await conn.agent.request("session/new", {
-        cwd: clientWorkspace,
+        cwd: remoteFakeCwd,
         mcpServers: [],
       });
       expect(sessionId).toBeTruthy();
+
+      // Verify server-side isolated stub directory was created instead of using remoteFakeCwd
+      const expectedStubDir = path.join(
+        fixture.dataDir,
+        "client-stubs",
+        fixture.aliceId,
+        sessionId,
+      );
+      expect(fs.existsSync(expectedStubDir)).toBe(true);
 
       // 1. Read (read-only): succeeds without permission prompt
       updates.length = 0;
@@ -1055,9 +1068,10 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         createdStates.push(state);
       },
     });
+    const otherRuntime = createDeterministicTestRuntime({ id: "other-agent" });
 
     const fixture = await setupServerFixture({
-      runtimes: [runtime],
+      runtimes: [runtime, otherRuntime],
       onSessionCleanup: () => {
         cleanupCount += 1;
       },
@@ -1161,7 +1175,42 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         await aliceConn2.close();
       }
 
-      // 3. Bob connects: CANNOT list or load Alice's session (cross-user isolation)
+      // 3. Alice connects with a DIFFERENT agent (--agent other-agent): CANNOT list or load test-agent's session
+      const aliceOtherAgent = await openRemoteAcpSession({
+        host: `127.0.0.1:${fixture.sshServer.port}`,
+        username: "alice",
+        privateKey: fixture.alicePrivateKey,
+        agentId: "other-agent",
+        placement: "outside",
+        tools: "sandbox",
+        cwd: clientWorkspace,
+        configPath: path.join(fixture.rootDir, "alice-cfg.json"),
+      });
+
+      const otherApp = createAcpClientApp({ name: "alice-other-agent" });
+      const cOther = otherApp.connect(
+        ndJsonStream(
+          Writable.toWeb(aliceOtherAgent.channel) as unknown as WritableStream<Uint8Array>,
+          Readable.toWeb(aliceOtherAgent.channel) as unknown as ReadableStream<Uint8Array>,
+        ),
+      );
+      try {
+        await cOther.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
+        const otherList = await cOther.agent.request("session/list", {});
+        expect(otherList.sessions).toEqual([]);
+        await expect(
+          cOther.agent.request("session/load", {
+            sessionId: aliceSessionId,
+            cwd: clientWorkspace,
+            mcpServers: [],
+          }),
+        ).rejects.toThrow();
+      } finally {
+        cOther.close();
+        await aliceOtherAgent.close();
+      }
+
+      // 4. Bob connects: CANNOT list or load Alice's session (cross-user isolation)
       const bobConn = await openRemoteAcpSession({
         host: `127.0.0.1:${fixture.sshServer.port}`,
         username: "bob",
@@ -1200,5 +1249,632 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     } finally {
       await fixture.close();
     }
+  });
+
+  it("runs real via:'executable' runtime for Agent=inside × Tool=client through MXC spawnWithExtendedOptions, reaching StaticApiKeyProxy, exact-port MCP reverse tunnel, and blocking server DB in deniedPaths", async () => {
+    const caps = probeSandboxCapabilities();
+    if (!caps.canEnforceNoneNetwork) {
+      return;
+    }
+
+    // Create an executable agent script that runs inside the MXC sandbox when OAR spawns it.
+    const binDir = createTempDir("agent-remote-exec-rt-");
+    const agentBinPath = path.join(binDir, "fake-cli-agent.sh");
+    const agentScriptPath = path.join(binDir, "fake-cli-agent.mjs");
+
+    fs.writeFileSync(
+      agentScriptPath,
+      `import fs from "node:fs";
+
+const [mcpUrl, mcpToken, dbPathToProbe] = process.argv.slice(2);
+const envDump = JSON.stringify(process.env);
+const hasRealKeyInEnv = envDump.includes("sk-exec-inside-secret");
+
+// 1. Call StaticApiKeyProxy via OPENAI_BASE_URL (UDS relay)
+const llmResp = await fetch(\`\${process.env.OPENAI_BASE_URL}/v1/chat/completions\`, {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    authorization: \`Bearer \${process.env.OPENAI_API_KEY}\`,
+  },
+  body: JSON.stringify({ model: "exec-test", messages: [] }),
+});
+const llmBody = await llmResp.json();
+
+// 2. Call the EXACT OAR-provided MCP URL (http://127.0.0.1:<mcpPort>/mcp) -> UDS relay -> SSH reverse tunnel -> client!
+const mcpInit = await fetch(mcpUrl, {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    authorization: \`Bearer \${mcpToken}\`,
+  },
+  body: JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "inside-exec", version: "1.0.0" },
+    },
+  }),
+});
+const mcpSessionId = mcpInit.headers.get("mcp-session-id");
+const writeHeaders = {
+  "content-type": "application/json",
+  accept: "application/json, text/event-stream",
+  authorization: \`Bearer \${mcpToken}\`,
+};
+if (mcpSessionId) {
+  writeHeaders["mcp-session-id"] = mcpSessionId;
+}
+const mcpWriteResp = await fetch(mcpUrl, {
+  method: "POST",
+  headers: writeHeaders,
+  body: JSON.stringify({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "Write",
+      arguments: {
+        path: "from-inside-exec.txt",
+        content: "written from MXC inside executable over exact-port MCP relay",
+      },
+    },
+  }),
+});
+const mcpWriteStatus = mcpWriteResp.status;
+const mcpWriteText = await mcpWriteResp.text();
+
+// 3. Verify extraDeniedPaths blocks reading the server SQLite DB
+let dbReadBlocked = false;
+try {
+  fs.readFileSync(dbPathToProbe);
+} catch {
+  dbReadBlocked = true;
+}
+
+console.log(JSON.stringify({
+  hasRealKeyInEnv,
+  apiKeyPrefix: process.env.OPENAI_API_KEY?.slice(0, 8),
+  llmStatus: llmResp.status,
+  llmBody,
+  mcpWriteStatus,
+  mcpWriteOk: mcpWriteText.includes("Wrote"),
+  dbReadBlocked,
+}));
+`,
+      { mode: 0o755 },
+    );
+
+    fs.writeFileSync(
+      agentBinPath,
+      `#!/bin/sh
+exec "${process.execPath}" "${agentScriptPath}" "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    let serverDbPath = "";
+
+    const execRuntime = defineRuntime({
+      id: "exec-agent",
+      installation: async () => ({
+        kind: "available" as const,
+        via: "executable" as const,
+        command: agentBinPath,
+        version: "1.0.0",
+      }),
+      session: async (installation, options: SessionOptions): Promise<OarSession> => {
+        if (installation.via !== "executable") {
+          throw new Error("Expected executable installation");
+        }
+        const sessionId = `exec_${crypto.randomUUID()}`;
+        const rawRecords: RawEvent[] = [];
+        const eventObservers = new Set<(e: OarEvent) => void>();
+        const rawObservers = new Set<(r: RawEvent) => void>();
+        let seq = 0;
+
+        const emitFrame = (events: Array<Record<string, unknown>>) => {
+          const currentSeq = seq++;
+          const now = Date.now();
+          const frame = {
+            kind: "frame",
+            sessionId,
+            agentPath: [],
+            seq: currentSeq,
+            receivedAt: now,
+            body: { type: "exec", native: null, events },
+          } as unknown as RawEvent;
+          rawRecords.push(frame);
+          for (const obs of rawObservers) obs(frame);
+          for (const ev of events) {
+            const full = {
+              ...ev,
+              sessionId,
+              agentPath: [],
+              seq: currentSeq,
+              receivedAt: now,
+            } as unknown as OarEvent;
+            for (const obs of eventObservers) obs(full);
+          }
+        };
+
+        const httpMcp = options.mcpServers?.find(
+          (m): m is Extract<McpServer, { type: "http" }> => "type" in m && m.type === "http",
+        );
+
+        return {
+          id: sessionId,
+          placement: "isolated" as const,
+          capabilities: { queue: { durable: false }, attribution: "none" as const, images: false },
+          events: (obs: (e: OarEvent) => void) => {
+            eventObservers.add(obs);
+            return () => eventObservers.delete(obs);
+          },
+          rawEvents: (obs: (r: RawEvent) => void) => {
+            rawObservers.add(obs);
+            return () => rawObservers.delete(obs);
+          },
+          records: () => rawRecords,
+          graph: () => ({ rootId: sessionId, nodes: {}, edges: [] }),
+          model: () => ({ value: "exec-model", seq: -1 }),
+          effort: () => ({ value: null, seq: -1 }),
+          serviceTier: () => ({ value: null, seq: -1 }),
+          usage: () => ({ value: { total: null }, seq: -1 }),
+          contextUsage: () => ({ value: null, seq: -1 }),
+          status: () => ({ value: { kind: "idle" as const }, seq: -1 }),
+          queue: async () => {
+            throw new Error("not implemented");
+          },
+          steerOrQueue: async () => {
+            throw new Error("not implemented");
+          },
+          deliver: async () => {
+            throw new Error("not implemented");
+          },
+          abort: async () => ({
+            kind: "accepted" as const,
+            seq: seq++,
+            requestId: "abort",
+            request: {} as RawEvent,
+            response: {} as RawEvent,
+          }),
+          dispose: async () => {},
+          prompt: async (_input: string, promptOpts?: { inputId?: string }) => {
+            const reqSeq = seq++;
+            const resSeq = seq++;
+            const requestId = `prompt_${reqSeq}`;
+            const reqRec = {
+              kind: "request",
+              id: requestId,
+              direction: "toRuntime",
+              sessionId,
+              agentPath: [],
+              seq: reqSeq,
+              receivedAt: Date.now(),
+              body: { kind: "prompt", input: _input, ...(promptOpts?.inputId ? { inputId: promptOpts.inputId } : {}) },
+            } as unknown as RawEvent;
+            const resRec = {
+              kind: "response",
+              requestId,
+              sessionId,
+              agentPath: [],
+              seq: resSeq,
+              receivedAt: Date.now(),
+              body: { kind: "accepted" },
+            } as unknown as RawEvent;
+            rawRecords.push(reqRec, resRec);
+            for (const obs of rawObservers) {
+              obs(reqRec);
+              obs(resRec);
+            }
+
+            void (async () => {
+              try {
+                if (!httpMcp) throw new Error("Missing HTTP MCP server in options.mcpServers");
+                const mcpToken = (httpMcp.headers?.Authorization ?? "").replace(/^Bearer\s+/i, "");
+
+                // Spawn the wrapped executable command (`installation.command`) directly,
+                // just as a real OAR executable runtime adapter does!
+                const child = spawnChild(
+                  installation.command,
+                  [httpMcp.url, mcpToken, serverDbPath],
+                  { cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] },
+                );
+                const outChunks: Buffer[] = [];
+                const errChunks: Buffer[] = [];
+                child.stdout?.on("data", (c: Buffer) => outChunks.push(c));
+                child.stderr?.on("data", (c: Buffer) => errChunks.push(c));
+                const exitCode = await new Promise<number | null>((resolve, reject) => {
+                  child.once("error", reject);
+                  child.once("close", (code) => resolve(code));
+                });
+                const stdout = Buffer.concat(outChunks).toString("utf8").trim();
+                const stderr = Buffer.concat(errChunks).toString("utf8").trim();
+                if (exitCode !== 0) {
+                  throw new Error(`Executable exited ${exitCode}: ${stderr}`);
+                }
+                emitFrame([
+                  { kind: "text_delta", text: stdout },
+                  { kind: "turn_ended", outcome: { kind: "completed" } },
+                ]);
+              } catch (err) {
+                emitFrame([
+                  { kind: "text_delta", text: `ERR:${err instanceof Error ? err.message : String(err)}` },
+                  { kind: "turn_ended", outcome: { kind: "failed" } },
+                ]);
+              }
+            })();
+
+            return {
+              kind: "accepted" as const,
+              seq: reqSeq,
+              requestId,
+              request: reqRec,
+              response: resRec,
+            };
+          },
+        } as unknown as OarSession;
+      },
+    });
+
+    const fixture = await setupServerFixture({ runtimes: [execRuntime] });
+    serverDbPath = fixture.dbPath;
+    const clientWorkspace = createTempDir("agent-remote-inside-client-ws-");
+
+    const receivedAuthHeaders: string[] = [];
+    const mockUpstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        receivedAuthHeaders.push(req.headers.get("authorization") ?? "");
+        return Response.json({ ok: true, from: "exec-upstream" });
+      },
+    });
+
+    try {
+      updateServerSettings(fixture.dbCtx.db, {
+        agentApiConfigs: {
+          "exec-agent": {
+            provider: "openai",
+            baseUrl: `http://127.0.0.1:${mockUpstream.port}`,
+            apiKey: "sk-exec-inside-secret-4242",
+          },
+        },
+      });
+
+      const remote = await openRemoteAcpSession({
+        host: `127.0.0.1:${fixture.sshServer.port}`,
+        username: "alice",
+        privateKey: fixture.alicePrivateKey,
+        agentId: "exec-agent",
+        placement: "inside",
+        tools: "client",
+        cwd: clientWorkspace,
+        configPath: path.join(fixture.rootDir, "exec-inside-cfg.json"),
+      });
+
+      const updates: SessionNotification[] = [];
+      const clientApp = createAcpClientApp({ name: "e2e-inside-exec-client" })
+        .onNotification("session/update", ({ params }) => {
+          updates.push(params);
+        })
+        .onRequest("session/request_permission", (): RequestPermissionResponse => ({
+          outcome: { outcome: "selected", optionId: "allow_once" },
+        }));
+
+      const conn = clientApp.connect(
+        ndJsonStream(
+          Writable.toWeb(remote.channel) as unknown as WritableStream<Uint8Array>,
+          Readable.toWeb(remote.channel) as unknown as ReadableStream<Uint8Array>,
+        ),
+      );
+
+      try {
+        await conn.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
+        const { sessionId } = await conn.agent.request("session/new", {
+          cwd: "/nonexistent/client/inside/repo",
+          mcpServers: [],
+        });
+
+        updates.length = 0;
+        const promptRes = await conn.agent.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "RUN_INSIDE_EXEC" }],
+        });
+        expect(promptRes.stopReason).toBe("end_turn");
+
+        const outText = updates
+          .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
+          .map((u) =>
+            u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text"
+              ? u.update.content.text
+              : "",
+          )
+          .join("");
+        const parsed = JSON.parse(outText) as {
+          hasRealKeyInEnv: boolean;
+          apiKeyPrefix: string;
+          llmStatus: number;
+          llmBody: { ok: boolean; from: string };
+          mcpWriteStatus: number;
+          mcpWriteOk: boolean;
+          dbReadBlocked: boolean;
+        };
+
+        expect(parsed.hasRealKeyInEnv).toBe(false);
+        expect(parsed.apiKeyPrefix).toBe("ar_sess_");
+        expect(parsed.llmStatus).toBe(200);
+        expect(parsed.llmBody).toEqual({ ok: true, from: "exec-upstream" });
+        expect(receivedAuthHeaders).toEqual(["Bearer sk-exec-inside-secret-4242"]);
+        expect(parsed.mcpWriteStatus).toBe(200);
+        expect(parsed.mcpWriteOk).toBe(true);
+        expect(parsed.dbReadBlocked).toBe(true);
+
+        // File was written on the client machine through exact-port MCP relay + reverse SSH tunnel!
+        expect(fs.readFileSync(path.join(clientWorkspace, "from-inside-exec.txt"), "utf8")).toBe(
+          "written from MXC inside executable over exact-port MCP relay",
+        );
+      } finally {
+        conn.close();
+        await remote.close();
+      }
+    } finally {
+      mockUpstream.stop();
+      await fixture.close();
+    }
+  });
+
+  it("bridges MCP via hidden __mcp-remote --no-oauth stdio subcommand when runtime refuses mcpServerCredentials", async () => {
+    let observedMcpArgs: readonly string[] | undefined;
+
+    const stdioOnlyRuntime = defineRuntime({
+      id: "stdio-mcp-agent",
+      refusedSessionOptions: {
+        mcpServerCredentials: "HTTP MCP headers unsupported",
+      },
+      installation: async () => ({
+        kind: "available" as const,
+        via: "bundled" as const,
+      }),
+      session: async (_installation, options: SessionOptions): Promise<OarSession> => {
+        const sessionId = `stdio_${crypto.randomUUID()}`;
+        const rawRecords: RawEvent[] = [];
+        const eventObservers = new Set<(e: OarEvent) => void>();
+        const rawObservers = new Set<(r: RawEvent) => void>();
+        let seq = 0;
+
+        const emitFrame = (events: Array<Record<string, unknown>>) => {
+          const currentSeq = seq++;
+          const now = Date.now();
+          const frame = {
+            kind: "frame",
+            sessionId,
+            agentPath: [],
+            seq: currentSeq,
+            receivedAt: now,
+            body: { type: "stdio", native: null, events },
+          } as unknown as RawEvent;
+          rawRecords.push(frame);
+          for (const obs of rawObservers) obs(frame);
+          for (const ev of events) {
+            const full = {
+              ...ev,
+              sessionId,
+              agentPath: [],
+              seq: currentSeq,
+              receivedAt: now,
+            } as unknown as OarEvent;
+            for (const obs of eventObservers) obs(full);
+          }
+        };
+
+        const stdioMcp = options.mcpServers?.find(
+          (m): m is Extract<McpServer, { command: string }> => "command" in m,
+        );
+        observedMcpArgs = stdioMcp?.args;
+
+        return {
+          id: sessionId,
+          placement: "in_process" as const,
+          capabilities: { queue: { durable: false }, attribution: "none" as const, images: false },
+          events: (obs: (e: OarEvent) => void) => {
+            eventObservers.add(obs);
+            return () => eventObservers.delete(obs);
+          },
+          rawEvents: (obs: (r: RawEvent) => void) => {
+            rawObservers.add(obs);
+            return () => rawObservers.delete(obs);
+          },
+          records: () => rawRecords,
+          graph: () => ({ rootId: sessionId, nodes: {}, edges: [] }),
+          model: () => ({ value: "stdio-model", seq: -1 }),
+          effort: () => ({ value: null, seq: -1 }),
+          serviceTier: () => ({ value: null, seq: -1 }),
+          usage: () => ({ value: { total: null }, seq: -1 }),
+          contextUsage: () => ({ value: null, seq: -1 }),
+          status: () => ({ value: { kind: "idle" as const }, seq: -1 }),
+          queue: async () => {
+            throw new Error("not implemented");
+          },
+          steerOrQueue: async () => {
+            throw new Error("not implemented");
+          },
+          deliver: async () => {
+            throw new Error("not implemented");
+          },
+          abort: async () => ({
+            kind: "accepted" as const,
+            seq: seq++,
+            requestId: "abort",
+            request: {} as RawEvent,
+            response: {} as RawEvent,
+          }),
+          dispose: async () => {},
+          prompt: async (input: string, promptOpts?: { inputId?: string }) => {
+            const reqSeq = seq++;
+            const resSeq = seq++;
+            const requestId = `prompt_${reqSeq}`;
+            const reqRec = {
+              kind: "request",
+              id: requestId,
+              direction: "toRuntime",
+              sessionId,
+              agentPath: [],
+              seq: reqSeq,
+              receivedAt: Date.now(),
+              body: { kind: "prompt", input, ...(promptOpts?.inputId ? { inputId: promptOpts.inputId } : {}) },
+            } as unknown as RawEvent;
+            const resRec = {
+              kind: "response",
+              requestId,
+              sessionId,
+              agentPath: [],
+              seq: resSeq,
+              receivedAt: Date.now(),
+              body: { kind: "accepted" },
+            } as unknown as RawEvent;
+            rawRecords.push(reqRec, resRec);
+            for (const obs of rawObservers) {
+              obs(reqRec);
+              obs(resRec);
+            }
+
+            void (async () => {
+              try {
+                if (!stdioMcp) throw new Error("Expected stdio MCP server fallback");
+                const transport = new StdioClientTransport({
+                  command: stdioMcp.command,
+                  args: [...(stdioMcp.args ?? [])],
+                  stderr: "ignore",
+                });
+                const mcpClient = new McpClient({ name: "stdio-bridge-test", version: "1.0.0" });
+                await mcpClient.connect(transport);
+                try {
+                  const res = await mcpClient.callTool({
+                    name: "Read",
+                    arguments: { path: "stdio-test.txt" },
+                  });
+                  const content = (res.content ?? []) as Array<{ type: string; text?: string }>;
+                  const text = content
+                    .filter((c) => c.type === "text" && typeof c.text === "string")
+                    .map((c) => c.text)
+                    .join("\n");
+                  emitFrame([
+                    { kind: "text_delta", text: `STDIO_READ:${text}` },
+                    { kind: "turn_ended", outcome: { kind: "completed" } },
+                  ]);
+                } finally {
+                  await mcpClient.close().catch(() => {});
+                }
+              } catch (err) {
+                emitFrame([
+                  { kind: "text_delta", text: `ERR:${err instanceof Error ? err.message : String(err)}` },
+                  { kind: "turn_ended", outcome: { kind: "failed" } },
+                ]);
+              }
+            })();
+
+            return {
+              kind: "accepted" as const,
+              seq: reqSeq,
+              requestId,
+              request: reqRec,
+              response: resRec,
+            };
+          },
+        } as unknown as OarSession;
+      },
+    });
+
+    const fixture = await setupServerFixture({ runtimes: [stdioOnlyRuntime] });
+    const clientWorkspace = createTempDir("agent-remote-stdio-ws-");
+    fs.writeFileSync(path.join(clientWorkspace, "stdio-test.txt"), "hello via __mcp-remote stdio bridge\n", "utf8");
+
+    const remote = await openRemoteAcpSession({
+      host: `127.0.0.1:${fixture.sshServer.port}`,
+      username: "alice",
+      privateKey: fixture.alicePrivateKey,
+      agentId: "stdio-mcp-agent",
+      placement: "outside",
+      tools: "client",
+      cwd: clientWorkspace,
+      configPath: path.join(fixture.rootDir, "stdio-cfg.json"),
+    });
+
+    const updates: SessionNotification[] = [];
+    const clientApp = createAcpClientApp({ name: "e2e-stdio-client" }).onNotification(
+      "session/update",
+      ({ params }) => {
+        updates.push(params);
+      },
+    );
+    const conn = clientApp.connect(
+      ndJsonStream(
+        Writable.toWeb(remote.channel) as unknown as WritableStream<Uint8Array>,
+        Readable.toWeb(remote.channel) as unknown as ReadableStream<Uint8Array>,
+      ),
+    );
+
+    try {
+      await conn.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
+      const { sessionId } = await conn.agent.request("session/new", {
+        cwd: "/nonexistent/stdio/client/cwd",
+        mcpServers: [],
+      });
+
+      expect(observedMcpArgs).toContain("__mcp-remote");
+      expect(observedMcpArgs).toContain("--no-oauth");
+
+      const promptRes = await conn.agent.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "READ_VIA_STDIO" }],
+      });
+      expect(promptRes.stopReason).toBe("end_turn");
+
+      const outText = updates
+        .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
+        .map((u) =>
+          u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text"
+            ? u.update.content.text
+            : "",
+        )
+        .join("");
+      expect(outText).toContain("hello via __mcp-remote stdio bridge");
+    } finally {
+      conn.close();
+      await remote.close();
+      await fixture.close();
+    }
+  });
+
+  it("runInSandbox with AbortSignal kills the sandboxed process tree before cleaning up sessionTempDir", async () => {
+    const caps = probeSandboxCapabilities();
+    if (!caps.canEnforceNoneNetwork) {
+      return;
+    }
+
+    const ws = createTempDir("agent-remote-abort-ws-");
+    const controller = new AbortController();
+    const markerFile = path.join(ws, "should-not-be-created.txt");
+
+    const start = Date.now();
+    const promise = runInSandbox({
+      command: `sleep 10 && echo leaked > "${markerFile}"`,
+      workspaceRoot: ws,
+      networkMode: "none",
+      signal: controller.signal,
+    });
+
+    setTimeout(() => controller.abort(), 300);
+
+    await expect(promise).rejects.toThrow(/aborted/i);
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeLessThan(3000);
+    await Bun.sleep(200);
+    expect(fs.existsSync(markerFile)).toBe(false);
   });
 });
