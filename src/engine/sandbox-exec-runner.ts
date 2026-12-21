@@ -95,7 +95,7 @@ export async function runHiddenSandboxExec(argv: readonly string[]): Promise<num
     timeoutMs: config.timeoutMs,
     extraEnv,
     extraReadonlyPaths: Array.from(extraReadonly),
-    extraDeniedPaths: undefined,
+    extraDeniedPaths: config.extraDeniedPaths,
   });
 
   const proc = await spawnWithExtendedOptions(request, { stdio: "inherit" });

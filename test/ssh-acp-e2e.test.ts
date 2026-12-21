@@ -457,10 +457,11 @@ async function setupServerFixture(options: {
   rateLimitPoints?: number;
   runtimes?: Runtime[];
   allowInternalProxyForTests?: boolean;
+  dbPath?: string;
   onSessionCleanup?: () => void;
 } = {}) {
   const rootDir = createTempDir("agent-remote-e2e-");
-  const dbPath = path.join(rootDir, "test.db");
+  const dbPath = options.dbPath ?? path.join(rootDir, "test.db");
   const dataDir = path.join(rootDir, "data");
   fs.mkdirSync(dataDir, { recursive: true });
 
@@ -528,12 +529,18 @@ async function setupServerFixture(options: {
   });
 
   const runtimes = options.runtimes ?? [createDeterministicTestRuntime()];
+  const resolvedDb = path.resolve(dbPath);
   const sshServer: SshGatewayServer = await startSshGatewayServer({
     db: dbCtx.db,
     host: "127.0.0.1",
     port: 0,
     dataDir,
-    extraDeniedPaths: [path.dirname(dbPath)],
+    extraDeniedPaths: [
+      resolvedDb,
+      `${resolvedDb}-wal`,
+      `${resolvedDb}-shm`,
+      `${resolvedDb}-journal`,
+    ],
     runtimes,
     proxyServerPort: proxyServer.port,
     proxyTokenStore,
@@ -1332,12 +1339,15 @@ const mcpWriteResp = await fetch(mcpUrl, {
 const mcpWriteStatus = mcpWriteResp.status;
 const mcpWriteText = await mcpWriteResp.text();
 
-// 3. Verify extraDeniedPaths blocks reading the server SQLite DB
-let dbReadBlocked = false;
+// 3. Verify file-level extraDeniedPaths blocks reading the server SQLite DB
+//    even though its parent directory (binDir) is mounted extraReadonly!
+let dbReadErrorCode = null;
+let dbReadErrorMessage = null;
 try {
   fs.readFileSync(dbPathToProbe);
-} catch {
-  dbReadBlocked = true;
+} catch (err) {
+  dbReadErrorCode = err?.code ?? null;
+  dbReadErrorMessage = err?.message ?? String(err);
 }
 
 console.log(JSON.stringify({
@@ -1347,7 +1357,9 @@ console.log(JSON.stringify({
   llmBody,
   mcpWriteStatus,
   mcpWriteOk: mcpWriteText.includes("Wrote"),
-  dbReadBlocked,
+  dbReadBlocked: dbReadErrorCode !== null,
+  dbReadErrorCode,
+  dbReadErrorMessage,
 }));
 `,
       { mode: 0o755 },
@@ -1525,7 +1537,13 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
       },
     });
 
-    const fixture = await setupServerFixture({ runtimes: [execRuntime] });
+    // Put the server SQLite DB inside `binDir` (co-located with `fake-cli-agent.sh`,
+    // which IS mounted `extraReadonly`), so only file-level `extraDeniedPaths` can block it!
+    const coLocatedDbPath = path.join(binDir, "co-located-agent-remote.db");
+    const fixture = await setupServerFixture({
+      runtimes: [execRuntime],
+      dbPath: coLocatedDbPath,
+    });
     serverDbPath = fixture.dbPath;
     const clientWorkspace = createTempDir("agent-remote-inside-client-ws-");
 
@@ -1607,6 +1625,8 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
           mcpWriteStatus: number;
           mcpWriteOk: boolean;
           dbReadBlocked: boolean;
+          dbReadErrorCode: string | null;
+          dbReadErrorMessage: string | null;
         };
 
         expect(parsed.hasRealKeyInEnv).toBe(false);
@@ -1617,6 +1637,7 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
         expect(parsed.mcpWriteStatus).toBe(200);
         expect(parsed.mcpWriteOk).toBe(true);
         expect(parsed.dbReadBlocked).toBe(true);
+        expect(parsed.dbReadErrorCode).toBe("EACCES");
 
         // File was written on the client machine through exact-port MCP relay + reverse SSH tunnel!
         expect(fs.readFileSync(path.join(clientWorkspace, "from-inside-exec.txt"), "utf8")).toBe(

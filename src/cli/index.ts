@@ -114,14 +114,17 @@ const serveCommand = defineCommand({
       fetch: webApp.fetch,
     });
 
-    const dbDir = args.db !== ":memory:" ? path.dirname(path.resolve(args.db)) : undefined;
+    const resolvedDb = args.db !== ":memory:" ? path.resolve(args.db) : undefined;
+    const dbDeniedPaths = resolvedDb
+      ? [resolvedDb, `${resolvedDb}-wal`, `${resolvedDb}-shm`, `${resolvedDb}-journal`]
+      : undefined;
     const { startSshGatewayServer } = await import("../ssh/index.ts");
     const sshServer = await startSshGatewayServer({
       db: dbCtx.db,
       host: sshHost,
       port: sshPort,
       dataDir,
-      extraDeniedPaths: dbDir ? [dbDir] : undefined,
+      extraDeniedPaths: dbDeniedPaths,
       proxyServerPort: proxyServer.port,
     });
 
