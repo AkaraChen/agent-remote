@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import type { MigrationMeta } from "drizzle-orm/migrator";
 import migration0000 from "../../drizzle/0000_harsh_silver_sable.sql" with { type: "text" };
 import migration0001 from "../../drizzle/0001_loud_pixie.sql" with { type: "text" };
+import migration0002 from "../../drizzle/0002_gray_tiger_shark.sql" with { type: "text" };
 import journal from "../../drizzle/meta/_journal.json" with { type: "json" };
 import type { AppDatabase } from "./index.ts";
 
 const SQL_BY_TAG: Record<string, string> = {
   "0000_harsh_silver_sable": migration0000,
   "0001_loud_pixie": migration0001,
+  "0002_gray_tiger_shark": migration0002,
 };
 
 export const EMBEDDED_MIGRATIONS: MigrationMeta[] = journal.entries.map((entry) => {

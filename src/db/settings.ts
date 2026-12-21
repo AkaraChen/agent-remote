@@ -1,5 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
+import { utils as sshUtils } from "ssh2";
 import {
   maskApiKey,
   type AgentApiConfigDto,
@@ -80,6 +81,66 @@ export function getOrCreateAuthSecret(db: AppDatabase): string {
       .run();
   }
   return generated;
+}
+
+/**
+ * Returns the persisted Ed25519 SSH host private key (OpenSSH format), generating
+ * and storing one on first startup so the server's SSH host fingerprint remains
+ * stable across restarts. Never exposed in `/api/admin/settings`.
+ */
+export function getOrCreateSshHostPrivateKeyPem(db: AppDatabase): string {
+  const row = db
+    .select({ sshHostPrivateKeyPem: serverSettings.sshHostPrivateKeyPem })
+    .from(serverSettings)
+    .where(eq(serverSettings.id, 1))
+    .get();
+  if (row?.sshHostPrivateKeyPem && row.sshHostPrivateKeyPem.trim().length > 0) {
+    return row.sshHostPrivateKeyPem;
+  }
+
+  const generated = sshUtils.generateKeyPairSync("ed25519");
+  const privatePem = generated.private;
+  const now = new Date();
+  if (!row) {
+    db.insert(serverSettings)
+      .values({
+        id: 1,
+        globalDisabledAgents: "[]",
+        publicSshHost: process.env.AGENT_REMOTE_PUBLIC_SSH_HOST || "localhost:2222",
+        agentApiConfigs: "{}",
+        authSecret: randomBytes(32).toString("hex"),
+        sshHostPrivateKeyPem: privatePem,
+        updatedAt: now,
+      })
+      .run();
+  } else {
+    db.update(serverSettings)
+      .set({ sshHostPrivateKeyPem: privatePem, updatedAt: now })
+      .where(eq(serverSettings.id, 1))
+      .run();
+  }
+  return privatePem;
+}
+
+/**
+ * Computes the standard OpenSSH `SHA256:<base64-no-pad>` host key fingerprint
+ * from an SSH private or public key buffer/PEM.
+ */
+export function computeSshKeyFingerprintFromBlob(keyBlob: Buffer): string {
+  const digest = createHash("sha256").update(keyBlob).digest("base64").replace(/=+$/, "");
+  return `SHA256:${digest}`;
+}
+
+export function getSshHostKeyFingerprint(privateKeyPem: string): string {
+  const parsed = sshUtils.parseKey(privateKeyPem);
+  if (parsed instanceof Error) {
+    throw new Error(`Invalid SSH host key: ${parsed.message}`);
+  }
+  const key = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!key) {
+    throw new Error("Failed to parse SSH host key");
+  }
+  return computeSshKeyFingerprintFromBlob(key.getPublicSSH());
 }
 
 export function getServerSettingsRaw(db: AppDatabase): ParsedServerSettings {

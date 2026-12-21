@@ -517,47 +517,8 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
   ensureNativeAssetsExtracted();
   await ensureKoffiAddonExtracted();
 
-  if (options.signal) {
-    const spawned = await spawnInSandbox(options);
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-
-    const outStream = spawned.process.standardOutput;
-    const errStream = spawned.process.standardError;
-
-    const collectStream = (
-      stream: NodeJS.ReadableStream | null,
-      target: Buffer[],
-    ): Promise<void> =>
-      new Promise((resolve) => {
-        if (!stream) {
-          resolve();
-          return;
-        }
-        stream.on("data", (chunk: Buffer | string) => {
-          target.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-        });
-        stream.once("end", () => resolve());
-        stream.once("error", () => resolve());
-      });
-
-    try {
-      const [waitResult] = await Promise.all([
-        spawned.wait(),
-        collectStream(outStream, stdoutChunks),
-        collectStream(errStream, stderrChunks),
-      ]);
-      return {
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-        exitCode: waitResult.exitCode,
-        timedOut: waitResult.timedOut,
-        warnings: [...spawned.process.warnings],
-        outputMetadata: spawned.process.outputMetadata,
-      };
-    } finally {
-      await spawned.dispose();
-    }
+  if (options.signal?.aborted) {
+    throw new Error("Sandbox execution aborted before launch.");
   }
 
   const createdTempDir = !options.sessionTempDir;
@@ -581,7 +542,26 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
       proxyUrl,
     });
 
-    return await mxcRun(request);
+    if (!options.signal) {
+      return await mxcRun(request);
+    }
+
+    return await new Promise<ExecutionResult>((resolve, reject) => {
+      const onAbort = () => {
+        reject(new Error("Sandbox execution aborted."));
+      };
+      options.signal!.addEventListener("abort", onAbort, { once: true });
+      mxcRun(request).then(
+        (res) => {
+          options.signal!.removeEventListener("abort", onAbort);
+          resolve(res);
+        },
+        (err) => {
+          options.signal!.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
   } finally {
     if (managedProxy) {
       await managedProxy.close().catch(() => {});

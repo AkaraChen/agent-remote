@@ -1,24 +1,59 @@
 #!/usr/bin/env bun
+import * as path from "node:path";
+import * as clack from "@clack/prompts";
 import { defineCommand, runMain } from "citty";
 import { createAuth } from "../auth/index.ts";
+import type { ConnectRemoteAcpOptions } from "../client/index.ts";
+import type { AgentPlacement } from "../contracts/index.ts";
 import { ensureDefaultAdmin } from "../db/bootstrap.ts";
 import { openDatabase } from "../db/index.ts";
+import type { ToolsLocation } from "../engine/command.ts";
+import { createStaticApiKeyProxyApp } from "../proxy/index.ts";
 import {
   ensureKoffiAddonExtracted,
   ensureNativeAssetsExtracted,
 } from "../runtime/native-assets.ts";
 import { createWebApp } from "../web/index.ts";
 
+function parsePort(raw: string, flagName: string): number {
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`Invalid ${flagName} value: "${raw}"`);
+  }
+  return port;
+}
+
+function parsePlacementArg(raw: string | undefined): AgentPlacement {
+  const val = (raw ?? "outside").trim();
+  if (val !== "outside" && val !== "inside") {
+    throw new Error(`Invalid --placement value "${val}". Expected "outside" or "inside".`);
+  }
+  return val;
+}
+
+function parseToolsArg(raw: string | undefined): ToolsLocation {
+  const val = (raw ?? "client").trim();
+  if (val !== "client" && val !== "sandbox") {
+    throw new Error(`Invalid --tools value "${val}". Expected "client" or "sandbox".`);
+  }
+  return val;
+}
+
 const serveCommand = defineCommand({
   meta: {
     name: "serve",
-    description: "Start the agent-remote control plane server",
+    description: "Start the agent-remote HTTP control plane and SSH ACP gateway",
   },
   args: {
     db: {
       type: "string",
       description: "Path to the SQLite database file",
       default: process.env.AGENT_REMOTE_DB ?? "./agent-remote.db",
+    },
+    "data-dir": {
+      type: "string",
+      description: "Directory for sandbox workspaces and runtime data",
+      default: process.env.AGENT_REMOTE_DATA_DIR ?? "./data",
     },
     "web-host": {
       type: "string",
@@ -30,16 +65,27 @@ const serveCommand = defineCommand({
       description: "Port for the HTTP control plane",
       default: process.env.AGENT_REMOTE_WEB_PORT ?? "3000",
     },
+    "ssh-host": {
+      type: "string",
+      description: "Host address for the SSH ACP gateway",
+      default: process.env.AGENT_REMOTE_SSH_HOST ?? "127.0.0.1",
+    },
+    "ssh-port": {
+      type: "string",
+      description: "Port for the SSH ACP gateway",
+      default: process.env.AGENT_REMOTE_SSH_PORT ?? "2222",
+    },
   },
   async run({ args }) {
     ensureNativeAssetsExtracted();
     await ensureKoffiAddonExtracted();
-    const port = Number(args["web-port"]);
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`Invalid --web-port value: "${args["web-port"]}"`);
-    }
-    const host = args["web-host"];
-    const baseURL = process.env.AGENT_REMOTE_BASE_URL ?? `http://${host}:${port}`;
+
+    const webPort = parsePort(args["web-port"], "--web-port");
+    const sshPort = parsePort(args["ssh-port"], "--ssh-port");
+    const webHost = args["web-host"];
+    const sshHost = args["ssh-host"];
+    const dataDir = path.resolve(args["data-dir"]);
+    const baseURL = process.env.AGENT_REMOTE_BASE_URL ?? `http://${webHost}:${webPort}`;
 
     const dbCtx = openDatabase(args.db);
     const auth = createAuth({
@@ -49,29 +95,246 @@ const serveCommand = defineCommand({
 
     await ensureDefaultAdmin(dbCtx.db, auth);
 
-    const app = createWebApp({
+    const webApp = createWebApp({
       db: dbCtx.db,
       auth,
     });
 
-    const server = Bun.serve({
-      hostname: host,
-      port,
-      fetch: app.fetch,
+    // Dedicated loopback-only internal HTTP listener for StaticApiKeyProxy (never exposed externally).
+    const proxyApp = createStaticApiKeyProxyApp();
+    const proxyServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: proxyApp.fetch,
+    });
+
+    const webServer = Bun.serve({
+      hostname: webHost,
+      port: webPort,
+      fetch: webApp.fetch,
+    });
+
+    const { startSshGatewayServer } = await import("../ssh/index.ts");
+    const sshServer = await startSshGatewayServer({
+      db: dbCtx.db,
+      host: sshHost,
+      port: sshPort,
+      dataDir,
+      proxyServerPort: proxyServer.port,
     });
 
     console.info(
-      `[agent-remote] Control plane listening on http://${server.hostname}:${server.port} (db: ${args.db})`,
+      `[agent-remote] Control plane listening on http://${webServer.hostname}:${webServer.port} (db: ${args.db})`,
+    );
+    console.info(
+      `[agent-remote] SSH ACP gateway listening on ${sshServer.host}:${sshServer.port} (fingerprint: ${sshServer.hostKeyFingerprint})`,
     );
 
     const shutdown = () => {
-      server.stop();
-      dbCtx.close();
-      process.exit(0);
+      void (async () => {
+        await sshServer.close().catch(() => {});
+        webServer.stop();
+        proxyServer.stop();
+        dbCtx.close();
+        process.exit(0);
+      })();
     };
 
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
+  },
+});
+
+const loginCommand = defineCommand({
+  meta: {
+    name: "login",
+    description: "Authenticate with a remote agent-remote SSH server and save credentials",
+  },
+  args: {
+    host: {
+      type: "string",
+      description: "Remote SSH host:port (e.g. my-server:2222)",
+    },
+    user: {
+      type: "string",
+      description: "SSH username",
+    },
+    password: {
+      type: "string",
+      description: "SSH password (or set AGENT_REMOTE_PASSWORD)",
+    },
+    identity: {
+      type: "string",
+      description: "Path to SSH private key file",
+    },
+    "trust-new-host-key": {
+      type: "boolean",
+      description: "Accept and overwrite a changed server host key fingerprint",
+      default: false,
+    },
+  },
+  async run({ args }) {
+    let host = args.host?.trim() ?? "";
+    let username = args.user?.trim() ?? "";
+    let password = args.password ?? process.env.AGENT_REMOTE_PASSWORD;
+    const identityPath = args.identity?.trim() || undefined;
+
+    const isInteractive = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+
+    if (isInteractive && (!host || !username || (!password && !identityPath))) {
+      clack.intro("agent-remote login");
+    }
+
+    if (!host && isInteractive) {
+      const res = await clack.text({
+        message: "Remote SSH host (host:port):",
+        placeholder: "127.0.0.1:2222",
+      });
+      if (clack.isCancel(res)) {
+        clack.cancel("Login cancelled.");
+        process.exit(1);
+      }
+      host = res.trim();
+    }
+
+    if (!username && isInteractive) {
+      const res = await clack.text({
+        message: "Username:",
+      });
+      if (clack.isCancel(res)) {
+        clack.cancel("Login cancelled.");
+        process.exit(1);
+      }
+      username = res.trim();
+    }
+
+    if (!password && !identityPath && isInteractive) {
+      const res = await clack.password({
+        message: "Password:",
+      });
+      if (clack.isCancel(res)) {
+        clack.cancel("Login cancelled.");
+        process.exit(1);
+      }
+      password = res;
+    }
+
+    if (!host || !username) {
+      process.stderr.write(
+        "Usage: agent-remote login --host <host:port> --user <username> [--password <pw> | --identity <keyPath>]\n",
+      );
+      process.exit(1);
+    }
+
+    try {
+      const { loginToRemote } = await import("../client/index.ts");
+      const result = await loginToRemote({
+        host,
+        username,
+        password,
+        identityPath,
+        trustNewHostKey: args["trust-new-host-key"],
+      });
+      process.stderr.write(
+        `[agent-remote] Logged in as ${result.username}@${result.host} (fingerprint: ${result.hostKeyFingerprint})\n`,
+      );
+      process.stderr.write(`[agent-remote] Saved credentials to ${result.configPath}\n`);
+    } catch (err) {
+      process.stderr.write(
+        `[agent-remote] Login failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
+  },
+});
+
+const connectArgs = {
+  host: {
+    type: "string" as const,
+    description: "Remote SSH host:port",
+  },
+  user: {
+    type: "string" as const,
+    description: "SSH username",
+  },
+  agent: {
+    type: "string" as const,
+    description: "Remote agent ID (e.g. claude, codex)",
+  },
+  placement: {
+    type: "string" as const,
+    description: 'Agent placement: "outside" (default) or "inside"',
+    default: "outside",
+  },
+  tools: {
+    type: "string" as const,
+    description: 'Tool execution location: "client" (default) or "sandbox"',
+    default: "client",
+  },
+  cwd: {
+    type: "string" as const,
+    description: "Local workspace directory (default: current working directory)",
+  },
+  identity: {
+    type: "string" as const,
+    description: "Path to SSH private key file",
+  },
+  password: {
+    type: "string" as const,
+    description: "SSH password (or set AGENT_REMOTE_PASSWORD)",
+  },
+};
+
+async function executeConnect(args: {
+  host?: string;
+  user?: string;
+  agent?: string;
+  placement?: string;
+  tools?: string;
+  cwd?: string;
+  identity?: string;
+  password?: string;
+}): Promise<void> {
+  if (!args.host || !args.agent) {
+    process.stderr.write(
+      "Usage: agent-remote connect --host <host:port> --user <username> --agent <agentId> [--placement outside|inside] [--tools client|sandbox] [--cwd <dir>] [--identity <keyPath>]\n",
+    );
+    process.exit(1);
+  }
+
+  const connectOpts: ConnectRemoteAcpOptions = {
+    host: args.host,
+    username: args.user ?? "",
+    agentId: args.agent,
+    placement: parsePlacementArg(args.placement),
+    tools: parseToolsArg(args.tools),
+    cwd: args.cwd,
+    identityPath: args.identity,
+    password: args.password,
+  };
+
+  try {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
+    const { runConnectStdio } = await import("../client/index.ts");
+    const code = await runConnectStdio(connectOpts);
+    process.exit(code);
+  } catch (err) {
+    process.stderr.write(
+      `[agent-remote] Connect failed: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    process.exit(1);
+  }
+}
+
+const connectCommand = defineCommand({
+  meta: {
+    name: "connect",
+    description: "Connect to a remote ACP agent over SSH with Machine-as-Tool MCP",
+  },
+  args: connectArgs,
+  async run({ args }) {
+    await executeConnect(args);
   },
 });
 
@@ -95,9 +358,18 @@ export const mainCommand = defineCommand({
     version: "0.1.0",
     description: "Remote coding agent server & client over SSH + Machine-as-Tool MCP",
   },
+  args: connectArgs,
   subCommands: {
     serve: serveCommand,
+    login: loginCommand,
+    connect: connectCommand,
     probe: probeCommand,
+  },
+  async run({ args }) {
+    // 1:1 compatibility with `acpc add ... agent-remote --host ... --user ... --agent ...`
+    if (args.host && args.agent) {
+      await executeConnect(args);
+    }
   },
 });
 
