@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,16 +15,34 @@ import { ensureDefaultAdmin } from "../src/db/bootstrap.ts";
 import { acpSessionEvents, acpSessions, openDatabase } from "../src/db/index.ts";
 import { createWebApp, type AppType } from "../src/web/index.ts";
 
-// Valid syntactically-correct OpenSSH ed25519 public keys (wire format: uint32 len(11) + "ssh-ed25519" + uint32 len(32) + 32-byte key)
-function makeTestEd25519PublicKey(seedByte: number, comment = "test@host"): string {
+/**
+ * Generates a cryptographically valid OpenSSH Ed25519 public key using Node/Bun crypto.
+ */
+function generateRealEd25519PublicKey(comment = "test@host"): string {
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const spkiDer = publicKey.export({ type: "spki", format: "der" });
+  const rawPub32 = spkiDer.subarray(spkiDer.length - 32);
   const keyType = Buffer.from("ssh-ed25519", "ascii");
-  const keyBytes = Buffer.alloc(32, seedByte);
-  const blob = Buffer.alloc(4 + keyType.length + 4 + keyBytes.length);
+  const blob = Buffer.alloc(4 + keyType.length + 4 + rawPub32.length);
   blob.writeUInt32BE(keyType.length, 0);
   keyType.copy(blob, 4);
-  blob.writeUInt32BE(keyBytes.length, 4 + keyType.length);
-  keyBytes.copy(blob, 4 + keyType.length + 4);
+  blob.writeUInt32BE(rawPub32.length, 4 + keyType.length);
+  rawPub32.copy(blob, 4 + keyType.length + 4);
   return `ssh-ed25519 ${blob.toString("base64")} ${comment}`;
+}
+
+/**
+ * Generates a malformed Ed25519 public key blob (wrong key length: 16 bytes instead of 32).
+ */
+function makeMalformedEd25519PublicKey(): string {
+  const keyType = Buffer.from("ssh-ed25519", "ascii");
+  const badBytes = Buffer.alloc(16, 0x42);
+  const blob = Buffer.alloc(4 + keyType.length + 4 + badBytes.length);
+  blob.writeUInt32BE(keyType.length, 0);
+  keyType.copy(blob, 4);
+  blob.writeUInt32BE(badBytes.length, 4 + keyType.length);
+  badBytes.copy(blob, 4 + keyType.length + 4);
+  return `ssh-ed25519 ${blob.toString("base64")} fake@host`;
 }
 
 const MOCK_PROBED_AGENTS: RawAgentProbeResult[] = [
@@ -113,152 +132,200 @@ async function signInAs(
 }
 
 describe("Stage 1: Control Plane End-to-End", () => {
-  test("embedded SQL migrations and default admin bootstrap are idempotent on real SQLite", async () => {
+  test("embedded Drizzle migrations, admin bootstrap idempotency, and persistent authSecret across restarts", async () => {
     const dbPath = createTempDbPath();
     const logs: string[] = [];
 
-    // First boot on empty DB without explicit password -> generates strong password & logs it
-    const first = openDatabase(dbPath);
-    expect(first.appliedMigrations.length).toBeGreaterThanOrEqual(1);
+    // Ensure no env auth secret overrides DB-persisted secret
+    const prevAuthSecret = process.env.AGENT_REMOTE_AUTH_SECRET;
+    const prevBetterAuthSecret = process.env.BETTER_AUTH_SECRET;
+    delete process.env.AGENT_REMOTE_AUTH_SECRET;
+    delete process.env.BETTER_AUTH_SECRET;
 
-    const auth1 = createAuth({
-      db: first.db,
-      baseURL: "http://127.0.0.1:3000",
-      secret: "test-secret-0123456789abcdef0123456789abcdef",
-    });
+    try {
+      // First boot on empty DB without explicit password or secret
+      const first = openDatabase(dbPath);
+      const auth1 = createAuth({
+        db: first.db,
+        baseURL: "http://127.0.0.1:3000",
+      });
 
-    const boot1 = await ensureDefaultAdmin(first.db, auth1, {
-      adminPassword: "",
-      logger: { info: (...args: unknown[]) => logs.push(args.map(String).join(" ")) },
-    });
+      const boot1 = await ensureDefaultAdmin(first.db, auth1, {
+        adminPassword: "",
+        logger: { info: (...args: unknown[]) => logs.push(args.map(String).join(" ")) },
+      });
 
-    expect(boot1.created).toBe(true);
-    expect(boot1.username).toBe("admin");
-    expect(boot1.generatedPassword).toBeDefined();
-    expect(boot1.generatedPassword!.length).toBeGreaterThanOrEqual(24);
-    expect(logs.some((line) => line.includes(boot1.generatedPassword!))).toBe(true);
+      expect(boot1.created).toBe(true);
+      expect(boot1.username).toBe("admin");
+      expect(boot1.generatedPassword).toBeDefined();
+      expect(boot1.generatedPassword!.length).toBeGreaterThanOrEqual(24);
+      expect(logs.some((line) => line.includes(boot1.generatedPassword!))).toBe(true);
 
-    // Generated password works immediately with exported Argon2id verifier
-    const verified = await verifyUserPassword(first.db, "admin", boot1.generatedPassword!);
-    expect(verified).not.toBeNull();
-    expect(verified?.role).toBe("admin");
+      // Generated password works immediately with exported Argon2id verifier
+      const verified = await verifyUserPassword(first.db, "admin", boot1.generatedPassword!);
+      expect(verified).not.toBeNull();
+      expect(verified?.role).toBe("admin");
 
-    first.close();
+      // Sign in before restart and obtain session cookie
+      const app1 = createWebApp({
+        db: first.db,
+        auth: auth1,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+      });
+      const { response: signInRes, cookie: preRestartCookie } = await signInAs(
+        app1,
+        "admin",
+        boot1.generatedPassword!,
+      );
+      expect(signInRes.status).toBe(200);
+      expect(preRestartCookie).toContain("better-auth.session_token=");
 
-    // Second boot on the same DB -> zero migrations applied, admin not recreated
-    const second = openDatabase(dbPath);
-    expect(second.appliedMigrations).toEqual([]);
+      // Anonymous public sign-up must be disabled (400 or 403)
+      const publicSignUpRes = await app1.request("http://127.0.0.1:3000/api/auth/sign-up/email", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://127.0.0.1:3000",
+        },
+        body: JSON.stringify({
+          name: "Attacker",
+          email: "attacker@example.com",
+          password: "AttackerPassword123!",
+          username: "attacker",
+        }),
+      });
+      expect([400, 403]).toContain(publicSignUpRes.status);
 
-    const auth2 = createAuth({
-      db: second.db,
-      baseURL: "http://127.0.0.1:3000",
-      secret: "test-secret-0123456789abcdef0123456789abcdef",
-    });
+      first.close();
 
-    const boot2 = await ensureDefaultAdmin(second.db, auth2);
-    expect(boot2.created).toBe(false);
-    expect(boot2.generatedPassword).toBeUndefined();
+      // Second boot (simulated process restart) with NO env secret
+      const second = openDatabase(dbPath);
+      const auth2 = createAuth({
+        db: second.db,
+        baseURL: "http://127.0.0.1:3000",
+      });
 
-    // Verify preset acpSessions + acpSessionEvents composite unique (sessionId, seq)
-    const now = new Date();
-    second.db
-      .insert(acpSessions)
-      .values({
-        id: "sess-1",
-        userId: verified!.id,
-        agentId: "claude",
-        cwd: "/tmp",
-        placement: "outside",
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+      const boot2 = await ensureDefaultAdmin(second.db, auth2);
+      expect(boot2.created).toBe(false);
+      expect(boot2.generatedPassword).toBeUndefined();
 
-    second.db
-      .insert(acpSessionEvents)
-      .values({
-        sessionId: "sess-1",
-        seq: 1,
-        eventJson: JSON.stringify({ type: "init" }),
-        createdAt: now,
-      })
-      .run();
+      // Cookie issued before restart MUST remain valid after restart
+      const app2 = createWebApp({
+        db: second.db,
+        auth: auth2,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+      });
+      const meAfterRestart = await app2.request("http://127.0.0.1:3000/api/me", {
+        headers: { cookie: preRestartCookie },
+      });
+      expect(meAfterRestart.status).toBe(200);
+      const meBody = (await meAfterRestart.json()) as { user: { username: string } };
+      expect(meBody.user.username).toBe("admin");
 
-    expect(() => {
+      // Verify preset acpSessions + acpSessionEvents composite unique (sessionId, seq)
+      const now = new Date();
+      second.db
+        .insert(acpSessions)
+        .values({
+          id: "sess-1",
+          userId: verified!.id,
+          agentId: "claude",
+          cwd: "/tmp",
+          placement: "outside",
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+
       second.db
         .insert(acpSessionEvents)
         .values({
           sessionId: "sess-1",
           seq: 1,
-          eventJson: JSON.stringify({ type: "duplicate" }),
+          eventJson: JSON.stringify({ type: "init" }),
           createdAt: now,
         })
         .run();
-    }).toThrow();
 
-    second.close();
+      expect(() => {
+        second.db
+          .insert(acpSessionEvents)
+          .values({
+            sessionId: "sess-1",
+            seq: 1,
+            eventJson: JSON.stringify({ type: "duplicate" }),
+            createdAt: now,
+          })
+          .run();
+      }).toThrow();
+
+      second.close();
+    } finally {
+      if (prevAuthSecret !== undefined) process.env.AGENT_REMOTE_AUTH_SECRET = prevAuthSecret;
+      if (prevBetterAuthSecret !== undefined) process.env.BETTER_AUTH_SECRET = prevBetterAuthSecret;
+    }
   });
 
-  test("better-auth login success/failure and rate-limiter-flexible 429 enforcement", async () => {
+  test("login rate limiter ignores spoofed X-Forwarded-For by default and isolates different accounts", async () => {
     const dbPath = createTempDbPath();
     const dbCtx = openDatabase(dbPath);
     try {
       const auth = createAuth({
         db: dbCtx.db,
         baseURL: "http://127.0.0.1:3000",
-        secret: "test-secret-0123456789abcdef0123456789abcdef",
       });
       await ensureDefaultAdmin(dbCtx.db, auth, { adminPassword: "AdminPassword123!" });
+
+      // Create a second user "bob" to verify per-account isolation
+      await auth.api.createUser({
+        body: {
+          name: "Bob",
+          email: "bob@agent-remote.local",
+          password: "BobPassword123!",
+          role: "user",
+          data: { username: "bob", displayUsername: "bob", disabledAgents: "[]" },
+        },
+      });
 
       const app = createWebApp({
         db: dbCtx.db,
         auth,
         probeAgents: async () => MOCK_PROBED_AGENTS,
+        // trustProxy defaults to false
         loginRateLimit: { points: 3, durationSeconds: 60, blockDurationSeconds: 60 },
       });
 
-      // 1st attempt (from IP A): valid login succeeds
-      const okLogin = await signInAs(app, "admin", "AdminPassword123!", {
-        "x-forwarded-for": "10.0.0.1",
-      });
-      expect(okLogin.response.status).toBe(200);
-      expect(okLogin.cookie).toContain("better-auth.session_token=");
+      // 3 failed attempts for "admin" with DIFFERENT spoofed X-Forwarded-For headers
+      for (let i = 1; i <= 3; i++) {
+        const fail = await signInAs(app, "admin", "WrongPassword!", {
+          "x-forwarded-for": `203.0.113.${i}`,
+        });
+        expect(fail.response.status).toBe(401);
+      }
 
-      // 2nd & 3rd attempts (from IP B): invalid passwords fail with 401
-      const fail1 = await signInAs(app, "admin", "WrongPassword!", {
-        "x-forwarded-for": "10.0.0.2",
-      });
-      expect(fail1.response.status).toBe(401);
-
-      const fail2 = await signInAs(app, "admin", "WrongPassword!", {
-        "x-forwarded-for": "10.0.0.2",
-      });
-      expect(fail2.response.status).toBe(401);
-
-      const fail3 = await signInAs(app, "admin", "WrongPassword!", {
-        "x-forwarded-for": "10.0.0.2",
-      });
-      expect(fail3.response.status).toBe(401);
-
-      // 4th attempt from IP B exceeds points=3 -> 429 Too Many Requests
+      // 4th attempt for "admin" with yet another spoofed IP MUST STILL be rate-limited (429)
       const rateLimited = await signInAs(app, "admin", "AdminPassword123!", {
-        "x-forwarded-for": "10.0.0.2",
+        "x-forwarded-for": "203.0.113.99",
       });
       expect(rateLimited.response.status).toBe(429);
       expect(Number(rateLimited.response.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+      // Different user "bob" on the same connection is NOT locked out
+      const bobSignIn = await signInAs(app, "bob", "BobPassword123!");
+      expect(bobSignIn.response.status).toBe(200);
+      expect(bobSignIn.cookie).toContain("better-auth.session_token=");
     } finally {
       dbCtx.close();
     }
   });
 
-  test("Admin user lifecycle, RBAC 401/403, Argon2id shared verifier, agent disable intersection, and static API key placement", async () => {
+  test("Admin user lifecycle via better-auth API, RBAC 401/403, Argon2id verifier, agent disable intersection, and static API key placement", async () => {
     const dbPath = createTempDbPath();
     const dbCtx = openDatabase(dbPath);
     try {
       const auth = createAuth({
         db: dbCtx.db,
         baseURL: "http://127.0.0.1:3000",
-        secret: "test-secret-0123456789abcdef0123456789abcdef",
       });
       await ensureDefaultAdmin(dbCtx.db, auth, { adminPassword: "AdminPassword123!" });
 
@@ -359,10 +426,11 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect(settingsJson.settings.agentApiConfigs.claude?.hasApiKey).toBe(true);
       expect(settingsJson.settings.agentApiConfigs.claude?.apiKeyLast4).toBe("9876");
 
-      // GET /api/admin/settings also never echoes plaintext API key
+      // GET /api/admin/settings also never echoes plaintext API key or authSecret
       const getSettingsRes = await adminClient.api.admin.settings.$get();
       const getSettingsText = await getSettingsRes.text();
       expect(getSettingsText).not.toContain(secretApiKey);
+      expect(getSettingsText).not.toContain("authSecret");
 
       // Check /api/me for alice:
       // Installed: claude, codex, bottega (kimi not_found)
@@ -375,7 +443,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect(aliceMe.effectiveAgents.map((a) => a.id)).toEqual(["claude"]);
       expect(aliceMe.effectiveAgents[0]?.agentPlacement).toEqual(["outside", "inside"]);
 
-      // Now re-enable bottega for alice (no static API key -> subscription mode -> ["outside"] only)
+      // Re-enable bottega for alice (no static API key -> subscription mode -> ["outside"] only)
       const updateDisabledRes = await adminClient.api.admin.users[":userId"][
         "disabled-agents"
       ].$put({
@@ -402,7 +470,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       const claudeAfterClear = aliceMeNoKey.effectiveAgents.find((a) => a.id === "claude");
       expect(claudeAfterClear?.agentPlacement).toEqual(["outside"]);
 
-      // Alice changes her own password -> Argon2id verifier immediately accepts new password
+      // Alice changes her own password via better-auth -> Argon2id verifier accepts new password
       const changePwRes = await aliceClient.api.me.password.$post({
         json: {
           currentPassword: "AliceInitPassword1!",
@@ -413,7 +481,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect(await verifyUserPassword(dbCtx.db, "alice", "AliceInitPassword1!")).toBeNull();
       expect(await verifyUserPassword(dbCtx.db, "alice", "AliceNewPassword2!")).not.toBeNull();
 
-      // Admin resets alice's password -> Argon2id verifier accepts reset password
+      // Admin resets alice's password via better-auth -> Argon2id verifier accepts reset password
       const resetPwRes = await adminClient.api.admin.users[":userId"].password.$post({
         param: { userId: aliceId },
         json: { password: "AdminResetPassword3!" },
@@ -421,7 +489,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect(resetPwRes.status).toBe(200);
       expect(await verifyUserPassword(dbCtx.db, "alice", "AdminResetPassword3!")).not.toBeNull();
 
-      // Admin bans alice -> active session is invalidated (401) and verifyUserPassword rejects her
+      // Admin bans alice via better-auth -> active session invalidated (401) & verifyUserPassword rejects
       const banRes = await adminClient.api.admin.users[":userId"].ban.$patch({
         param: { userId: aliceId },
         json: { banned: true, banReason: "Suspended" },
@@ -430,7 +498,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect((await aliceClient.api.me.$get()).status).toBe(401);
       expect(await verifyUserPassword(dbCtx.db, "alice", "AdminResetPassword3!")).toBeNull();
 
-      // Admin unbans alice -> verifyUserPassword accepts her again
+      // Admin unbans alice via better-auth -> verifyUserPassword accepts her again
       const unbanRes = await adminClient.api.admin.users[":userId"].ban.$patch({
         param: { userId: aliceId },
         json: { banned: false },
@@ -438,7 +506,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect(unbanRes.status).toBe(200);
       expect(await verifyUserPassword(dbCtx.db, "alice", "AdminResetPassword3!")).not.toBeNull();
 
-      // Admin deletes alice
+      // Admin deletes alice via better-auth
       const delRes = await adminClient.api.admin.users[":userId"].$delete({
         param: { userId: aliceId },
       });
@@ -449,14 +517,13 @@ describe("Stage 1: Control Plane End-to-End", () => {
     }
   });
 
-  test("User SSH public key CRUD (with format validation) and acpc dual-platform snippets", async () => {
+  test("User SSH public key CRUD with ssh2.utils.parseKey validation and acpc dual-platform snippets", async () => {
     const dbPath = createTempDbPath();
     const dbCtx = openDatabase(dbPath);
     try {
       const auth = createAuth({
         db: dbCtx.db,
         baseURL: "http://127.0.0.1:3000",
-        secret: "test-secret-0123456789abcdef0123456789abcdef",
       });
       await ensureDefaultAdmin(dbCtx.db, auth, { adminPassword: "AdminPassword123!" });
 
@@ -477,7 +544,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
         json: { publicSshHost: "ssh.mybox.internal:2222" },
       });
 
-      // Invalid SSH key is rejected with 400
+      // Completely invalid string is rejected with 400
       const badKeyRes = await client.api.me["ssh-keys"].$post({
         json: {
           label: "Bad Key",
@@ -486,12 +553,21 @@ describe("Stage 1: Control Plane End-to-End", () => {
       });
       expect(badKeyRes.status).toBe(400);
 
-      // Valid OpenSSH ed25519 key is accepted
-      const key1 = makeTestEd25519PublicKey(0x42, "laptop@local");
+      // Malformed/truncated Ed25519 key blob is rejected by ssh2.utils.parseKey with 400
+      const malformedEd25519Res = await client.api.me["ssh-keys"].$post({
+        json: {
+          label: "Malformed Ed25519",
+          publicKey: makeMalformedEd25519PublicKey(),
+        },
+      });
+      expect(malformedEd25519Res.status).toBe(400);
+
+      // Real crypto.generateKeyPairSync("ed25519") public key is accepted
+      const realKey = generateRealEd25519PublicKey("laptop@local");
       const addKeyRes = await client.api.me["ssh-keys"].$post({
         json: {
           label: "My Laptop",
-          publicKey: key1,
+          publicKey: realKey,
         },
       });
       expect(addKeyRes.status).toBe(201);
@@ -504,7 +580,7 @@ describe("Stage 1: Control Plane End-to-End", () => {
       const dupKeyRes = await client.api.me["ssh-keys"].$post({
         json: {
           label: "My Laptop Dup",
-          publicKey: key1,
+          publicKey: realKey,
         },
       });
       expect(dupKeyRes.status).toBe(409);
@@ -553,7 +629,6 @@ describe("Stage 1: Control Plane End-to-End", () => {
   test("real @botiverse/oar host probe discovers defaultRuntimes without throwing", async () => {
     const probed = await probeHostAgents({ timeoutMs: 3000 });
     expect(probed.length).toBeGreaterThan(0);
-    // Bundled bottega runtime is always present in @botiverse/oar defaultRuntimes
     const bottega = probed.find((a) => a.id === "bottega");
     expect(bottega).toBeDefined();
     expect(bottega?.installed).toBe(true);

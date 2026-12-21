@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { zValidator } from "@hono/zod-validator";
+import { APIError } from "better-auth/api";
 import { and, asc, eq } from "drizzle-orm";
 import { Hono } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { buildAdminAgentList, type AgentProbeFn } from "../../agents/index.ts";
-import { hashPassword } from "../../auth/index.ts";
+import type { AppAuth } from "../../auth/index.ts";
 import {
   CreateSshKeyInputSchema,
   CreateUserInputSchema,
@@ -13,7 +15,7 @@ import {
   SetUserBanInputSchema,
   UpdateServerSettingsInputSchema,
 } from "../../contracts/index.ts";
-import { account, session, user, userSshKeys, type AppDatabase } from "../../db/index.ts";
+import { user, userSshKeys, type AppDatabase } from "../../db/index.ts";
 import {
   getServerSettingsRaw,
   toServerSettingsDto,
@@ -24,11 +26,25 @@ import { requireAdminMiddleware, type AuthVariables } from "../middleware.ts";
 
 export interface AdminRoutesDeps {
   db: AppDatabase;
+  auth: AppAuth;
   probeAgents: AgentProbeFn;
 }
 
+function mapAuthError(err: unknown): { status: ContentfulStatusCode; message: string } {
+  if (err instanceof APIError) {
+    const status = (
+      err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 400
+    ) as ContentfulStatusCode;
+    return { status, message: err.message };
+  }
+  return {
+    status: 500,
+    message: err instanceof Error ? err.message : "Internal server error",
+  };
+}
+
 export function createAdminRoutes(deps: AdminRoutesDeps) {
-  const { db, probeAgents } = deps;
+  const { db, auth, probeAgents } = deps;
 
   return new Hono<{ Variables: AuthVariables }>()
     .use("*", requireAdminMiddleware)
@@ -50,52 +66,31 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
         return c.json({ error: "Username already exists" }, 409);
       }
 
-      const existingByEmail = db
-        .select({ id: user.id })
-        .from(user)
-        .where(eq(user.email, email))
-        .get();
-      if (existingByEmail) {
-        return c.json({ error: "Email already exists" }, 409);
+      try {
+        const result = await auth.api.createUser({
+          headers: c.req.raw.headers,
+          body: {
+            name: input.name ?? input.username,
+            email,
+            password: input.password,
+            role: input.role,
+            data: {
+              username: normalizedUsername,
+              displayUsername: input.username,
+              disabledAgents: JSON.stringify([...new Set(input.disabledAgents)]),
+            },
+          },
+        });
+
+        const created = db.select().from(user).where(eq(user.id, result.user.id)).get();
+        if (!created) {
+          return c.json({ error: "Failed to load created user" }, 500);
+        }
+        return c.json({ user: toUserDto(created) }, 201);
+      } catch (err) {
+        const mapped = mapAuthError(err);
+        return c.json({ error: mapped.message }, mapped.status);
       }
-
-      const now = new Date();
-      const userId = randomUUID();
-      const passwordHash = await hashPassword(input.password);
-
-      db.insert(user)
-        .values({
-          id: userId,
-          name: input.name ?? input.username,
-          email,
-          emailVerified: false,
-          username: normalizedUsername,
-          displayUsername: input.username,
-          role: input.role,
-          banned: false,
-          disabledAgents: JSON.stringify([...new Set(input.disabledAgents)]),
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-
-      db.insert(account)
-        .values({
-          id: randomUUID(),
-          accountId: userId,
-          providerId: "credential",
-          userId,
-          password: passwordHash,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-
-      const created = db.select().from(user).where(eq(user.id, userId)).get();
-      if (!created) {
-        return c.json({ error: "Failed to create user" }, 500);
-      }
-      return c.json({ user: toUserDto(created) }, 201);
     })
     .post(
       "/users/:userId/password",
@@ -104,43 +99,27 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
         const userId = c.req.param("userId");
         const { password } = c.req.valid("json");
 
-        const target = db.select().from(user).where(eq(user.id, userId)).get();
+        const target = db.select({ id: user.id }).from(user).where(eq(user.id, userId)).get();
         if (!target) {
           return c.json({ error: "User not found" }, 404);
         }
 
-        const now = new Date();
-        const passwordHash = await hashPassword(password);
-        const existingAccount = db
-          .select()
-          .from(account)
-          .where(and(eq(account.userId, userId), eq(account.providerId, "credential")))
-          .get();
-
-        if (existingAccount) {
-          db.update(account)
-            .set({ password: passwordHash, updatedAt: now })
-            .where(eq(account.id, existingAccount.id))
-            .run();
-        } else {
-          db.insert(account)
-            .values({
-              id: randomUUID(),
-              accountId: userId,
-              providerId: "credential",
+        try {
+          await auth.api.setUserPassword({
+            headers: c.req.raw.headers,
+            body: {
               userId,
-              password: passwordHash,
-              createdAt: now,
-              updatedAt: now,
-            })
-            .run();
+              newPassword: password,
+            },
+          });
+          return c.json({ ok: true });
+        } catch (err) {
+          const mapped = mapAuthError(err);
+          return c.json({ error: mapped.message }, mapped.status);
         }
-
-        db.update(user).set({ updatedAt: now }).where(eq(user.id, userId)).run();
-        return c.json({ ok: true });
       },
     )
-    .patch("/users/:userId/ban", zValidator("json", SetUserBanInputSchema), (c) => {
+    .patch("/users/:userId/ban", zValidator("json", SetUserBanInputSchema), async (c) => {
       const userId = c.req.param("userId");
       const currentUser = c.get("currentUser");
       const { banned, banReason } = c.req.valid("json");
@@ -149,24 +128,29 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
         return c.json({ error: "Cannot ban your own admin account" }, 400);
       }
 
-      const target = db.select().from(user).where(eq(user.id, userId)).get();
+      const target = db.select({ id: user.id }).from(user).where(eq(user.id, userId)).get();
       if (!target) {
         return c.json({ error: "User not found" }, 404);
       }
 
-      const now = new Date();
-      db.update(user)
-        .set({
-          banned,
-          banReason: banned ? (banReason ?? null) : null,
-          banExpires: null,
-          updatedAt: now,
-        })
-        .where(eq(user.id, userId))
-        .run();
-
-      if (banned) {
-        db.delete(session).where(eq(session.userId, userId)).run();
+      try {
+        if (banned) {
+          await auth.api.banUser({
+            headers: c.req.raw.headers,
+            body: {
+              userId,
+              ...(banReason ? { banReason } : {}),
+            },
+          });
+        } else {
+          await auth.api.unbanUser({
+            headers: c.req.raw.headers,
+            body: { userId },
+          });
+        }
+      } catch (err) {
+        const mapped = mapAuthError(err);
+        return c.json({ error: mapped.message }, mapped.status);
       }
 
       const updated = db.select().from(user).where(eq(user.id, userId)).get();
@@ -175,7 +159,7 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
       }
       return c.json({ user: toUserDto(updated) });
     })
-    .delete("/users/:userId", (c) => {
+    .delete("/users/:userId", async (c) => {
       const userId = c.req.param("userId");
       const currentUser = c.get("currentUser");
 
@@ -188,8 +172,16 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
         return c.json({ error: "User not found" }, 404);
       }
 
-      db.delete(user).where(eq(user.id, userId)).run();
-      return c.json({ ok: true });
+      try {
+        await auth.api.removeUser({
+          headers: c.req.raw.headers,
+          body: { userId },
+        });
+        return c.json({ ok: true });
+      } catch (err) {
+        const mapped = mapAuthError(err);
+        return c.json({ error: mapped.message }, mapped.status);
+      }
     })
     .put(
       "/users/:userId/disabled-agents",

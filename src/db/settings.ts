@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
   maskApiKey,
@@ -47,6 +48,38 @@ function parseAgentApiConfigs(raw: string | null | undefined): Record<string, St
   } catch {
     return {};
   }
+}
+
+export function getOrCreateAuthSecret(db: AppDatabase): string {
+  const row = db
+    .select({ authSecret: serverSettings.authSecret })
+    .from(serverSettings)
+    .where(eq(serverSettings.id, 1))
+    .get();
+  if (row?.authSecret) {
+    return row.authSecret;
+  }
+
+  const generated = randomBytes(32).toString("hex");
+  const now = new Date();
+  if (!row) {
+    db.insert(serverSettings)
+      .values({
+        id: 1,
+        globalDisabledAgents: "[]",
+        publicSshHost: process.env.AGENT_REMOTE_PUBLIC_SSH_HOST || "localhost:2222",
+        agentApiConfigs: "{}",
+        authSecret: generated,
+        updatedAt: now,
+      })
+      .run();
+  } else {
+    db.update(serverSettings)
+      .set({ authSecret: generated, updatedAt: now })
+      .where(eq(serverSettings.id, 1))
+      .run();
+  }
+  return generated;
 }
 
 export function getServerSettingsRaw(db: AppDatabase): ParsedServerSettings {

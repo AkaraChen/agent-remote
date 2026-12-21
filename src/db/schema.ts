@@ -93,6 +93,7 @@ export const serverSettings = sqliteTable("server_settings", {
   globalDisabledAgents: text("global_disabled_agents").notNull().default("[]"),
   publicSshHost: text("public_ssh_host").notNull().default("localhost:2222"),
   agentApiConfigs: text("agent_api_configs").notNull().default("{}"),
+  authSecret: text("auth_secret").notNull().default(""),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
 

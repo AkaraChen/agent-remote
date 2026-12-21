@@ -1,0 +1,1 @@
+ALTER TABLE `server_settings` ADD `auth_secret` text DEFAULT '' NOT NULL;

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { utils as ssh2Utils } from "ssh2";
 
 const ALLOWED_SSH_KEY_TYPES = new Set([
   "ssh-ed25519",
@@ -19,8 +20,9 @@ export interface ParsedSshPublicKey {
 }
 
 /**
- * Validates an OpenSSH public key line and computes its SHA256 fingerprint.
- * Returns null if the format or binary wire header is invalid.
+ * Validates an OpenSSH public key line using `ssh2.utils.parseKey()` and
+ * computes its standard SHA256 fingerprint. Rejects private keys, malformed
+ * blobs, and unsupported key types.
  */
 export function parseOpenSshPublicKey(input: string): ParsedSshPublicKey | null {
   const trimmed = input.trim();
@@ -28,42 +30,27 @@ export function parseOpenSshPublicKey(input: string): ParsedSshPublicKey | null 
     return null;
   }
 
-  const parts = trimmed.split(/\s+/);
-  if (parts.length < 2) {
+  const parsed = ssh2Utils.parseKey(trimmed);
+  if (parsed instanceof Error || Array.isArray(parsed) || parsed.isPrivateKey()) {
     return null;
   }
 
-  const [keyType, keyData, ...commentParts] = parts;
-  if (!keyType || !keyData || !ALLOWED_SSH_KEY_TYPES.has(keyType)) {
+  if (!ALLOWED_SSH_KEY_TYPES.has(parsed.type)) {
     return null;
   }
 
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(keyData) || keyData.length % 4 !== 0) {
+  const pubBlob = parsed.getPublicSSH();
+  if (!pubBlob || pubBlob.length === 0) {
     return null;
   }
 
-  const raw = Buffer.from(keyData, "base64");
-  // Re-encode check to reject non-canonical garbage
-  if (raw.length < 16 || raw.toString("base64") !== keyData) {
-    return null;
-  }
-
-  // OpenSSH public key blob starts with uint32 big-endian length + ASCII key type string
-  const typeLen = raw.readUInt32BE(0);
-  if (typeLen <= 0 || 4 + typeLen > raw.length) {
-    return null;
-  }
-  const embeddedType = raw.subarray(4, 4 + typeLen).toString("ascii");
-  if (embeddedType !== keyType) {
-    return null;
-  }
-
-  const comment = commentParts.length > 0 ? commentParts.join(" ") : null;
-  const normalized = comment ? `${keyType} ${keyData} ${comment}` : `${keyType} ${keyData}`;
-  const digest = createHash("sha256").update(raw).digest("base64").replace(/=+$/, "");
+  const keyData = pubBlob.toString("base64");
+  const comment = parsed.comment?.trim() || null;
+  const normalized = comment ? `${parsed.type} ${keyData} ${comment}` : `${parsed.type} ${keyData}`;
+  const digest = createHash("sha256").update(pubBlob).digest("base64").replace(/=+$/, "");
 
   return {
-    keyType,
+    keyType: parsed.type,
     keyData,
     comment,
     normalized,

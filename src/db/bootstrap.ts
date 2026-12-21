@@ -22,6 +22,7 @@ function generateStrongPassword(): string {
 
 /**
  * Ensures at least one admin user exists in the database.
+ * Uses `auth.api.createUser` directly so public sign-up stays disabled.
  * Idempotent: if any user with role === "admin" already exists, does nothing.
  */
 export async function ensureDefaultAdmin(
@@ -42,22 +43,19 @@ export async function ensureDefaultAdmin(
   const isGenerated = !envPassword || envPassword.trim().length === 0;
   const password = isGenerated ? generateStrongPassword() : envPassword.trim();
 
-  const created = await auth.api.signUpEmail({
+  await auth.api.createUser({
     body: {
       name: "Administrator",
       email: `${adminUsername}@agent-remote.local`,
-      username: adminUsername,
       password,
+      role: "admin",
+      data: {
+        username: adminUsername,
+        displayUsername: adminUsername,
+        disabledAgents: "[]",
+      },
     },
   });
-
-  db.update(user)
-    .set({
-      role: "admin",
-      updatedAt: new Date(),
-    })
-    .where(eq(user.id, created.user.id))
-    .run();
 
   if (isGenerated) {
     const log = options.logger ?? console;

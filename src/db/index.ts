@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -11,7 +12,6 @@ export type AppDatabase = BunSQLiteDatabase<Schema>;
 export interface DatabaseContext {
   sqlite: Database;
   db: AppDatabase;
-  appliedMigrations: string[];
   close: () => void;
 }
 
@@ -25,10 +25,10 @@ export function openDatabase(dbPath: string): DatabaseContext {
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec("PRAGMA busy_timeout = 5000;");
 
-  const { applied } = runEmbeddedMigrations(sqlite);
   const db = drizzle(sqlite, { schema });
+  runEmbeddedMigrations(db);
 
-  // Ensure singleton server_settings row exists
+  // Ensure singleton server_settings row exists with a persistent authSecret
   const existing = db.select().from(serverSettings).where(eq(serverSettings.id, 1)).get();
   if (!existing) {
     db.insert(serverSettings)
@@ -37,15 +37,23 @@ export function openDatabase(dbPath: string): DatabaseContext {
         globalDisabledAgents: "[]",
         publicSshHost: process.env.AGENT_REMOTE_PUBLIC_SSH_HOST || "localhost:2222",
         agentApiConfigs: "{}",
+        authSecret: randomBytes(32).toString("hex"),
         updatedAt: new Date(),
       })
+      .run();
+  } else if (!existing.authSecret) {
+    db.update(serverSettings)
+      .set({
+        authSecret: randomBytes(32).toString("hex"),
+        updatedAt: new Date(),
+      })
+      .where(eq(serverSettings.id, 1))
       .run();
   }
 
   return {
     sqlite,
     db,
-    appliedMigrations: applied,
     close: () => sqlite.close(),
   };
 }

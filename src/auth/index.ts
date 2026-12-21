@@ -1,8 +1,8 @@
-import { randomBytes } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, username } from "better-auth/plugins";
 import { schema, type AppDatabase } from "../db/index.ts";
+import { getOrCreateAuthSecret } from "../db/settings.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 
 export interface CreateAuthOptions {
@@ -17,7 +17,7 @@ export function createAuth(options: CreateAuthOptions) {
     options.secret ??
     process.env.AGENT_REMOTE_AUTH_SECRET ??
     process.env.BETTER_AUTH_SECRET ??
-    randomBytes(32).toString("hex");
+    getOrCreateAuthSecret(options.db);
 
   const baseURL = options.baseURL ?? process.env.AGENT_REMOTE_BASE_URL ?? "http://127.0.0.1:3000";
 
@@ -32,6 +32,7 @@ export function createAuth(options: CreateAuthOptions) {
     trustedOrigins: options.trustedOrigins ?? ["http://localhost:*", "http://127.0.0.1:*"],
     emailAndPassword: {
       enabled: true,
+      disableSignUp: true,
       password: {
         hash: hashPassword,
         verify: verifyPassword,

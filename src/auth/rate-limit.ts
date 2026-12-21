@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { RateLimiterMemory, RateLimiterRes } from "rate-limiter-flexible";
 
 export interface LoginRateLimitOptions {
@@ -8,17 +8,47 @@ export interface LoginRateLimitOptions {
   durationSeconds?: number;
   /** Block duration in seconds after exceeding `points`. Default: 60. */
   blockDurationSeconds?: number;
+  /**
+   * Trust `X-Forwarded-For` / `X-Real-IP` proxy headers.
+   * Disabled by default so clients cannot spoof headers to bypass rate limits.
+   */
+  trustProxy?: boolean;
+  /** Optional custom connection IP resolver (e.g. from Bun server.requestIP). */
+  resolveClientIp?: (c: Context) => string | undefined;
 }
 
-function getClientKey(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+function getClientIp(c: Context, options: LoginRateLimitOptions): string {
+  if (options.trustProxy) {
+    const forwarded = c.req.raw.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const first = forwarded.split(",")[0]?.trim();
+      if (first) return first;
+    }
+    const realIp = c.req.raw.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
   }
-  const realIp = headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-  return "local";
+
+  const resolved = options.resolveClientIp?.(c)?.trim();
+  if (resolved) return resolved;
+
+  return "direct";
+}
+
+async function extractLoginIdentifier(req: Request): Promise<string> {
+  try {
+    const body = (await req.clone().json()) as Record<string, unknown> | null;
+    if (body && typeof body === "object") {
+      if (typeof body.username === "string" && body.username.trim().length > 0) {
+        return body.username.trim().toLowerCase();
+      }
+      if (typeof body.email === "string" && body.email.trim().length > 0) {
+        return body.email.trim().toLowerCase();
+      }
+    }
+  } catch {
+    // Non-JSON or empty body: fall back to anonymous bucket
+  }
+  return "_unknown";
 }
 
 export function createLoginRateLimiter(options: LoginRateLimitOptions = {}): {
@@ -33,7 +63,9 @@ export function createLoginRateLimiter(options: LoginRateLimitOptions = {}): {
 
   const middleware: MiddlewareHandler = async (c, next) => {
     if (c.req.method === "POST" && c.req.path.startsWith("/api/auth/sign-in")) {
-      const key = getClientKey(c.req.raw.headers);
+      const ip = getClientIp(c, options);
+      const identifier = await extractLoginIdentifier(c.req.raw);
+      const key = `${ip}:${identifier}`;
       try {
         await limiter.consume(key, 1);
       } catch (err) {

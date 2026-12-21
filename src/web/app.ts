@@ -26,11 +26,13 @@ export function createWebApp(options: CreateWebAppOptions) {
 
   const adminRoutes = createAdminRoutes({
     db: options.db,
+    auth: options.auth,
     probeAgents,
   });
 
   const meRoutes = createMeRoutes({
     db: options.db,
+    auth: options.auth,
     probeAgents,
   });
 
