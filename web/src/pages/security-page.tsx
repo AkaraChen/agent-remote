@@ -1,0 +1,439 @@
+import * as React from "react";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { KeyRoundIcon, Loader2Icon, PlusIcon, Trash2Icon } from "lucide-react";
+import { useForm } from "react-hook-form";
+import { toast } from "sonner";
+import { z } from "zod";
+import { extractErrorMessage, getApiClient, queryKeys } from "@/api";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+
+const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "请输入当前密码"),
+    newPassword: z.string().min(8, "新密码至少 8 位").max(128, "新密码最多 128 位"),
+    confirmPassword: z.string().min(1, "请再次输入新密码"),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    path: ["confirmPassword"],
+    message: "两次输入的新密码不一致",
+  });
+
+type ChangePasswordValues = z.infer<typeof changePasswordSchema>;
+
+const addSshKeySchema = z.object({
+  label: z.string().trim().min(1, "请输入公钥备注名称").max(100),
+  publicKey: z
+    .string()
+    .trim()
+    .min(1, "请粘贴 OpenSSH 公钥")
+    .refine(
+      (val) => /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))\s+\S+/.test(val),
+      "仅支持 ssh-ed25519 / ssh-rsa / ecdsa-* 格式的 OpenSSH 公钥",
+    ),
+});
+
+type AddSshKeyValues = z.infer<typeof addSshKeySchema>;
+
+function truncatePublicKey(key: string): string {
+  if (key.length <= 48) return key;
+  return `${key.slice(0, 26)}…${key.slice(-18)}`;
+}
+
+function formatDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString();
+  } catch {
+    return iso;
+  }
+}
+
+export function SecurityPage() {
+  const queryClient = useQueryClient();
+  const [addDialogOpen, setAddDialogOpen] = React.useState(false);
+  const [keyToDelete, setKeyToDelete] = React.useState<{
+    id: string;
+    label: string;
+    fingerprint: string;
+  } | null>(null);
+
+  const passwordForm = useForm<ChangePasswordValues>({
+    resolver: zodResolver(changePasswordSchema),
+    defaultValues: {
+      currentPassword: "",
+      newPassword: "",
+      confirmPassword: "",
+    },
+  });
+
+  const sshKeyForm = useForm<AddSshKeyValues>({
+    resolver: zodResolver(addSshKeySchema),
+    defaultValues: {
+      label: "",
+      publicKey: "",
+    },
+  });
+
+  const { data: sshKeysData, isLoading: keysLoading } = useQuery({
+    queryKey: queryKeys.mySshKeys,
+    queryFn: async () => {
+      const res = await getApiClient().api.me["ssh-keys"].$get();
+      if (!res.ok) {
+        throw await extractErrorMessage(res);
+      }
+      return await res.json();
+    },
+  });
+
+  const changePasswordMutation = useMutation({
+    mutationFn: async (values: ChangePasswordValues) => {
+      const res = await getApiClient().api.me.password.$post({
+        json: {
+          currentPassword: values.currentPassword,
+          newPassword: values.newPassword,
+        },
+      });
+      if (!res.ok) {
+        throw await extractErrorMessage(res);
+      }
+      return await res.json();
+    },
+    onSuccess: () => {
+      toast.success("密码已更新");
+      passwordForm.reset();
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "修改密码失败");
+    },
+  });
+
+  const addSshKeyMutation = useMutation({
+    mutationFn: async (values: AddSshKeyValues) => {
+      const res = await getApiClient().api.me["ssh-keys"].$post({
+        json: {
+          label: values.label,
+          publicKey: values.publicKey,
+        },
+      });
+      if (!res.ok) {
+        throw await extractErrorMessage(res);
+      }
+      return await res.json();
+    },
+    onSuccess: async () => {
+      toast.success("SSH 公钥已添加");
+      sshKeyForm.reset();
+      setAddDialogOpen(false);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.mySshKeys });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "添加 SSH 公钥失败");
+    },
+  });
+
+  const deleteSshKeyMutation = useMutation({
+    mutationFn: async (keyId: string) => {
+      const res = await getApiClient().api.me["ssh-keys"][":keyId"].$delete({
+        param: { keyId },
+      });
+      if (!res.ok) {
+        throw await extractErrorMessage(res);
+      }
+      return await res.json();
+    },
+    onSuccess: async () => {
+      toast.success("SSH 公钥已删除");
+      setKeyToDelete(null);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.mySshKeys });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "删除 SSH 公钥失败");
+    },
+  });
+
+  const sshKeys = sshKeysData?.sshKeys ?? [];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">账号安全与 SSH 公钥</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          管理登录密码与用于 SSH 免密连接远端 Agent 网关的公钥。
+        </p>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>修改个人密码</CardTitle>
+          <CardDescription>建议使用至少 8 位的高强度随机密码</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            onSubmit={passwordForm.handleSubmit((v) => changePasswordMutation.mutate(v))}
+            className="grid max-w-md gap-4"
+            noValidate
+          >
+            <div className="space-y-2">
+              <Label htmlFor="current-password">当前密码</Label>
+              <Input
+                id="current-password"
+                type="password"
+                autoComplete="current-password"
+                {...passwordForm.register("currentPassword")}
+              />
+              {passwordForm.formState.errors.currentPassword && (
+                <p className="text-xs text-destructive">
+                  {passwordForm.formState.errors.currentPassword.message}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="new-password">新密码</Label>
+              <Input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                {...passwordForm.register("newPassword")}
+              />
+              {passwordForm.formState.errors.newPassword && (
+                <p className="text-xs text-destructive">
+                  {passwordForm.formState.errors.newPassword.message}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="confirm-password">确认新密码</Label>
+              <Input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                {...passwordForm.register("confirmPassword")}
+              />
+              {passwordForm.formState.errors.confirmPassword && (
+                <p className="text-xs text-destructive">
+                  {passwordForm.formState.errors.confirmPassword.message}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <Button type="submit" disabled={changePasswordMutation.isPending}>
+                {changePasswordMutation.isPending && (
+                  <Loader2Icon className="size-4 animate-spin" />
+                )}
+                保存新密码
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <KeyRoundIcon className="size-4 text-muted-foreground" />
+            <span>SSH 公钥</span>
+          </CardTitle>
+          <CardDescription>
+            支持 <code className="rounded bg-muted px-1 py-0.5 text-xs">ssh-ed25519</code>、
+            <code className="rounded bg-muted px-1 py-0.5 text-xs">ssh-rsa</code> 与{" "}
+            <code className="rounded bg-muted px-1 py-0.5 text-xs">ecdsa-*</code> 公钥。
+          </CardDescription>
+          <CardAction>
+            <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
+              <DialogTrigger asChild>
+                <Button size="sm">
+                  <PlusIcon className="size-4" />
+                  新增 SSH 公钥
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>新增 SSH 公钥</DialogTitle>
+                  <DialogDescription>
+                    通常位于本机 <code className="rounded bg-muted px-1 py-0.5 text-xs">~/.ssh/id_ed25519.pub</code>
+                  </DialogDescription>
+                </DialogHeader>
+                <form
+                  onSubmit={sshKeyForm.handleSubmit((v) => addSshKeyMutation.mutate(v))}
+                  className="space-y-4"
+                  noValidate
+                >
+                  <div className="space-y-2">
+                    <Label htmlFor="ssh-key-label">名称</Label>
+                    <Input
+                      id="ssh-key-label"
+                      placeholder="例如 MacBook Pro"
+                      {...sshKeyForm.register("label")}
+                    />
+                    {sshKeyForm.formState.errors.label && (
+                      <p className="text-xs text-destructive">
+                        {sshKeyForm.formState.errors.label.message}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="ssh-key-value">OpenSSH 公钥</Label>
+                    <Textarea
+                      id="ssh-key-value"
+                      rows={4}
+                      className="font-mono text-xs"
+                      placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..."
+                      {...sshKeyForm.register("publicKey")}
+                    />
+                    {sshKeyForm.formState.errors.publicKey && (
+                      <p className="text-xs text-destructive">
+                        {sshKeyForm.formState.errors.publicKey.message}
+                      </p>
+                    )}
+                  </div>
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setAddDialogOpen(false)}
+                    >
+                      取消
+                    </Button>
+                    <Button type="submit" disabled={addSshKeyMutation.isPending}>
+                      {addSshKeyMutation.isPending && (
+                        <Loader2Icon className="size-4 animate-spin" />
+                      )}
+                      添加公钥
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          </CardAction>
+        </CardHeader>
+
+        <CardContent>
+          {keysLoading ? (
+            <div className="flex items-center py-8 text-sm text-muted-foreground">
+              <Loader2Icon className="mr-2 size-4 animate-spin" />
+              正在加载 SSH 公钥…
+            </div>
+          ) : sshKeys.length === 0 ? (
+            <div className="rounded-lg border border-dashed py-10 text-center text-sm text-muted-foreground">
+              尚未添加任何 SSH 公钥。点击右上角「新增 SSH 公钥」以启用免密连接。
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>名称</TableHead>
+                  <TableHead>指纹</TableHead>
+                  <TableHead>公钥预览</TableHead>
+                  <TableHead>添加时间</TableHead>
+                  <TableHead className="w-[80px] text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sshKeys.map((key) => (
+                  <TableRow key={key.id}>
+                    <TableCell className="font-medium">{key.label}</TableCell>
+                    <TableCell className="font-mono text-xs">{key.fingerprint}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">
+                      {truncatePublicKey(key.publicKey)}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {formatDate(key.createdAt)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 text-destructive hover:text-destructive"
+                        aria-label={`删除公钥 ${key.label}`}
+                        onClick={() =>
+                          setKeyToDelete({
+                            id: key.id,
+                            label: key.label,
+                            fingerprint: key.fingerprint,
+                          })
+                        }
+                      >
+                        <Trash2Icon className="size-4" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <AlertDialog
+        open={keyToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setKeyToDelete(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除 SSH 公钥</AlertDialogTitle>
+            <AlertDialogDescription>
+              确定要删除公钥「{keyToDelete?.label}」（{keyToDelete?.fingerprint}）吗？删除后该密钥将立即无法用于 SSH 登录。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (keyToDelete) {
+                  deleteSshKeyMutation.mutate(keyToDelete.id);
+                }
+              }}
+            >
+              确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
