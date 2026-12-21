@@ -585,32 +585,64 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
     child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
 
     let aborted = false;
+    let fallbackKillTimer: ReturnType<typeof setTimeout> | null = null;
     const onAbort = () => {
       aborted = true;
-      if (child.pid !== undefined) {
-        if (isPosix) {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            // Process group may have already exited
-          }
-        } else {
-          void killProcessTree(child.pid, "SIGKILL");
-        }
-      } else {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // Ignore
-        }
+      // 1. Send SIGTERM first so `__sandbox-exec` runs its signal handler and calls
+      //    MXC native `proc.kill()` + `proc.dispose()` (handles `--new-session` bwrap cleanly).
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore if already exited
       }
+
+      // 2. Bounded 150ms fallback in case `__sandbox-exec` did not exit gracefully.
+      fallbackKillTimer = setTimeout(() => {
+        if (child.exitCode === null && child.pid !== undefined) {
+          void killProcessTree(child.pid, "SIGKILL").finally(() => {
+            if (isPosix && child.pid !== undefined) {
+              try {
+                process.kill(-child.pid, "SIGKILL");
+              } catch {
+                // Process group already exited
+              }
+            }
+          });
+        }
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 150);
+      fallbackKillTimer.unref?.();
     };
     options.signal.addEventListener("abort", onAbort, { once: true });
 
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (code) => resolve(code));
+      let settled = false;
+      const done = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(code);
+      };
+      child.once("error", (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      // When aborted, resolve on `exit` without waiting indefinitely for any orphaned
+      // descendant to close inherited stdout/stderr pipes.
+      child.once("exit", (code) => {
+        if (aborted) {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          done(code);
+        }
+      });
+      child.once("close", (code) => done(code));
     }).finally(() => {
+      if (fallbackKillTimer !== null) {
+        clearTimeout(fallbackKillTimer);
+        fallbackKillTimer = null;
+      }
       options.signal?.removeEventListener("abort", onAbort);
       try {
         fs.unlinkSync(configPath);

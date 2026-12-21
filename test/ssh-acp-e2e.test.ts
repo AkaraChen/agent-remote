@@ -1884,21 +1884,29 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
 
     const ws = createTempDir("agent-remote-abort-ws-");
     const controller = new AbortController();
+    const readyFile = path.join(ws, "ready.txt");
     const markerFile = path.join(ws, "should-not-be-created.txt");
 
-    const start = Date.now();
     const promise = runInSandbox({
-      command: `sleep 10 && echo leaked > "${markerFile}"`,
+      command: `echo ready > "${readyFile}" && sleep 10 && echo leaked > "${markerFile}"`,
       workspaceRoot: ws,
       networkMode: "none",
       signal: controller.signal,
     });
 
-    setTimeout(() => controller.abort(), 300);
+    // Wait until the sandboxed process (`bwrap` + `sleep 10`) is genuinely running.
+    const readyDeadline = Date.now() + 5000;
+    while (!fs.existsSync(readyFile) && Date.now() < readyDeadline) {
+      await Bun.sleep(20);
+    }
+    expect(fs.existsSync(readyFile)).toBe(true);
+
+    const abortAt = Date.now();
+    controller.abort();
 
     await expect(promise).rejects.toThrow(/aborted/i);
-    const elapsed = Date.now() - start;
-    expect(elapsed).toBeLessThan(3000);
+    const abortLatencyMs = Date.now() - abortAt;
+    expect(abortLatencyMs).toBeLessThan(2000);
     await Bun.sleep(200);
     expect(fs.existsSync(markerFile)).toBe(false);
   });
