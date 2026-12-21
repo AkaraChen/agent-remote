@@ -3,6 +3,10 @@ import { defineCommand, runMain } from "citty";
 import { createAuth } from "../auth/index.ts";
 import { ensureDefaultAdmin } from "../db/bootstrap.ts";
 import { openDatabase } from "../db/index.ts";
+import {
+  ensureKoffiAddonExtracted,
+  ensureNativeAssetsExtracted,
+} from "../runtime/native-assets.ts";
 import { createWebApp } from "../web/index.ts";
 
 const serveCommand = defineCommand({
@@ -28,6 +32,8 @@ const serveCommand = defineCommand({
     },
   },
   async run({ args }) {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
     const port = Number(args["web-port"]);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) {
       throw new Error(`Invalid --web-port value: "${args["web-port"]}"`);
@@ -69,6 +75,20 @@ const serveCommand = defineCommand({
   },
 });
 
+const probeCommand = defineCommand({
+  meta: {
+    name: "probe",
+    description: "Probe host sandbox capabilities",
+  },
+  async run() {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
+    const { probeSandboxCapabilities } = await import("../sandbox/index.ts");
+    const capabilities = probeSandboxCapabilities();
+    console.log(JSON.stringify(capabilities, null, 2));
+  },
+});
+
 export const mainCommand = defineCommand({
   meta: {
     name: "agent-remote",
@@ -77,9 +97,12 @@ export const mainCommand = defineCommand({
   },
   subCommands: {
     serve: serveCommand,
+    probe: probeCommand,
   },
 });
 
 if (import.meta.main) {
+  ensureNativeAssetsExtracted();
+  await ensureKoffiAddonExtracted();
   await runMain(mainCommand);
 }
