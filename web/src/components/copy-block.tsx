@@ -1,0 +1,89 @@
+import * as React from "react";
+import { CheckIcon, CopyIcon } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+async function copyText(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== "undefined") {
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function CopyBlock({
+  label,
+  command,
+  className,
+}: {
+  label?: string;
+  command: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = React.useState(false);
+  const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const ok = await copyText(command);
+    if (ok) {
+      setCopied(true);
+      toast.success(label ? `已复制「${label}」` : "已复制到剪贴板");
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1800);
+    } else {
+      toast.error("复制失败，请手动选中复制");
+    }
+  };
+
+  return (
+    <div className={cn("flex flex-col gap-1.5", className)}>
+      {label && <span className="text-xs font-medium text-muted-foreground">{label}</span>}
+      <div className="flex items-start gap-2 rounded-lg border bg-muted/50 px-3 py-2.5">
+        <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-relaxed text-foreground whitespace-pre-wrap break-all">
+          <code>{command}</code>
+        </pre>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-7 shrink-0"
+          onClick={handleCopy}
+          aria-label={label ? `复制 ${label}` : "复制命令"}
+          title="复制"
+        >
+          {copied ? (
+            <CheckIcon className="size-3.5 text-emerald-600" />
+          ) : (
+            <CopyIcon className="size-3.5" />
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}

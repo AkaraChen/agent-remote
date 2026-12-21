@@ -6,6 +6,7 @@ import {
   type LoginRateLimitOptions,
 } from "../auth/index.ts";
 import type { AppDatabase } from "../db/index.ts";
+import { EMBEDDED_WEB_ASSETS, type EmbeddedWebAsset } from "./embedded-assets.gen.ts";
 import { createRequireAuthMiddleware, type AuthVariables } from "./middleware.ts";
 import { createAdminRoutes } from "./routes/admin.ts";
 import { createMeRoutes } from "./routes/me.ts";
@@ -15,6 +16,19 @@ export interface CreateWebAppOptions {
   auth: AppAuth;
   probeAgents?: AgentProbeFn;
   loginRateLimit?: LoginRateLimitOptions;
+}
+
+function serveEmbeddedAsset(asset: EmbeddedWebAsset, method: string): Response {
+  const headers = new Headers({
+    "Content-Type": asset.contentType,
+    "Cache-Control": asset.immutable
+      ? "public, max-age=31536000, immutable"
+      : "no-cache",
+  });
+  if (method === "HEAD") {
+    return new Response(null, { status: 200, headers });
+  }
+  return new Response(Bun.file(asset.filePath), { status: 200, headers });
 }
 
 export function createWebApp(options: CreateWebAppOptions) {
@@ -43,7 +57,26 @@ export function createWebApp(options: CreateWebAppOptions) {
     .use("/api/admin/*", requireAuth)
     .use("/api/me/*", requireAuth)
     .route("/api/admin", adminRoutes)
-    .route("/api/me", meRoutes);
+    .route("/api/me", meRoutes)
+    .all("/api/*", (c) => c.json({ error: "Not found" }, 404))
+    .on(["GET", "HEAD"], "*", (c) => {
+      const reqPath = c.req.path;
+      const directAsset = EMBEDDED_WEB_ASSETS[reqPath];
+      if (directAsset) {
+        return serveEmbeddedAsset(directAsset, c.req.method);
+      }
+
+      // Do not SPA-fallback missing hashed asset files
+      if (reqPath.startsWith("/assets/")) {
+        return c.text("Not found", 404);
+      }
+
+      const indexHtml = EMBEDDED_WEB_ASSETS["/index.html"];
+      if (!indexHtml) {
+        return c.text("Web UI assets not built. Run `bun run web:build`.", 404);
+      }
+      return serveEmbeddedAsset(indexHtml, c.req.method);
+    });
 
   return app;
 }

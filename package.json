@@ -8,10 +8,11 @@
   },
   "scripts": {
     "dev": "bun run src/cli/index.ts serve",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint src test",
+    "web:build": "bun run --cwd web build && bun run scripts/embed-web-dist.ts",
+    "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
+    "lint": "oxlint src test web/src",
     "test": "bun test",
-    "compile": "bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote",
+    "compile": "bun run web:build && bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
