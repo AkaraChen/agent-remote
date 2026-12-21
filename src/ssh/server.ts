@@ -1,0 +1,469 @@
+import * as crypto from "node:crypto";
+import type { Duplex } from "node:stream";
+import type { Runtime } from "@botiverse/oar";
+import { and, eq } from "drizzle-orm";
+import { RateLimiterMemory, RateLimiterRes } from "rate-limiter-flexible";
+import { Server as Ssh2Server, utils as sshUtils, type AuthContext, type Connection } from "ssh2";
+import {
+  serveAcpOverChannel,
+  validateAcpExecAdmission,
+  type AuthenticatedSshUser,
+} from "../acp/gateway.ts";
+import type { AgentProbeFn } from "../agents/index.ts";
+import { verifyUserPassword } from "../auth/password.ts";
+import { user, userSshKeys, type AppDatabase } from "../db/index.ts";
+import {
+  getOrCreateSshHostPrivateKeyPem,
+  getSshHostKeyFingerprint,
+  parseJsonStringArray,
+} from "../db/settings.ts";
+import { parseAcpExecCommand } from "../engine/command.ts";
+import type { SessionProxyTokenStore } from "../proxy/index.ts";
+
+export interface SshRateLimitOptions {
+  /** Max failed SSH auth attempts per `${ip}:${username}` window. Default: 10. */
+  points?: number;
+  /** Window duration in seconds. Default: 60. */
+  durationSeconds?: number;
+  /** Block duration in seconds after exceeding points. Default: 60. */
+  blockDurationSeconds?: number;
+}
+
+export interface StartSshGatewayOptions {
+  db: AppDatabase;
+  host?: string;
+  port?: number;
+  dataDir: string;
+  /** Additional host paths explicitly denied inside sandboxes (e.g. server SQLite DB directory). */
+  extraDeniedPaths?: readonly string[];
+  runtimes?: readonly Runtime[];
+  probeAgents?: AgentProbeFn;
+  proxyServerPort?: number;
+  proxyTokenStore?: SessionProxyTokenStore;
+  rateLimit?: SshRateLimitOptions;
+  onSessionCleanup?: () => void;
+}
+
+export interface SshGatewayServer {
+  readonly server: Ssh2Server;
+  readonly host: string;
+  readonly port: number;
+  readonly hostKeyFingerprint: string;
+  readonly activeConnectionCount: number;
+  close(): Promise<void>;
+}
+
+interface ForwardedBind {
+  bindAddr: string;
+  bindPort: number;
+}
+
+const ALLOWED_FORWARD_HOSTS = new Set(["127.0.0.1", "localhost"]);
+
+function timingSafeBufferEqual(a: Buffer, b: Buffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function loadUserForPublicKeyAuth(
+  db: AppDatabase,
+  username: string,
+): { authUser: AuthenticatedSshUser; publicKeys: string[] } | null {
+  const normalized = username.trim().toLowerCase();
+  if (!normalized) return null;
+
+  const foundUser = db
+    .select()
+    .from(user)
+    .where(eq(user.username, normalized))
+    .get();
+
+  if (!foundUser || foundUser.banned) {
+    return null;
+  }
+
+  const keyRows = db
+    .select({ publicKey: userSshKeys.publicKey })
+    .from(userSshKeys)
+    .where(and(eq(userSshKeys.userId, foundUser.id)))
+    .all();
+
+  return {
+    authUser: {
+      id: foundUser.id,
+      username: foundUser.username ?? normalized,
+      name: foundUser.name,
+      role: foundUser.role ?? "user",
+      disabledAgents: parseJsonStringArray(foundUser.disabledAgents),
+    },
+    publicKeys: keyRows.map((r) => r.publicKey),
+  };
+}
+
+/**
+ * Starts the user-space `ssh2` native ACP v1 gateway server.
+ *
+ * Security hardening:
+ * - Persisted Ed25519 host key stored in SQLite (`server_settings.ssh_host_private_key_pem`).
+ * - Argon2id password auth (`verifyUserPassword`) + Ed25519/RSA/ECDSA publickey verification.
+ * - Per-`${remoteIp}:${username}` brute-force rate limiting on auth failures.
+ * - Strict attack surface minimization: rejects `pty`, `shell`, `sftp`, `x11`,
+ *   `auth-agent`, `direct-tcpip` (`tcpip`), and any `exec` other than `agent-remote-acp ...`.
+ * - Allows `tcpip-forward` ONLY for `127.0.0.1` / `localhost` (virtual port allocation)
+ *   for reverse Machine-as-Tool MCP tunneling via `forwardOut`.
+ */
+export async function startSshGatewayServer(
+  options: StartSshGatewayOptions,
+): Promise<SshGatewayServer> {
+  const listenHost = options.host ?? "127.0.0.1";
+  const listenPort = options.port ?? 2222;
+
+  const hostPrivateKeyPem = getOrCreateSshHostPrivateKeyPem(options.db);
+  const hostKeyFingerprint = getSshHostKeyFingerprint(hostPrivateKeyPem);
+
+  const authFailLimiter = new RateLimiterMemory({
+    points: options.rateLimit?.points ?? 10,
+    duration: options.rateLimit?.durationSeconds ?? 60,
+    blockDuration: options.rateLimit?.blockDurationSeconds ?? 60,
+  });
+
+  const activeConnections = new Set<Connection>();
+  let nextVirtualPort = 40000;
+
+  const allocateVirtualPort = (requestedPort: number, used: Map<number, ForwardedBind>): number => {
+    if (requestedPort > 0 && requestedPort <= 65535 && !used.has(requestedPort)) {
+      return requestedPort;
+    }
+    for (let attempts = 0; attempts < 20000; attempts++) {
+      const candidate = nextVirtualPort;
+      nextVirtualPort = nextVirtualPort >= 59999 ? 40000 : nextVirtualPort + 1;
+      if (!used.has(candidate)) {
+        return candidate;
+      }
+    }
+    throw new Error("Exhausted virtual reverse-forward ports");
+  };
+
+  const server = new Ssh2Server(
+    {
+      hostKeys: [hostPrivateKeyPem],
+      ident: "SSH-2.0-agent-remote",
+    },
+    (client: Connection, info) => {
+      activeConnections.add(client);
+      const remoteIp = info.ip || "unknown";
+      let authenticatedUser: AuthenticatedSshUser | null = null;
+      const forwards = new Map<number, ForwardedBind>();
+      const activeDisposers = new Set<() => Promise<void>>();
+
+      const cleanupConnection = () => {
+        activeConnections.delete(client);
+        forwards.clear();
+        for (const dispose of Array.from(activeDisposers)) {
+          activeDisposers.delete(dispose);
+          void dispose().catch(() => {});
+        }
+      };
+
+      client.once("close", cleanupConnection);
+      client.once("end", cleanupConnection);
+      client.on("error", () => {
+        cleanupConnection();
+      });
+
+      const isRateLimited = async (rateKey: string): Promise<boolean> => {
+        const res = await authFailLimiter.get(rateKey);
+        if (res && res.remainingPoints <= 0) {
+          return true;
+        }
+        return false;
+      };
+
+      const recordAuthFailure = async (rateKey: string): Promise<void> => {
+        try {
+          await authFailLimiter.consume(rateKey, 1);
+        } catch (err) {
+          if (!(err instanceof RateLimiterRes)) {
+            // Ignore unexpected limiter errors
+          }
+        }
+      };
+
+      client.on("authentication", (ctx: AuthContext) => {
+        void (async () => {
+          const username = ctx.username.trim().toLowerCase();
+          const rateKey = `${remoteIp}:${username || "_empty"}`;
+
+          if (ctx.method === "none") {
+            ctx.reject(["publickey", "password"]);
+            return;
+          }
+
+          if (await isRateLimited(rateKey)) {
+            ctx.reject(["publickey", "password"]);
+            return;
+          }
+
+          if (ctx.method === "password") {
+            const verified = await verifyUserPassword(options.db, username, ctx.password);
+            if (!verified) {
+              await recordAuthFailure(rateKey);
+              ctx.reject(["publickey", "password"]);
+              return;
+            }
+            authenticatedUser = {
+              id: verified.id,
+              username: verified.username,
+              name: verified.name,
+              role: verified.role,
+              disabledAgents: parseJsonStringArray(verified.disabledAgents),
+            };
+            ctx.accept();
+            return;
+          }
+
+          if (ctx.method === "publickey") {
+            const loaded = loadUserForPublicKeyAuth(options.db, username);
+            if (!loaded || loaded.publicKeys.length === 0) {
+              if (ctx.signature) {
+                await recordAuthFailure(rateKey);
+              }
+              ctx.reject(["publickey", "password"]);
+              return;
+            }
+
+            let matchedKey: ReturnType<typeof sshUtils.parseKey> | null = null;
+            for (const pubKeyStr of loaded.publicKeys) {
+              const parsed = sshUtils.parseKey(pubKeyStr);
+              if (parsed instanceof Error) continue;
+              const candidate = Array.isArray(parsed) ? parsed[0] : parsed;
+              if (!candidate) continue;
+              if (
+                candidate.type === ctx.key.algo &&
+                timingSafeBufferEqual(candidate.getPublicSSH(), ctx.key.data)
+              ) {
+                matchedKey = candidate;
+                break;
+              }
+            }
+
+            if (!matchedKey || matchedKey instanceof Error || Array.isArray(matchedKey)) {
+              if (ctx.signature) {
+                await recordAuthFailure(rateKey);
+              }
+              ctx.reject(["publickey", "password"]);
+              return;
+            }
+
+            // Unsigned probe request: accept so the client proceeds with signed auth.
+            if (!ctx.signature || !ctx.blob) {
+              ctx.accept();
+              return;
+            }
+
+            const sigValid = matchedKey.verify(
+              ctx.blob,
+              ctx.signature,
+              ctx.hashAlgo,
+            );
+            if (sigValid !== true) {
+              await recordAuthFailure(rateKey);
+              ctx.reject(["publickey", "password"]);
+              return;
+            }
+
+            authenticatedUser = loaded.authUser;
+            ctx.accept();
+            return;
+          }
+
+          ctx.reject(["publickey", "password"]);
+        })();
+      });
+
+      // Strictly reject client-initiated direct-tcpip forwarding (prevents LAN pivoting).
+      client.on("tcpip", (_accept, reject) => {
+        reject();
+      });
+
+      // Only allow tcpip-forward on loopback (127.0.0.1 / localhost) for reverse MCP tunnel.
+      client.on("request", (accept, reject, name, reqInfo) => {
+        if (name === "tcpip-forward") {
+          const bindAddr = (reqInfo.bindAddr || "").trim().toLowerCase();
+          if (!ALLOWED_FORWARD_HOSTS.has(bindAddr)) {
+            reject?.();
+            return;
+          }
+          try {
+            const allocatedPort = allocateVirtualPort(reqInfo.bindPort, forwards);
+            forwards.set(allocatedPort, {
+              bindAddr: reqInfo.bindAddr,
+              bindPort: allocatedPort,
+            });
+            if (reqInfo.bindPort === 0) {
+              accept?.(allocatedPort);
+            } else {
+              accept?.();
+            }
+          } catch {
+            reject?.();
+          }
+          return;
+        }
+
+        if (name === "cancel-tcpip-forward") {
+          forwards.delete(reqInfo.bindPort);
+          accept?.();
+          return;
+        }
+
+        reject?.();
+      });
+
+      client.on("session", (acceptSession) => {
+        const session = acceptSession();
+
+        // Explicitly reject all interactive / non-ACP SSH session features.
+        session.on("pty", (_accept, reject) => {
+          reject?.();
+        });
+        session.on("shell", (_accept, reject) => {
+          reject?.();
+        });
+        session.on("sftp", (_accept, reject) => {
+          reject?.();
+        });
+        session.on("x11", (_accept, reject) => {
+          reject?.();
+        });
+        session.on("auth-agent", (_accept, reject) => {
+          reject?.();
+        });
+
+        session.on("exec", (acceptExec, rejectExec, execInfo) => {
+          void (async () => {
+            if (!authenticatedUser) {
+              rejectExec();
+              return;
+            }
+
+            let parsedCommand;
+            try {
+              parsedCommand = parseAcpExecCommand(execInfo.command);
+            } catch {
+              rejectExec();
+              return;
+            }
+
+            if (!parsedCommand) {
+              // Arbitrary exec command: strictly reject.
+              rejectExec();
+              return;
+            }
+
+            // Validate user agent admission & placement policy BEFORE accepting exec channel.
+            try {
+              await validateAcpExecAdmission({
+                db: options.db,
+                user: authenticatedUser,
+                execCommand: parsedCommand,
+                runtimes: options.runtimes,
+                probeAgents: options.probeAgents,
+              });
+            } catch {
+              rejectExec();
+              return;
+            }
+
+            const boundForward =
+              parsedCommand.mcpPort !== undefined
+                ? forwards.get(parsedCommand.mcpPort)
+                : undefined;
+
+            const openReverseStream = (bindAddr: string, bindPort: number): Promise<Duplex> =>
+              new Promise((resolve, reject) => {
+                client.forwardOut(
+                  bindAddr,
+                  bindPort,
+                  "127.0.0.1",
+                  0,
+                  (err, stream) => {
+                    if (err) {
+                      reject(err);
+                      return;
+                    }
+                    resolve(stream);
+                  },
+                );
+              });
+
+            const channel = acceptExec();
+            try {
+              const gateway = await serveAcpOverChannel({
+                channel,
+                db: options.db,
+                user: authenticatedUser,
+                execCommand: parsedCommand,
+                dataDir: options.dataDir,
+                extraDeniedPaths: options.extraDeniedPaths,
+                runtimes: options.runtimes,
+                probeAgents: options.probeAgents,
+                openReverseStream,
+                forwardBindAddr: boundForward?.bindAddr ?? "127.0.0.1",
+                proxyServerPort: options.proxyServerPort,
+                proxyTokenStore: options.proxyTokenStore,
+                onCleanupComplete: options.onSessionCleanup,
+              });
+
+              activeDisposers.add(gateway.dispose);
+              void gateway.connection.closed.then(() => {
+                activeDisposers.delete(gateway.dispose);
+                if (!channel.destroyed) {
+                  channel.exit(0);
+                  channel.end();
+                }
+              });
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              channel.stderr.write(`${message}\n`);
+              channel.exit(1);
+              channel.end();
+            }
+          })();
+        });
+      });
+    },
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(listenPort, listenHost, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Failed to determine SSH gateway listening address");
+  }
+
+  return {
+    server,
+    host: listenHost,
+    port: addr.port,
+    hostKeyFingerprint,
+    get activeConnectionCount() {
+      return activeConnections.size;
+    },
+    async close() {
+      for (const conn of Array.from(activeConnections)) {
+        conn.end();
+      }
+      activeConnections.clear();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
+}

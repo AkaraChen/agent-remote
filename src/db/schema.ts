@@ -94,6 +94,7 @@ export const serverSettings = sqliteTable("server_settings", {
   publicSshHost: text("public_ssh_host").notNull().default("localhost:2222"),
   agentApiConfigs: text("agent_api_configs").notNull().default("{}"),
   authSecret: text("auth_secret").notNull().default(""),
+  sshHostPrivateKeyPem: text("ssh_host_private_key_pem").notNull().default(""),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
 

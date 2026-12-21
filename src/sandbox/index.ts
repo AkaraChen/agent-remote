@@ -1,3 +1,4 @@
+import { spawn as spawnChild } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -24,6 +25,8 @@ import {
   ensureKoffiAddonExtracted,
   ensureNativeAssetsExtracted,
 } from "../runtime/native-assets.ts";
+import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
+import { killProcessTree } from "../tools/workspace-path.ts";
 
 export type SandboxNetworkMode = "none" | "public-only";
 
@@ -517,47 +520,8 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
   ensureNativeAssetsExtracted();
   await ensureKoffiAddonExtracted();
 
-  if (options.signal) {
-    const spawned = await spawnInSandbox(options);
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-
-    const outStream = spawned.process.standardOutput;
-    const errStream = spawned.process.standardError;
-
-    const collectStream = (
-      stream: NodeJS.ReadableStream | null,
-      target: Buffer[],
-    ): Promise<void> =>
-      new Promise((resolve) => {
-        if (!stream) {
-          resolve();
-          return;
-        }
-        stream.on("data", (chunk: Buffer | string) => {
-          target.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-        });
-        stream.once("end", () => resolve());
-        stream.once("error", () => resolve());
-      });
-
-    try {
-      const [waitResult] = await Promise.all([
-        spawned.wait(),
-        collectStream(outStream, stdoutChunks),
-        collectStream(errStream, stderrChunks),
-      ]);
-      return {
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-        exitCode: waitResult.exitCode,
-        timedOut: waitResult.timedOut,
-        warnings: [...spawned.process.warnings],
-        outputMetadata: spawned.process.outputMetadata,
-      };
-    } finally {
-      await spawned.dispose();
-    }
+  if (options.signal?.aborted) {
+    throw new Error("Sandbox execution aborted before launch.");
   }
 
   const createdTempDir = !options.sessionTempDir;
@@ -581,7 +545,123 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
       proxyUrl,
     });
 
-    return await mxcRun(request);
+    if (!options.signal) {
+      return await mxcRun(request);
+    }
+
+    // When an AbortSignal is provided, run via our hidden `__sandbox-exec`
+    // (which invokes `@microsoft/mxc-sdk/v1` `spawnWithExtendedOptions(..., { stdio: "inherit" })`)
+    // so aborting genuinely kills the sandboxed process tree and waits for exit
+    // BEFORE `finally` removes `sessionTempDir`.
+    const configPath = path.join(sessionTempDir, `run-sandbox-${process.pid}-${Date.now()}.json`);
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        command: options.command,
+        workspaceRoot: path.resolve(options.workspaceRoot),
+        workingDirectory: options.workingDirectory
+          ? path.resolve(options.workingDirectory)
+          : path.resolve(options.workspaceRoot),
+        sessionTempDir: path.resolve(sessionTempDir),
+        networkMode,
+        timeoutMs: options.timeoutMs,
+        extraEnv: options.extraEnv,
+        extraReadonlyPaths: options.extraReadonlyPaths ? [...options.extraReadonlyPaths] : undefined,
+        extraDeniedPaths: options.extraDeniedPaths ? [...options.extraDeniedPaths] : undefined,
+      }),
+      { mode: 0o600 },
+    );
+
+    const invocation = buildSelfCliInvocation("__sandbox-exec", ["--config", configPath]);
+    const isPosix = process.platform !== "win32";
+    const child = spawnChild(invocation.command, invocation.args, {
+      detached: isPosix,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+
+    let aborted = false;
+    let fallbackKillTimer: ReturnType<typeof setTimeout> | null = null;
+    const onAbort = () => {
+      aborted = true;
+      // 1. Send SIGTERM first so `__sandbox-exec` runs its signal handler and calls
+      //    MXC native `proc.kill()` + `proc.dispose()` (handles `--new-session` bwrap cleanly).
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore if already exited
+      }
+
+      // 2. Bounded 150ms fallback in case `__sandbox-exec` did not exit gracefully.
+      fallbackKillTimer = setTimeout(() => {
+        if (child.exitCode === null && child.pid !== undefined) {
+          void killProcessTree(child.pid, "SIGKILL").finally(() => {
+            if (isPosix && child.pid !== undefined) {
+              try {
+                process.kill(-child.pid, "SIGKILL");
+              } catch {
+                // Process group already exited
+              }
+            }
+          });
+        }
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 150);
+      fallbackKillTimer.unref?.();
+    };
+    options.signal.addEventListener("abort", onAbort, { once: true });
+
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      let settled = false;
+      const done = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(code);
+      };
+      child.once("error", (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      // When aborted, resolve on `exit` without waiting indefinitely for any orphaned
+      // descendant to close inherited stdout/stderr pipes.
+      child.once("exit", (code) => {
+        if (aborted) {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          done(code);
+        }
+      });
+      child.once("close", (code) => done(code));
+    }).finally(() => {
+      if (fallbackKillTimer !== null) {
+        clearTimeout(fallbackKillTimer);
+        fallbackKillTimer = null;
+      }
+      options.signal?.removeEventListener("abort", onAbort);
+      try {
+        fs.unlinkSync(configPath);
+      } catch {
+        // Ignore
+      }
+    });
+
+    if (aborted) {
+      throw new Error("Sandbox execution aborted.");
+    }
+
+    return {
+      stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+      stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      exitCode: exitCode ?? 1,
+      timedOut: exitCode === 124,
+      warnings: [],
+    };
   } finally {
     if (managedProxy) {
       await managedProxy.close().catch(() => {});

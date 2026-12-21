@@ -1,0 +1,247 @@
+import type { SessionUpdate, ToolKind } from "@agentclientprotocol/sdk";
+import {
+  installedSessionCapabilities,
+  type AvailableInstallation,
+  type Event as OarEvent,
+  type McpServer,
+  type Runtime,
+  type SessionOptions,
+} from "@botiverse/oar";
+import { toolResultText } from "@botiverse/oar/observe";
+import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
+
+export const CONFLICTING_BUILTIN_TOOLS = [
+  "Read",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "Glob",
+  "Grep",
+  "Bash",
+  "NotebookEdit",
+] as const;
+
+export const WORKSPACE_MCP_SYSTEM_PROMPT_APPENDIX = [
+  "You are connected to the user's remote workspace via the `workspace` MCP server.",
+  "Your local working directory is an isolated empty stub on the server and does NOT contain the user's files.",
+  "Always use the `workspace` MCP tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`) to inspect and modify files or run commands in the user's workspace.",
+].join(" ");
+
+function resolveMcpRemoteCommand(): { command: string; prefixArgs: string[] } {
+  const invocation = buildSelfCliInvocation("__mcp-remote", []);
+  return { command: invocation.command, prefixArgs: invocation.args };
+}
+
+/**
+ * Builds an OAR `McpServer` entry for the workspace MCP endpoint, adapting to
+ * the runtime's `installedSessionCapabilities(runtime, installation)`:
+ * - Uses native Streamable HTTP MCP when HTTP transport and credentials are supported.
+ * - Falls back to `mcp-remote` stdio→HTTP bridge when `mcpServerCredentials` is refused
+ *   or `mcpTransports` omits `"http"`.
+ */
+export function buildOarMcpServerConfig(params: {
+  name?: string;
+  url: string;
+  token: string;
+  runtime: Runtime;
+  installation: AvailableInstallation;
+}): McpServer | null {
+  const caps = installedSessionCapabilities(params.runtime, params.installation);
+  if (caps.refusedSessionOptions?.mcpServers) {
+    return null;
+  }
+
+  const name = params.name ?? "workspace";
+  const refusesCredentials = Boolean(caps.refusedSessionOptions?.mcpServerCredentials);
+  const supportsHttp =
+    !caps.mcpTransports || caps.mcpTransports.includes("http");
+
+  if (!refusesCredentials && supportsHttp) {
+    return {
+      name,
+      type: "http",
+      url: params.url,
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+      },
+      origin: "serveMcpTools",
+    };
+  }
+
+  // Fallback: stdio mcp-remote bridge (no env credentials required; passes header via argv).
+  const supportsStdio = !caps.mcpTransports || caps.mcpTransports.includes("stdio");
+  if (!supportsStdio) {
+    return null;
+  }
+
+  const { command, prefixArgs } = resolveMcpRemoteCommand();
+  return {
+    name,
+    command,
+    args: [
+      ...prefixArgs,
+      params.url,
+      "--header",
+      `Authorization:Bearer ${params.token}`,
+      "--no-oauth",
+    ],
+  };
+}
+
+/**
+ * Builds OAR `SessionOptions` respecting `installedSessionCapabilities` so
+ * unsupported options are cleanly omitted instead of throwing `UnsupportedOptionError`.
+ */
+export function buildOarSessionOptions(params: {
+  cwd: string;
+  runtime: Runtime;
+  installation: AvailableInstallation;
+  mcpEndpoint?: { url: string; token: string };
+  resumeNativeSessionId?: string;
+  env?: Record<string, string | null>;
+}): SessionOptions {
+  const caps = installedSessionCapabilities(params.runtime, params.installation);
+  const refused = caps.refusedSessionOptions ?? {};
+
+  let mcpServers: McpServer[] | undefined;
+  if (params.mcpEndpoint) {
+    const serverCfg = buildOarMcpServerConfig({
+      name: "workspace",
+      url: params.mcpEndpoint.url,
+      token: params.mcpEndpoint.token,
+      runtime: params.runtime,
+      installation: params.installation,
+    });
+    if (serverCfg) {
+      mcpServers = [serverCfg];
+    }
+  }
+
+  return {
+    cwd: params.cwd,
+    ...(params.resumeNativeSessionId ? { resume: params.resumeNativeSessionId } : {}),
+    ...(mcpServers ? { mcpServers } : {}),
+    ...(!refused.disallowedTools && mcpServers
+      ? { disallowedTools: [...CONFLICTING_BUILTIN_TOOLS] }
+      : {}),
+    ...(!refused.appendSystemPrompt && mcpServers
+      ? { appendSystemPrompt: WORKSPACE_MCP_SYSTEM_PROMPT_APPENDIX }
+      : {}),
+    ...(!refused.approvals ? { approvals: "host" as const } : {}),
+    ...(!refused.env && params.env && Object.keys(params.env).length > 0
+      ? { env: params.env }
+      : {}),
+  };
+}
+
+function mapToolKind(toolName: string): ToolKind {
+  const lower = toolName.toLowerCase();
+  if (lower.includes("read") || lower.includes("view")) return "read";
+  if (lower.includes("write") || lower.includes("edit") || lower.includes("patch")) return "edit";
+  if (lower.includes("delete") || lower.includes("remove")) return "delete";
+  if (lower.includes("glob") || lower.includes("grep") || lower.includes("search")) return "search";
+  if (lower.includes("bash") || lower.includes("exec") || lower.includes("shell") || lower.includes("command")) {
+    return "execute";
+  }
+  if (lower.includes("fetch") || lower.includes("http") || lower.includes("web")) return "fetch";
+  return "other";
+}
+
+function tryParseJson(raw: string | undefined): unknown {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Translates an OAR stream `Event` into zero or more ACP v1 `SessionUpdate` objects.
+ */
+export function translateOarEventToAcpUpdates(event: OarEvent): SessionUpdate[] {
+  switch (event.kind) {
+    case "text_delta": {
+      return [
+        {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "text",
+            text: event.text,
+          },
+          ...(event.messageId ? { messageId: event.messageId } : {}),
+        },
+      ];
+    }
+
+    case "reasoning": {
+      if (event.content.kind !== "text" || !event.content.text) {
+        return [];
+      }
+      return [
+        {
+          sessionUpdate: "agent_thought_chunk",
+          content: {
+            type: "text",
+            text: event.content.text,
+          },
+          ...(event.messageId ? { messageId: event.messageId } : {}),
+        },
+      ];
+    }
+
+    case "tool_call_started": {
+      const displayName = event.toolName ?? event.tool;
+      return [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: event.callId,
+          title: event.server ? `${event.server}/${displayName}` : displayName,
+          name: displayName,
+          kind: mapToolKind(displayName),
+          status: "in_progress",
+          ...(event.input !== undefined ? { rawInput: tryParseJson(event.input) } : {}),
+        },
+      ];
+    }
+
+    case "tool_call_input": {
+      return [
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: event.callId,
+          rawInput: tryParseJson(event.input),
+        },
+      ];
+    }
+
+    case "tool_call_ended": {
+      const outputText = event.content ? toolResultText(event.content) : "";
+      const status = event.result === "failed" ? "failed" : "completed";
+      return [
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: event.callId,
+          status,
+          ...(outputText
+            ? {
+                content: [
+                  {
+                    type: "content",
+                    content: {
+                      type: "text",
+                      text: outputText,
+                    },
+                  },
+                ],
+                rawOutput: outputText,
+              }
+            : {}),
+        },
+      ];
+    }
+
+    default:
+      return [];
+  }
+}

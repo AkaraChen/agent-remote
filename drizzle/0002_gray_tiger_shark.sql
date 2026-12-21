@@ -1,0 +1,1 @@
+ALTER TABLE `server_settings` ADD `ssh_host_private_key_pem` text DEFAULT '' NOT NULL;

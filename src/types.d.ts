@@ -42,3 +42,7 @@ declare module "../../node_modules/@microsoft/mxc-sdk/bin/arm64/mxc-exec-mac" {
   const assetPath: string;
   export default assetPath;
 }
+
+declare module "mcp-remote/dist/proxy.js" {
+  export {};
+}
