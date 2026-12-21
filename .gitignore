@@ -1,0 +1,13 @@
+node_modules/
+dist/
+web/node_modules/
+web/dist/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+.env
+.env.*
+!.env.example
+.DS_Store
+.eta/
