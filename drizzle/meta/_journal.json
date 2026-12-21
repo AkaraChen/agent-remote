@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797868471044,
+      "tag": "0000_harsh_silver_sable",
+      "breakpoints": true
+    }
+  ]
+}
