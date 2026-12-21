@@ -10,6 +10,7 @@ import {
   type AvailableBackend,
   type ContainerRequest,
   type Containment,
+  type ContainmentBackend,
   type ExecutionResult,
   type FilesystemPolicy,
   type MxcProcess,
@@ -18,8 +19,11 @@ import {
 } from "@microsoft/mxc-sdk/v1";
 import type { AgentPlacement } from "../contracts/index.ts";
 import { startAntiLanProxy, type AntiLanProxyServer } from "../network/anti-lan-proxy.ts";
-import { FORBIDDEN_EGRESS_CIDRS } from "../network/ip-guard.ts";
-import { ensureNativeAssetsExtracted } from "../runtime/native-assets.ts";
+import { getForbiddenEgressCidrs } from "../network/ip-guard.ts";
+import {
+  ensureKoffiAddonExtracted,
+  ensureNativeAssetsExtracted,
+} from "../runtime/native-assets.ts";
 
 export type SandboxNetworkMode = "none" | "public-only";
 
@@ -66,11 +70,58 @@ export interface SandboxCapabilities {
   publicOnlyUnavailableReason: string | null;
 }
 
+/**
+ * Reconciles `getPlatformSupport()` with native FFI `getAvailableBackends()`.
+ * In single-file `$bunfs` binaries, MXC's JS `bwrap-probe-worker.js` worker lookup
+ * can fail even though native `libmxc_ffi` (`getAvailableBackends()`) succeeds and
+ * reports live backends and their capabilities/warnings.
+ */
+function reconcilePlatformSupportWithBackends(
+  support: PlatformSupport,
+  backends: readonly AvailableBackend[],
+  platform: NodeJS.Platform,
+): PlatformSupport {
+  if (support.isSupported && support.availableMethods.length > 0) {
+    return support;
+  }
+
+  const concreteBackends = backends.filter(
+    (entry): entry is AvailableBackend & { backend: ContainmentBackend } =>
+      entry.backend !== "unknown",
+  );
+  if (concreteBackends.length === 0) {
+    return support;
+  }
+
+  const availableMethods = Array.from(new Set(concreteBackends.map((entry) => entry.backend)));
+  const reconciled: PlatformSupport = {
+    ...support,
+    isSupported: true,
+    reason: "",
+    availableMethods,
+  };
+
+  if (platform === "linux") {
+    const bw = concreteBackends.find((entry) => entry.backend === "bubblewrap");
+    if (bw) {
+      reconciled.bubblewrapNetwork = {
+        proxyEnforcement: bw.capabilities.includes("proxyEnforcement")
+          ? "supported"
+          : "unsupported",
+        warnings: [...bw.warnings],
+      };
+    }
+  }
+
+  return reconciled;
+}
+
 export function probeSandboxCapabilities(): SandboxCapabilities {
   ensureNativeAssetsExtracted();
-  const support = getPlatformSupport();
+  const rawSupport = getPlatformSupport();
   const backends = getAvailableBackends();
   const platform = process.platform;
+  const support = reconcilePlatformSupportWithBackends(rawSupport, backends, platform);
 
   const canEnforceNoneNetwork = support.isSupported && support.availableMethods.length > 0;
 
@@ -236,12 +287,13 @@ export function buildSandboxNetworkPolicy(
       );
     }
 
+    const forbiddenCidrs = getForbiddenEgressCidrs();
     return {
       egress: {
         default: "allow",
         deny: [
           {
-            to: FORBIDDEN_EGRESS_CIDRS.map((cidr) => ({ cidr })),
+            to: forbiddenCidrs.map((cidr) => ({ cidr })),
           },
         ],
       },
@@ -256,12 +308,13 @@ export function buildSandboxNetworkPolicy(
         'Fail-closed: Windows processcontainer backend is unavailable for "public-only" policy.',
       );
     }
+    const forbiddenCidrs = getForbiddenEgressCidrs();
     return {
       egress: {
         default: "allow",
         deny: [
           {
-            to: FORBIDDEN_EGRESS_CIDRS.map((cidr) => ({ cidr })),
+            to: forbiddenCidrs.map((cidr) => ({ cidr })),
           },
         ],
       },
@@ -380,6 +433,7 @@ export async function spawnInSandbox(
   options: SandboxExecutionOptions,
 ): Promise<SpawnedSandboxProcess> {
   ensureNativeAssetsExtracted();
+  await ensureKoffiAddonExtracted();
 
   const createdTempDir = !options.sessionTempDir;
   const sessionTempDir =
@@ -461,6 +515,7 @@ export async function spawnInSandbox(
  */
 export async function runInSandbox(options: SandboxExecutionOptions): Promise<ExecutionResult> {
   ensureNativeAssetsExtracted();
+  await ensureKoffiAddonExtracted();
 
   if (options.signal) {
     const spawned = await spawnInSandbox(options);

@@ -227,9 +227,12 @@ export function createStaticApiKeyProxyApp(options: CreateStaticApiKeyProxyOptio
       forwardHeaders.set("authorization", `Bearer ${entry.apiKey}`);
     }
 
+    // Never follow upstream 3xx redirects automatically: following redirects in
+    // host fetch() would bypass assertSafeUpstreamUrl and enable SSRF to LAN/IMDS.
     return proxy(targetUrl.toString(), {
       raw: c.req.raw,
       headers: forwardHeaders,
+      redirect: "manual",
     });
   });
 

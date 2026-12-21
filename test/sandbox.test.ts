@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { PlatformSupport } from "@microsoft/mxc-sdk/v1";
-import { FORBIDDEN_EGRESS_CIDRS } from "../src/network/ip-guard.ts";
+import {
+  FORBIDDEN_EGRESS_CIDRS,
+  getHostInterfaceIps,
+} from "../src/network/ip-guard.ts";
 import {
   assertPlacementAllowed,
   buildSandboxNetworkPolicy,
@@ -66,6 +70,14 @@ describe("sandbox placement & network policy invariants", () => {
     const deniedCidrs = linuxPolicy.egress?.deny?.[0]?.to?.map((p) => p.cidr) ?? [];
     for (const cidr of FORBIDDEN_EGRESS_CIDRS) {
       expect(deniedCidrs).toContain(cidr);
+    }
+    for (const hostIp of getHostInterfaceIps()) {
+      const family = net.isIP(hostIp);
+      if (family === 4) {
+        expect(deniedCidrs).toContain(`${hostIp}/32`);
+      } else if (family === 6) {
+        expect(deniedCidrs).toContain(`${hostIp}/128`);
+      }
     }
 
     const darwinSupported: PlatformSupport = {
@@ -186,5 +198,36 @@ describe("MXC v1 real bubblewrap execution on Linux", () => {
         }),
       ).rejects.toBeInstanceOf(SandboxCapabilityError);
     }
+  });
+
+  test("compiled dist/agent-remote probe succeeds in empty /tmp with canEnforceNoneNetwork=true and bubblewrap", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "..");
+    const binPath = path.join(repoRoot, "dist", "agent-remote");
+    if (!fs.existsSync(binPath)) {
+      const buildProc = Bun.spawnSync(["bun", "run", "compile"], {
+        cwd: repoRoot,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(buildProc.exitCode).toBe(0);
+    }
+
+    const emptyTmp = makeTempDir("ar-compiled-probe-");
+    const proc = Bun.spawnSync([binPath, "probe"], {
+      cwd: emptyTmp,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    expect(proc.exitCode).toBe(0);
+    const parsed = JSON.parse(proc.stdout.toString("utf8")) as {
+      canEnforceNoneNetwork: boolean;
+      support: { isSupported: boolean; availableMethods: string[] };
+      backends: Array<{ backend: string }>;
+    };
+    expect(parsed.canEnforceNoneNetwork).toBe(true);
+    expect(parsed.support.isSupported).toBe(true);
+    expect(parsed.support.availableMethods).toContain("bubblewrap");
+    expect(parsed.backends.some((b) => b.backend === "bubblewrap")).toBe(true);
   });
 });

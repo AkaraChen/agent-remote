@@ -215,6 +215,28 @@ describe("Machine-as-Tool workspace MCP server", () => {
       });
       expect(dotDotBash.isError).toBe(true);
       expect(extractText(dotDotBash)).toContain("escapes workspace root");
+
+      // Chained / indirect dangling symlink PoC:
+      // sublink -> outside (existing dir), dangling -> sublink/pwned.txt (nonexistent file)
+      fs.symlinkSync(outside, path.join(workspace, "sublink"));
+      fs.symlinkSync("sublink/pwned.txt", path.join(workspace, "dangling"));
+      const chainedWrite = await client.callTool({
+        name: "Write",
+        arguments: { path: "dangling", content: "pwned" },
+      });
+      expect(chainedWrite.isError).toBe(true);
+      expect(extractText(chainedWrite)).toContain("escapes workspace root");
+      expect(fs.existsSync(path.join(outside, "pwned.txt"))).toBe(false);
+
+      // Cyclic symlink loop must fail cleanly without stack overflow
+      fs.symlinkSync("loop-b", path.join(workspace, "loop-a"));
+      fs.symlinkSync("loop-a", path.join(workspace, "loop-b"));
+      const loopWrite = await client.callTool({
+        name: "Write",
+        arguments: { path: "loop-a", content: "loop" },
+      });
+      expect(loopWrite.isError).toBe(true);
+      expect(extractText(loopWrite)).toContain("Too many symlink hops");
     } finally {
       await client.close();
       await served.close();

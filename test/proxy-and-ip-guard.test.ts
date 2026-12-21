@@ -226,6 +226,61 @@ describe("static API key hono/proxy", () => {
     expect(claudeEnv.ANTHROPIC_BASE_URL).toBe(`http://127.0.0.1:3000/api/proxy/${anthropicEntry.token}`);
     expect(JSON.stringify(claudeEnv)).not.toContain("sk-ant-real-1234");
   });
+
+  test("does NOT follow upstream 302 redirects to internal/IMDS targets (redirect: manual)", async () => {
+    let internalHits = 0;
+    const internalTarget = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        internalHits += 1;
+        return new Response("SECRET_IMDS_CREDENTIALS", { status: 200 });
+      },
+    });
+
+    activeUpstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location: `http://127.0.0.1:${internalTarget.port}/latest/meta-data/`,
+          },
+        });
+      },
+    });
+
+    try {
+      const store = createSessionProxyTokenStore();
+      const app = createStaticApiKeyProxyApp({
+        store,
+        allowInternalUpstreamForTests: true,
+      });
+
+      const entry = store.issue({
+        agentId: "claude",
+        provider: "anthropic",
+        upstreamBaseUrl: `http://127.0.0.1:${activeUpstream.port}`,
+        apiKey: "sk-real-redirect-test",
+      });
+
+      const res = await app.request(
+        `http://localhost/api/proxy/${entry.token}/v1/messages`,
+        {
+          method: "POST",
+          headers: { "x-api-key": entry.token },
+        },
+      );
+
+      expect(res.status).toBe(302);
+      const body = await res.text();
+      expect(body).not.toContain("SECRET_IMDS_CREDENTIALS");
+      expect(internalHits).toBe(0);
+    } finally {
+      internalTarget.stop(true);
+    }
+  });
 });
 
 describe("anti-lan-proxy", () => {

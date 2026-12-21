@@ -32,6 +32,8 @@ const serveCommand = defineCommand({
     },
   },
   async run({ args }) {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
     const port = Number(args["web-port"]);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) {
       throw new Error(`Invalid --web-port value: "${args["web-port"]}"`);
@@ -101,5 +103,6 @@ export const mainCommand = defineCommand({
 
 if (import.meta.main) {
   ensureNativeAssetsExtracted();
+  await ensureKoffiAddonExtracted();
   await runMain(mainCommand);
 }

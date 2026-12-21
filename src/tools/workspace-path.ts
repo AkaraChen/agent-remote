@@ -19,12 +19,24 @@ function isWithinRoot(realRoot: string, candidate: string): boolean {
   return candidate.startsWith(prefix);
 }
 
+const MAX_SYMLINK_HOPS = 16;
+
 /**
  * Resolves `targetPath` relative to `workspaceRoot` and guarantees via
  * `fs.realpathSync` that neither `..` traversal nor symlinks (including
- * dangling symlinks) can escape `workspaceRoot`.
+ * chained or dangling symlinks) can escape `workspaceRoot`.
  */
-export function resolveWorkspacePath(workspaceRoot: string, targetPath = "."): string {
+export function resolveWorkspacePath(
+  workspaceRoot: string,
+  targetPath = ".",
+  hopCount = 0,
+): string {
+  if (hopCount > MAX_SYMLINK_HOPS) {
+    throw new WorkspacePathError(
+      `Too many symlink hops while resolving "${targetPath}" (possible symlink loop).`,
+    );
+  }
+
   const realRoot = fs.realpathSync(workspaceRoot);
   const candidate = path.resolve(realRoot, targetPath);
 
@@ -38,7 +50,10 @@ export function resolveWorkspacePath(workspaceRoot: string, targetPath = "."): s
   if (stat !== null) {
     if (stat.isSymbolicLink()) {
       // If the symlink target exists, realpathSync resolves the entire chain.
-      // If it is a dangling symlink, resolve its link target against its parent's realpath.
+      // If it is a dangling symlink, resolve its link target against its parent's
+      // realpath and RECURSE through resolveWorkspacePath so intermediate symlink
+      // directories (e.g. dangling -> sublink/pwned.txt where sublink -> /outside)
+      // are also canonicalized and checked against realRoot.
       try {
         const realTarget = fs.realpathSync(candidate);
         if (!isWithinRoot(realRoot, realTarget)) {
@@ -52,12 +67,7 @@ export function resolveWorkspacePath(workspaceRoot: string, targetPath = "."): s
         const parentReal = fs.realpathSync(path.dirname(candidate));
         const linkTarget = fs.readlinkSync(candidate);
         const resolvedLink = path.resolve(parentReal, linkTarget);
-        if (!isWithinRoot(realRoot, resolvedLink)) {
-          throw new WorkspacePathError(
-            `Dangling symlink "${targetPath}" points outside workspace root.`,
-          );
-        }
-        return resolvedLink;
+        return resolveWorkspacePath(realRoot, resolvedLink, hopCount + 1);
       }
     }
 
