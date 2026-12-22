@@ -253,7 +253,7 @@ describe("Web UI + Hono RPC integration", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("admin-sidebar-group")).toBeTruthy();
-      expect(screen.getByRole("heading", { name: "接入指南与可用 Agent" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "连接 Agent" })).toBeTruthy();
     });
 
     // 4. Navigate to /admin/users, create friend1, and disable codex for friend1
@@ -271,8 +271,12 @@ describe("Web UI + Hono RPC integration", () => {
     });
 
     fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "friend1" } });
-    fireEvent.change(screen.getByLabelText("显示名（可选）"), { target: { value: "Friend One" } });
     fireEvent.change(screen.getByLabelText("初始密码"), { target: { value: "FriendPass123!" } });
+    fireEvent.click(screen.getByRole("button", { name: /更多选项/ }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("显示名（可选）")).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText("显示名（可选）"), { target: { value: "Friend One" } });
     fireEvent.click(screen.getByRole("button", { name: "创建账号" }));
 
     await waitFor(() => {
@@ -295,10 +299,10 @@ describe("Web UI + Hono RPC integration", () => {
     });
 
     // 5. Navigate to /admin/agents, update publicSshHost, configure static API key for claude
-    fireEvent.click(screen.getByRole("link", { name: "Agent 与全局设置" }));
+    fireEvent.click(screen.getByRole("link", { name: "Agent 设置" }));
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Agent 与全局设置" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Agent 设置" })).toBeTruthy();
       expect(screen.getByTestId("admin-agent-row-claude")).toBeTruthy();
       const input = screen.getByLabelText("对外 SSH 地址") as HTMLInputElement;
       expect(input.disabled).toBe(false);
@@ -337,7 +341,7 @@ describe("Web UI + Hono RPC integration", () => {
         within(screen.getByTestId("admin-agent-row-claude")).getByText(/••••9876/),
       ).toBeTruthy();
       expect(
-        within(screen.getByTestId("admin-agent-row-claude")).getByText(/宿主机 \+ 沙盒 inside/),
+        within(screen.getByTestId("admin-agent-row-claude")).getByText(/沙盒可用/),
       ).toBeTruthy();
     });
 
@@ -362,22 +366,35 @@ describe("Web UI + Hono RPC integration", () => {
     // codex was disabled for friend1 so it MUST NOT appear
     expect(screen.queryByTestId("agent-card-codex")).toBeNull();
 
-    // Check acpc connect card has updated host, username, and live toggles
-    const claudeCard = screen.getByTestId("agent-card-claude");
-    expect(claudeCard.textContent).toContain("ssh.demo.internal:2222");
-    expect(claudeCard.textContent).toContain("--user friend1");
-    expect(claudeCard.textContent).toContain("--agent claude");
-    expect(claudeCard.textContent).toContain("acpc -a remote-claude");
-    expect(claudeCard.textContent).toContain("acpc resume -a remote-claude");
-
-    // Toggle --tools sandbox and --placement inside
-    fireEvent.click(within(claudeCard).getByRole("button", { name: /服务端沙盒/ }));
-    fireEvent.click(within(claudeCard).getByRole("button", { name: /沙盒隔离/ }));
+    // Click claude card to open connection sheet (progressive disclosure)
+    fireEvent.click(screen.getByTestId("agent-card-claude"));
 
     await waitFor(() => {
-      expect(claudeCard.textContent).toContain("--tools sandbox");
-      expect(claudeCard.textContent).toContain("--placement inside");
+      expect(screen.getByTestId("agent-connect-sheet-claude")).toBeTruthy();
     });
+
+    const claudeSheet = screen.getByTestId("agent-connect-sheet-claude");
+    expect(claudeSheet.textContent).toContain("ssh.demo.internal:2222");
+    expect(claudeSheet.textContent).toContain("--user friend1");
+    expect(claudeSheet.textContent).toContain("--agent claude");
+    expect(claudeSheet.textContent).toContain("acpc -a remote-claude");
+    expect(claudeSheet.textContent).toContain("acpc resume -a remote-claude");
+
+    // Expand advanced options and toggle --tools sandbox and --placement inside
+    fireEvent.click(within(claudeSheet).getByRole("button", { name: /高级选项/ }));
+    await waitFor(() => {
+      expect(within(claudeSheet).getByRole("button", { name: /远端沙盒/ })).toBeTruthy();
+    });
+    fireEvent.click(within(claudeSheet).getByRole("button", { name: /远端沙盒/ }));
+    fireEvent.click(within(claudeSheet).getByRole("button", { name: /沙盒隔离/ }));
+
+    await waitFor(() => {
+      expect(claudeSheet.textContent).toContain("--tools sandbox");
+      expect(claudeSheet.textContent).toContain("--placement inside");
+    });
+
+    // Close sheet before navigating
+    fireEvent.keyDown(claudeSheet, { key: "Escape" });
 
     // Direct navigation to /admin/users as non-admin must redirect to /connect
     await act(async () => {
@@ -388,10 +405,10 @@ describe("Web UI + Hono RPC integration", () => {
     });
 
     // 7. Navigate to /security, add an SSH public key, verify it appears, then delete it
-    fireEvent.click(screen.getByRole("link", { name: "账号安全与 SSH 公钥" }));
+    fireEvent.click(screen.getByRole("link", { name: "账号安全" }));
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "账号安全与 SSH 公钥" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "账号安全" })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "新增 SSH 公钥" }));

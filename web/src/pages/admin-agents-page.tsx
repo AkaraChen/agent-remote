@@ -2,7 +2,7 @@ import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  BotIcon,
+  ChevronDownIcon,
   GlobeIcon,
   KeyIcon,
   Loader2Icon,
@@ -13,6 +13,7 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { extractErrorMessage, getApiClient, queryKeys } from "@/api";
+import { AgentIcon } from "@/components/agent-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,14 +41,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 
 const hostSettingsSchema = z.object({
   publicSshHost: z.string().trim().min(1, "请输入对外 SSH 地址").max(255),
@@ -69,6 +62,7 @@ type ApiKeyFormValues = z.infer<typeof apiKeyFormSchema>;
 
 export function AdminAgentsPage() {
   const queryClient = useQueryClient();
+  const [uninstalledOpen, setUninstalledOpen] = React.useState(false);
   const [configuringAgent, setConfiguringAgent] = React.useState<{
     id: string;
     name: string;
@@ -153,7 +147,7 @@ export function AdminAgentsPage() {
       ? current.filter((id) => id !== agentId)
       : [...new Set([...current, agentId])];
     await patchSettingsMutation.mutateAsync({ globalDisabledAgents: next });
-    toast.success(enabled ? `已全局启用 ${agentId}` : `已全局禁用 ${agentId}`);
+    toast.success(enabled ? `已启用 ${agentId}` : `已禁用 ${agentId}`);
   };
 
   const openApiKeyDialog = (agent: { id: string; name: string; hasStaticApiKey: boolean }) => {
@@ -209,7 +203,7 @@ export function AdminAgentsPage() {
         [configuringAgent.id]: payload,
       },
     });
-    toast.success(`已更新 ${configuringAgent.name} 的静态 API Key 配置`);
+    toast.success(`已保存 ${configuringAgent.name} 的 API Key`);
     setConfiguringAgent(null);
   };
 
@@ -220,47 +214,48 @@ export function AdminAgentsPage() {
         [configuringAgent.id]: { apiKey: null },
       },
     });
-    toast.success(`已清除 ${configuringAgent.name} 的静态 API Key（已回退订阅态）`);
+    toast.success(`已清除 ${configuringAgent.name} 的 API Key`);
     setConfiguringAgent(null);
   };
 
   const agents = agentsData?.agents ?? [];
+  const installedAgents = agents.filter((a) => a.installed);
+  const uninstalledAgents = agents.filter((a) => !a.installed);
   const apiConfigs = settingsData?.settings.agentApiConfigs ?? {};
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Agent 与全局设置</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Agent 设置</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          配置对外 SSH 入口地址、控制本机 Agent 全局启停，以及配置沙盒模式所需的静态 API Key。
+          控制对外连接地址与本机 Agent 的全局启停。
         </p>
       </div>
 
+      {/* Compact Public SSH Host setting */}
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
             <GlobeIcon className="size-4 text-muted-foreground" />
             <span>对外 SSH 地址</span>
           </CardTitle>
           <CardDescription>
-            用于生成所有用户的{" "}
-            <code className="rounded bg-muted px-1 py-0.5 text-xs">acpc</code>{" "}
-            连接命令与登录命令，支持公网 <code className="rounded bg-muted px-1 py-0.5 text-xs">host:port</code>、Tailscale 域名或 Cloudflare Tunnel 地址。
+            用于生成成员的连接命令，支持域名、公网 IP 或 Tailscale 地址。
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form
             onSubmit={hostForm.handleSubmit(handleSaveHost)}
-            className="flex max-w-lg flex-col gap-3 sm:flex-row sm:items-start"
+            className="flex max-w-lg flex-col gap-2.5 sm:flex-row sm:items-start"
             noValidate
           >
-            <div className="flex-1 space-y-1.5">
+            <div className="flex-1 space-y-1">
               <Label htmlFor="public-ssh-host" className="sr-only">
                 对外 SSH 地址
               </Label>
               <Input
                 id="public-ssh-host"
-                placeholder="例如 ssh.example.com:2222 或 100.64.0.1:2222"
+                placeholder="例如 ssh.example.com:2222"
                 disabled={settingsLoading}
                 {...hostForm.register("publicSshHost")}
               />
@@ -278,136 +273,140 @@ export function AdminAgentsPage() {
         </CardContent>
       </Card>
 
+      {/* Primary Focus: Installed Agents only */}
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <BotIcon className="size-4 text-muted-foreground" />
-            <span>本机 Agent 矩阵与静态 API Key</span>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">
+            已安装的 Agent（{installedAgents.length}）
           </CardTitle>
           <CardDescription>
-            安全不变量：仅配置了静态 API Key 的 Agent 允许在禁内网沙盒（<code className="rounded bg-muted px-1 py-0.5 text-xs">inside</code>）中运行；未配置时仅允许宿主机订阅态（<code className="rounded bg-muted px-1 py-0.5 text-xs">outside</code>）。
+            关闭开关将对所有成员隐藏该 Agent；配置静态 API Key 后可启用沙盒隔离。
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-0">
           {agentsLoading ? (
-            <div className="flex items-center py-8 text-sm text-muted-foreground">
+            <div className="flex items-center px-6 py-8 text-sm text-muted-foreground">
               <Loader2Icon className="mr-2 size-4 animate-spin" />
-              正在探测本机 Agent Runtime…
+              正在探测本机 Agent…
+            </div>
+          ) : installedAgents.length === 0 ? (
+            <div className="px-6 py-10 text-center text-sm text-muted-foreground">
+              本机尚未安装任何受支持的 Agent。
             </div>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Agent</TableHead>
-                  <TableHead>安装状态</TableHead>
-                  <TableHead>全局启用</TableHead>
-                  <TableHead>放置模式</TableHead>
-                  <TableHead>静态 API Key</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {agents.map((agent) => {
-                  const cfg = apiConfigs[agent.id];
-                  const hasKey = agent.hasStaticApiKey || Boolean(cfg?.hasApiKey);
-                  const last4 = cfg?.apiKeyLast4;
-                  return (
-                    <TableRow key={agent.id} data-testid={`admin-agent-row-${agent.id}`}>
-                      <TableCell>
-                        <div className="font-medium">{agent.name}</div>
-                        <div className="font-mono text-xs text-muted-foreground">{agent.id}</div>
-                      </TableCell>
-                      <TableCell>
-                        {agent.installed ? (
-                          <div className="space-y-0.5">
-                            <Badge variant="success">已安装</Badge>
-                            <div className="font-mono text-[11px] text-muted-foreground">
-                              {[agent.version ? `v${agent.version}` : null, agent.via ? `via ${agent.via}` : null]
-                                .filter(Boolean)
-                                .join(" · ") || "available"}
-                            </div>
-                          </div>
-                        ) : agent.installationKind === "unsupported" ? (
-                          <Badge variant="warning" title={agent.reason ?? undefined}>
-                            不支持
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline">未安装</Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Switch
-                          checked={!agent.globallyDisabled}
-                          onCheckedChange={(checked) =>
-                            void handleToggleGlobalAgent(agent.id, checked)
-                          }
-                          aria-label={`全局启用 ${agent.id}`}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        {agent.agentPlacement.includes("inside") ? (
-                          <Badge variant="success">
-                            <ShieldCheckIcon className="size-3" />
-                            宿主机 + 沙盒 inside
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary">仅宿主机 outside</Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {hasKey ? (
-                          <div className="space-y-0.5">
-                            <Badge variant="outline" className="font-mono">
-                              已配置 ••••{last4 ?? "****"}
+            <div className="divide-y border-t">
+              {installedAgents.map((agent) => {
+                const cfg = apiConfigs[agent.id];
+                const hasKey = agent.hasStaticApiKey || Boolean(cfg?.hasApiKey);
+                const last4 = cfg?.apiKeyLast4;
+                return (
+                  <div
+                    key={agent.id}
+                    data-testid={`admin-agent-row-${agent.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
+                        <AgentIcon agentId={agent.id} name={agent.name} className="size-4" />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{agent.name}</span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {agent.version ? `${agent.id} · v${agent.version}` : agent.id}
+                          </span>
+                          {hasKey && (
+                            <Badge variant="success" className="gap-1 px-1.5 py-0 text-[10px]">
+                              <ShieldCheckIcon className="size-2.5" />
+                              沙盒可用 · ••••{last4 ?? "****"}
                             </Badge>
-                            {cfg?.provider && (
-                              <div className="text-[11px] text-muted-foreground">
-                                {cfg.provider}
-                                {cfg.baseUrl ? ` · ${cfg.baseUrl}` : ""}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">未配置（订阅态）</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            openApiKeyDialog({
-                              id: agent.id,
-                              name: agent.name,
-                              hasStaticApiKey: hasKey,
-                            })
-                          }
-                        >
-                          <KeyIcon className="size-3.5" />
-                          配置 API Key
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          openApiKeyDialog({
+                            id: agent.id,
+                            name: agent.name,
+                            hasStaticApiKey: hasKey,
+                          })
+                        }
+                      >
+                        <KeyIcon className="size-3.5" />
+                        配置 API Key
+                      </Button>
+                      <Switch
+                        checked={!agent.globallyDisabled}
+                        onCheckedChange={(checked) =>
+                          void handleToggleGlobalAgent(agent.id, checked)
+                        }
+                        aria-label={`全局启用 ${agent.id}`}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </CardContent>
       </Card>
 
+      {/* Progressive Disclosure: Uninstalled Agents */}
+      {!agentsLoading && uninstalledAgents.length > 0 && (
+        <div className="rounded-xl border bg-card">
+          <button
+            type="button"
+            onClick={() => setUninstalledOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between px-5 py-3 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <span>未安装的 Agent（{uninstalledAgents.length}）</span>
+            <ChevronDownIcon
+              className={`size-4 transition-transform ${uninstalledOpen ? "rotate-180" : ""}`}
+            />
+          </button>
+          {uninstalledOpen && (
+            <div className="divide-y border-t">
+              {uninstalledAgents.map((agent) => (
+                <div
+                  key={agent.id}
+                  data-testid={`admin-agent-row-${agent.id}`}
+                  className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <AgentIcon agentId={agent.id} name={agent.name} className="size-4 opacity-70" />
+                    <span className="text-muted-foreground">{agent.name}</span>
+                    <span className="font-mono text-xs text-muted-foreground/70">
+                      {agent.id}
+                    </span>
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-normal">
+                    {agent.installationKind === "unsupported" ? "不支持" : "未安装"}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* API Key Dialog */}
       <Dialog
         open={configuringAgent !== null}
         onOpenChange={(open) => {
           if (!open) setConfiguringAgent(null);
         }}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>配置静态 API Key — {configuringAgent?.name}</DialogTitle>
+            <DialogTitle>配置 API Key — {configuringAgent?.name}</DialogTitle>
             <DialogDescription>
-              密钥只写不回显。配置后允许该 Agent 在服务端禁内网沙盒（inside）模式下经本地反代调用模型 API。
+              密钥只写不回显。配置后允许该 Agent 在服务器沙盒中运行。
             </DialogDescription>
           </DialogHeader>
           <form
@@ -415,7 +414,7 @@ export function AdminAgentsPage() {
             className="space-y-4"
             noValidate
           >
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <Label htmlFor="api-key-provider">Provider</Label>
               <Select
                 value={apiKeyForm.watch("providerPreset")}
@@ -439,8 +438,8 @@ export function AdminAgentsPage() {
             </div>
 
             {apiKeyForm.watch("providerPreset") === "custom" && (
-              <div className="space-y-2">
-                <Label htmlFor="api-key-custom-provider">自定义 Provider 名称</Label>
+              <div className="space-y-1.5">
+                <Label htmlFor="api-key-custom-provider">自定义 Provider</Label>
                 <Input
                   id="api-key-custom-provider"
                   placeholder="例如 openrouter"
@@ -449,7 +448,27 @@ export function AdminAgentsPage() {
               </div>
             )}
 
-            <div className="space-y-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="api-key-secret">API Key（只写不回显）</Label>
+              <Input
+                id="api-key-secret"
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  configuringAgent?.hasStaticApiKey
+                    ? "留空保留当前密钥，输入新值将覆盖"
+                    : "例如 sk-ant-..."
+                }
+                {...apiKeyForm.register("apiKey")}
+              />
+              {apiKeyForm.formState.errors.apiKey && (
+                <p className="text-xs text-destructive">
+                  {apiKeyForm.formState.errors.apiKey.message}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
               <Label htmlFor="api-key-baseurl">Base URL（可选）</Label>
               <Input
                 id="api-key-baseurl"
@@ -459,26 +478,6 @@ export function AdminAgentsPage() {
               {apiKeyForm.formState.errors.baseUrl && (
                 <p className="text-xs text-destructive">
                   {apiKeyForm.formState.errors.baseUrl.message}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="api-key-secret">API Key（只写不回显）</Label>
-              <Input
-                id="api-key-secret"
-                type="password"
-                autoComplete="off"
-                placeholder={
-                  configuringAgent?.hasStaticApiKey
-                    ? "留空保留当前已配置的密钥，输入新值将覆盖"
-                    : "例如 sk-ant-..."
-                }
-                {...apiKeyForm.register("apiKey")}
-              />
-              {apiKeyForm.formState.errors.apiKey && (
-                <p className="text-xs text-destructive">
-                  {apiKeyForm.formState.errors.apiKey.message}
                 </p>
               )}
             </div>
@@ -493,7 +492,7 @@ export function AdminAgentsPage() {
                   disabled={patchSettingsMutation.isPending}
                 >
                   <Trash2Icon className="size-3.5" />
-                  清除静态 API Key（回退订阅态）
+                  清除密钥
                 </Button>
               ) : (
                 <div />
