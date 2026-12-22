@@ -3,10 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import {
   BotIcon,
-  ChevronRightIcon,
   KeyRoundIcon,
   LogOutIcon,
-  ShieldIcon,
   TerminalIcon,
   UsersIcon,
 } from "lucide-react";
@@ -39,11 +37,11 @@ export interface ShellUser {
   role: string;
 }
 
-const ROUTE_BREADCRUMBS: Record<string, { group: string; title: string }> = {
-  "/connect": { group: "工作台", title: "接入指南与可用 Agent" },
-  "/security": { group: "工作台", title: "账号安全与 SSH 公钥" },
-  "/admin/users": { group: "系统管理", title: "用户管理" },
-  "/admin/agents": { group: "系统管理", title: "Agent 与全局设置" },
+const ROUTE_TITLES: Record<string, string> = {
+  "/connect": "连接 Agent",
+  "/security": "账号安全",
+  "/admin/users": "用户管理",
+  "/admin/agents": "Agent 设置",
 };
 
 export function AppShell({
@@ -60,10 +58,10 @@ export function AppShell({
 
   const isAdmin = currentUser.role === "admin";
   const pathname = location.pathname;
-  const breadcrumb = ROUTE_BREADCRUMBS[pathname] ?? {
-    group: "工作台",
-    title: "接入指南与可用 Agent",
-  };
+  const pageTitle = ROUTE_TITLES[pathname] ?? "连接 Agent";
+  const displayName =
+    currentUser.displayUsername ?? currentUser.username ?? currentUser.name;
+  const avatarInitial = displayName.slice(0, 1).toUpperCase();
 
   const handleSignOut = async () => {
     setLoggingOut(true);
@@ -90,9 +88,8 @@ export function AppShell({
                     <TerminalIcon className="size-4" />
                   </div>
                   <div className="grid flex-1 text-left text-sm leading-tight">
-                    <span className="truncate font-semibold">agent-remote</span>
-                    <span className="truncate text-xs text-muted-foreground">
-                      Remote ACP Gateway
+                    <span className="truncate font-semibold tracking-tight">
+                      agent-remote
                     </span>
                   </div>
                 </Link>
@@ -103,18 +100,17 @@ export function AppShell({
 
         <SidebarContent>
           <SidebarGroup>
-            <SidebarGroupLabel>工作台</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     asChild
                     isActive={pathname === "/connect" || pathname === "/"}
-                    tooltip="接入指南与可用 Agent"
+                    tooltip="连接 Agent"
                   >
                     <Link to="/connect">
                       <TerminalIcon />
-                      <span>接入指南与可用 Agent</span>
+                      <span>连接 Agent</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -122,11 +118,11 @@ export function AppShell({
                   <SidebarMenuButton
                     asChild
                     isActive={pathname === "/security"}
-                    tooltip="账号安全与 SSH 公钥"
+                    tooltip="账号安全"
                   >
                     <Link to="/security">
                       <KeyRoundIcon />
-                      <span>账号安全与 SSH 公钥</span>
+                      <span>账号安全</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -136,7 +132,7 @@ export function AppShell({
 
           {isAdmin && (
             <SidebarGroup data-testid="admin-sidebar-group">
-              <SidebarGroupLabel>系统管理</SidebarGroupLabel>
+              <SidebarGroupLabel>管理</SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   <SidebarMenuItem>
@@ -155,11 +151,11 @@ export function AppShell({
                     <SidebarMenuButton
                       asChild
                       isActive={pathname === "/admin/agents"}
-                      tooltip="Agent 与全局设置"
+                      tooltip="Agent 设置"
                     >
                       <Link to="/admin/agents">
                         <BotIcon />
-                        <span>Agent 与全局设置</span>
+                        <span>Agent 设置</span>
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -170,26 +166,27 @@ export function AppShell({
         </SidebarContent>
 
         <SidebarFooter>
-          <div className="flex items-center justify-between gap-2 rounded-lg border bg-background p-2">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-medium">
-                  {currentUser.displayUsername ?? currentUser.username ?? currentUser.name}
-                </span>
-                {isAdmin && (
-                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                    <ShieldIcon className="size-2.5" />
-                    Admin
-                  </Badge>
-                )}
+          <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+                {avatarInitial}
               </div>
-              <p className="truncate text-xs text-muted-foreground">{currentUser.name}</p>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-sm font-medium">{displayName}</span>
+                  {isAdmin && (
+                    <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                      Admin
+                    </Badge>
+                  )}
+                </div>
+              </div>
             </div>
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="size-8 shrink-0"
+              className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
               onClick={handleSignOut}
               disabled={loggingOut}
               aria-label="退出登录"
@@ -202,18 +199,14 @@ export function AppShell({
       </Sidebar>
 
       <SidebarInset>
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
           <SidebarTrigger className="-ml-1" />
-          <Separator orientation="vertical" className="mr-2 h-4" />
-          <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm">
-            <span className="text-muted-foreground">{breadcrumb.group}</span>
-            <ChevronRightIcon className="size-3.5 text-muted-foreground" />
-            <span className="font-medium text-foreground">{breadcrumb.title}</span>
-          </nav>
+          <Separator orientation="vertical" className="mr-1 h-4" />
+          <span className="text-sm font-medium text-foreground">{pageTitle}</span>
         </header>
-        <div className="flex-1 overflow-auto p-4 md:p-6">
-          <div className="mx-auto w-full max-w-6xl space-y-6">{children}</div>
-        </div>
+        <main className="flex-1 overflow-auto px-4 py-6 md:px-8 md:py-8">
+          <div className="mx-auto w-full max-w-4xl space-y-6">{children}</div>
+        </main>
       </SidebarInset>
     </SidebarProvider>
   );

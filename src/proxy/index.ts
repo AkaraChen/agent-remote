@@ -96,6 +96,11 @@ function extractHeaderToken(headers: Headers): string | null {
     return apiKeyHeader;
   }
 
+  const googApiKeyHeader = headers.get("x-goog-api-key")?.trim();
+  if (googApiKeyHeader && googApiKeyHeader.startsWith(SESSION_PROXY_TOKEN_PREFIX)) {
+    return googApiKeyHeader;
+  }
+
   const authHeader = headers.get("authorization")?.trim();
   if (authHeader) {
     const match = /^Bearer\s+(\S+)$/i.exec(authHeader);
@@ -141,6 +146,11 @@ function buildLockedUpstreamUrl(
 
 function isAnthropicProvider(provider: string): boolean {
   return provider.trim().toLowerCase() === "anthropic";
+}
+
+function isGoogleProvider(provider: string): boolean {
+  const normalized = provider.trim().toLowerCase();
+  return normalized === "google" || normalized === "gemini";
 }
 
 export interface CreateStaticApiKeyProxyOptions {
@@ -218,11 +228,14 @@ export function createStaticApiKeyProxyApp(options: CreateStaticApiKeyProxyOptio
     forwardHeaders.delete("host");
     forwardHeaders.delete("authorization");
     forwardHeaders.delete("x-api-key");
+    forwardHeaders.delete("x-goog-api-key");
     forwardHeaders.delete("x-forwarded-host");
     forwardHeaders.delete("x-forwarded-for");
 
     if (isAnthropicProvider(entry.provider)) {
       forwardHeaders.set("x-api-key", entry.apiKey);
+    } else if (isGoogleProvider(entry.provider)) {
+      forwardHeaders.set("x-goog-api-key", entry.apiKey);
     } else {
       forwardHeaders.set("authorization", `Bearer ${entry.apiKey}`);
     }
@@ -258,7 +271,7 @@ export function buildSandboxProxyEnv(input: BuildSandboxProxyEnvInput): Record<s
   const agent = input.agentId.trim().toLowerCase();
   const provider = input.provider.trim().toLowerCase();
 
-  if (agent === "claude") {
+  if (agent === "claude" || agent === "amp") {
     return {
       ANTHROPIC_BASE_URL: tokenBaseUrl,
       ANTHROPIC_API_KEY: input.sessionToken,
@@ -272,11 +285,24 @@ export function buildSandboxProxyEnv(input: BuildSandboxProxyEnvInput): Record<s
     };
   }
 
+  if (agent === "gemini") {
+    return {
+      GEMINI_API_KEY: input.sessionToken,
+      GOOGLE_GEMINI_BASE_URL: tokenBaseUrl,
+    };
+  }
+
   if (agent === "opencode") {
     if (provider === "anthropic") {
       return {
         ANTHROPIC_BASE_URL: tokenBaseUrl,
         ANTHROPIC_API_KEY: input.sessionToken,
+      };
+    }
+    if (isGoogleProvider(provider)) {
+      return {
+        GEMINI_API_KEY: input.sessionToken,
+        GOOGLE_GEMINI_BASE_URL: tokenBaseUrl,
       };
     }
     return {
@@ -305,10 +331,35 @@ export function buildSandboxProxyEnv(input: BuildSandboxProxyEnvInput): Record<s
     };
   }
 
+  if (agent === "dsh") {
+    return {
+      DEEPSEEK_BASE_URL: tokenBaseUrl,
+      DEEPSEEK_API_KEY: input.sessionToken,
+      OPENAI_BASE_URL: tokenBaseUrl,
+      OPENAI_API_KEY: input.sessionToken,
+    };
+  }
+
+  if (agent === "qwen") {
+    return {
+      DASHSCOPE_BASE_URL: tokenBaseUrl,
+      DASHSCOPE_API_KEY: input.sessionToken,
+      OPENAI_BASE_URL: tokenBaseUrl,
+      OPENAI_API_KEY: input.sessionToken,
+    };
+  }
+
   if (provider === "anthropic") {
     return {
       ANTHROPIC_BASE_URL: tokenBaseUrl,
       ANTHROPIC_API_KEY: input.sessionToken,
+    };
+  }
+
+  if (isGoogleProvider(provider)) {
+    return {
+      GEMINI_API_KEY: input.sessionToken,
+      GOOGLE_GEMINI_BASE_URL: tokenBaseUrl,
     };
   }
 

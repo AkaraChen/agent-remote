@@ -7,6 +7,7 @@ import {
   type AppAuth,
   type LoginRateLimitOptions,
 } from "../auth/index.ts";
+import type { HostApiKeyResolverFn } from "../credentials/index.ts";
 import type { AppDatabase } from "../db/index.ts";
 import { EMBEDDED_WEB_ASSETS, type EmbeddedWebAsset } from "./embedded-assets.gen.ts";
 import { createRequireAuthMiddleware, type AuthVariables } from "./middleware.ts";
@@ -17,6 +18,7 @@ export interface CreateWebAppOptions {
   db: AppDatabase;
   auth: AppAuth;
   probeAgents?: AgentProbeFn;
+  resolveHostApiKey?: HostApiKeyResolverFn;
   loginRateLimit?: LoginRateLimitOptions;
 }
 
@@ -99,12 +101,14 @@ export function createWebApp(options: CreateWebAppOptions) {
     db: options.db,
     auth: options.auth,
     probeAgents,
+    resolveHostApiKey: options.resolveHostApiKey,
   });
 
   const meRoutes = createMeRoutes({
     db: options.db,
     auth: options.auth,
     probeAgents,
+    resolveHostApiKey: options.resolveHostApiKey,
   });
 
   const hasEmbeddedAssets = Object.keys(EMBEDDED_WEB_ASSETS).length > 0;

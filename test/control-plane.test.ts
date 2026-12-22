@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hc } from "hono/client";
@@ -11,6 +11,7 @@ import {
   type RawAgentProbeResult,
 } from "../src/agents/index.ts";
 import { createAuth, verifyUserPassword } from "../src/auth/index.ts";
+import { resolveHostStaticApiKeyForAgent } from "../src/credentials/index.ts";
 import { ensureDefaultAdmin } from "../src/db/bootstrap.ts";
 import { acpSessionEvents, acpSessions, openDatabase } from "../src/db/index.ts";
 import { createWebApp, type AppType } from "../src/web/index.ts";
@@ -329,10 +330,26 @@ describe("Stage 1: Control Plane End-to-End", () => {
       });
       await ensureDefaultAdmin(dbCtx.db, auth, { adminPassword: "AdminPassword123!" });
 
+      const fakeHome = mkdtempSync(join(tmpdir(), "ar-cp-home-"));
+      tempDirs.push(fakeHome);
+      // Seed ONLY an OAuth subscription file for claude -> must be ignored (["outside"] only)
+      mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+      writeFileSync(
+        join(fakeHome, ".claude", ".credentials.json"),
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "oauth-sub-token-must-be-ignored",
+            expiresAt: "2099-01-01T00:00:00Z",
+          },
+        }),
+      );
+
       const app = createWebApp({
         db: dbCtx.db,
         auth,
         probeAgents: async () => MOCK_PROBED_AGENTS,
+        resolveHostApiKey: (agentId) =>
+          resolveHostStaticApiKeyForAgent(agentId, { homeDir: fakeHome, ignoreEnv: true }),
       });
 
       // Unauthenticated requests -> 401
@@ -393,57 +410,53 @@ describe("Stage 1: Control Plane End-to-End", () => {
       const forbiddenRes = await aliceClient.api.admin.users.$get();
       expect(forbiddenRes.status).toBe(403);
 
-      // Admin sets globalDisabledAgents = ["codex"], publicSshHost, and static API key for "claude" ONLY
-      const secretApiKey = "sk-ant-secret-key-9876";
+      // Admin sets globalDisabledAgents = ["codex"] and publicSshHost
       const patchSettingsRes = await adminClient.api.admin.settings.$patch({
         json: {
           publicSshHost: "devbox.example.com:2222",
           globalDisabledAgents: ["codex"],
-          agentApiConfigs: {
-            claude: {
-              provider: "anthropic",
-              baseUrl: "https://api.anthropic.com",
-              apiKey: secretApiKey,
-            },
-          },
         },
       });
       expect(patchSettingsRes.status).toBe(200);
       const settingsText = await patchSettingsRes.text();
-      // Plaintext API key must NEVER be echoed in API responses
-      expect(settingsText).not.toContain(secretApiKey);
       const settingsJson = JSON.parse(settingsText) as {
         settings: {
           publicSshHost: string;
           globalDisabledAgents: string[];
-          agentApiConfigs: Record<
-            string,
-            { hasApiKey: boolean; apiKeyLast4: string | null; provider: string | null }
-          >;
         };
       };
       expect(settingsJson.settings.publicSshHost).toBe("devbox.example.com:2222");
-      expect(settingsJson.settings.agentApiConfigs.claude?.hasApiKey).toBe(true);
-      expect(settingsJson.settings.agentApiConfigs.claude?.apiKeyLast4).toBe("9876");
+      expect(settingsJson.settings.globalDisabledAgents).toEqual(["codex"]);
 
-      // GET /api/admin/settings also never echoes plaintext API key or authSecret
+      // GET /api/admin/settings never exposes authSecret or legacy agentApiConfigs
       const getSettingsRes = await adminClient.api.admin.settings.$get();
       const getSettingsText = await getSettingsRes.text();
-      expect(getSettingsText).not.toContain(secretApiKey);
       expect(getSettingsText).not.toContain("authSecret");
+      expect(getSettingsText).not.toContain("agentApiConfigs");
+
+      // With ONLY OAuth credentials in fakeHome, claude MUST stay ["outside"] only
+      const aliceMeOauthOnly = await (await aliceClient.api.me.$get()).json();
+      expect(aliceMeOauthOnly.effectiveAgents.map((a) => a.id)).toEqual(["claude"]);
+      expect(aliceMeOauthOnly.effectiveAgents[0]?.agentPlacement).toEqual(["outside"]);
+
+      // Write a static API key into fakeHome/.claude.json -> claude automatically unlocks ["outside", "inside"]
+      writeFileSync(
+        join(fakeHome, ".claude.json"),
+        JSON.stringify({ primaryApiKey: "sk-ant-api03-control-plane-9876" }),
+      );
 
       // Check /api/me for alice:
       // Installed: claude, codex, bottega (kimi not_found)
       // Global disabled: codex
       // Alice disabled: bottega
-      // Effective: [claude] with agentPlacement ["outside", "inside"] (has static API key)
+      // Effective: [claude] with agentPlacement ["outside", "inside"] (host static API key detected)
       const aliceMeRes = await aliceClient.api.me.$get();
       expect(aliceMeRes.status).toBe(200);
       const aliceMe = await aliceMeRes.json();
       expect(aliceMe.effectiveAgents.map((a) => a.id)).toEqual(["claude"]);
       expect(aliceMe.effectiveAgents[0]?.agentPlacement).toEqual(["outside", "inside"]);
 
-      // Re-enable bottega for alice (no static API key -> subscription mode -> ["outside"] only)
+      // Re-enable bottega for alice (no static API key -> ["outside"] only)
       const updateDisabledRes = await adminClient.api.admin.users[":userId"][
         "disabled-agents"
       ].$put({
@@ -458,14 +471,8 @@ describe("Stage 1: Control Plane End-to-End", () => {
       expect(byId.claude?.agentPlacement).toEqual(["outside", "inside"]);
       expect(byId.bottega?.agentPlacement).toEqual(["outside"]);
 
-      // Clear claude's static API key -> reverts to ["outside"] only
-      await adminClient.api.admin.settings.$patch({
-        json: {
-          agentApiConfigs: {
-            claude: { apiKey: null },
-          },
-        },
-      });
+      // Remove fakeHome/.claude.json -> claude reverts to ["outside"] only
+      rmSync(join(fakeHome, ".claude.json"), { force: true });
       const aliceMeNoKey = await (await aliceClient.api.me.$get()).json();
       const claudeAfterClear = aliceMeNoKey.effectiveAgents.find((a) => a.id === "claude");
       expect(claudeAfterClear?.agentPlacement).toEqual(["outside"]);
@@ -527,10 +534,26 @@ describe("Stage 1: Control Plane End-to-End", () => {
       });
       await ensureDefaultAdmin(dbCtx.db, auth, { adminPassword: "AdminPassword123!" });
 
+      const fakeHome = mkdtempSync(join(tmpdir(), "ar-cp-home-"));
+      tempDirs.push(fakeHome);
+      // Seed ONLY an OAuth subscription file for claude -> must be ignored (["outside"] only)
+      mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+      writeFileSync(
+        join(fakeHome, ".claude", ".credentials.json"),
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "oauth-sub-token-must-be-ignored",
+            expiresAt: "2099-01-01T00:00:00Z",
+          },
+        }),
+      );
+
       const app = createWebApp({
         db: dbCtx.db,
         auth,
         probeAgents: async () => MOCK_PROBED_AGENTS,
+        resolveHostApiKey: (agentId) =>
+          resolveHostStaticApiKeyForAgent(agentId, { homeDir: fakeHome, ignoreEnv: true }),
       });
 
       const { cookie: adminCookie } = await signInAs(app, "admin", "AdminPassword123!");

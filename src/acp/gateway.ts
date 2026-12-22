@@ -30,10 +30,13 @@ import {
   probeHostAgents,
   type AgentProbeFn,
 } from "../agents/index.ts";
+import {
+  resolveHostStaticApiKeyForAgent,
+  type HostApiKeyResolverFn,
+} from "../credentials/index.ts";
 import { user as userTable, type AppDatabase } from "../db/index.ts";
 import {
   getServerSettingsRaw,
-  hasStaticApiKeyForAgent,
   parseJsonStringArray,
 } from "../db/settings.ts";
 import {
@@ -83,6 +86,7 @@ export interface AcpGatewayOptions {
   extraDeniedPaths?: readonly string[];
   runtimes?: readonly Runtime[];
   probeAgents?: AgentProbeFn;
+  resolveHostApiKey?: HostApiKeyResolverFn;
   openReverseStream?: OpenReverseTunnelStreamFn;
   forwardBindAddr?: string;
   proxyServerPort?: number;
@@ -156,6 +160,7 @@ export async function validateAcpExecAdmission(options: {
   execCommand: ParsedAcpExecCommand;
   runtimes?: readonly Runtime[];
   probeAgents?: AgentProbeFn;
+  resolveHostApiKey?: HostApiKeyResolverFn;
 }): Promise<{
   runtime: Runtime;
   installation: AvailableInstallation;
@@ -164,6 +169,7 @@ export async function validateAcpExecAdmission(options: {
   const runtimeList = options.runtimes ?? defaultRuntimes.list();
   const probeFn =
     options.probeAgents ?? (() => probeHostAgents({ runtimes: runtimeList }));
+  const resolveHostApiKey = options.resolveHostApiKey ?? resolveHostStaticApiKeyForAgent;
 
   const [probed, settings] = await Promise.all([
     probeFn(),
@@ -181,7 +187,12 @@ export async function validateAcpExecAdmission(options: {
   }
   const effectiveUserDisabled = parseJsonStringArray(freshUser.disabledAgents);
 
-  const effective = computeEffectiveAgents(probed, settings, effectiveUserDisabled);
+  const effective = computeEffectiveAgents(
+    probed,
+    settings,
+    effectiveUserDisabled,
+    resolveHostApiKey,
+  );
   const allowedAgent = effective.find((a) => a.id === options.execCommand.agentId);
   if (!allowedAgent) {
     throw new Error(
@@ -189,7 +200,7 @@ export async function validateAcpExecAdmission(options: {
     );
   }
 
-  const hasStaticApiKey = hasStaticApiKeyForAgent(settings, options.execCommand.agentId);
+  const hasStaticApiKey = resolveHostApiKey(options.execCommand.agentId) !== null;
   assertPlacementAllowed({
     placement: options.execCommand.placement,
     hasStaticApiKey,
@@ -219,12 +230,14 @@ export async function validateAcpExecAdmission(options: {
 export async function serveAcpOverChannel(
   options: AcpGatewayOptions,
 ): Promise<{ connection: AgentConnection; dispose: () => Promise<void> }> {
+  const resolveHostApiKey = options.resolveHostApiKey ?? resolveHostStaticApiKeyForAgent;
   const admission = await validateAcpExecAdmission({
     db: options.db,
     user: options.user,
     execCommand: options.execCommand,
     runtimes: options.runtimes,
     probeAgents: options.probeAgents,
+    resolveHostApiKey,
   });
 
   const managedSessions = new Map<string, ActiveManagedSession>();
@@ -475,9 +488,8 @@ export async function serveAcpOverChannel(
       let extraEnv: Record<string, string | null> | undefined;
 
       if (options.execCommand.placement === "inside") {
-        const settings = getServerSettingsRaw(options.db);
-        const apiCfg = settings.agentApiConfigs[options.execCommand.agentId];
-        if (!apiCfg?.apiKey) {
+        const hostResolved = resolveHostApiKey(options.execCommand.agentId);
+        if (!hostResolved || !hostResolved.apiKey.trim()) {
           throw new Error(
             `Static API key is required for agent "${options.execCommand.agentId}" when placement="inside".`,
           );
@@ -489,18 +501,14 @@ export async function serveAcpOverChannel(
           throw new Error("Missing sessionTempDir for inside sandbox placement.");
         }
 
-        const provider = apiCfg.provider ?? "openai";
-        const upstreamBaseUrl =
-          apiCfg.baseUrl ??
-          (provider.toLowerCase() === "anthropic"
-            ? "https://api.anthropic.com"
-            : "https://api.openai.com");
+        const provider = hostResolved.provider;
+        const upstreamBaseUrl = hostResolved.upstreamBaseUrl;
 
         const issued = issueToken({
           agentId: options.execCommand.agentId,
           provider,
           upstreamBaseUrl,
-          apiKey: apiCfg.apiKey,
+          apiKey: hostResolved.apiKey,
         });
         proxyToken = issued.token;
 
