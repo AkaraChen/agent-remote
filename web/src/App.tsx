@@ -1,4 +1,5 @@
 import * as React from "react";
+import { IconContext } from "@phosphor-icons/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, type RouterHistory } from "@tanstack/react-router";
 import { createAppRouter } from "@/router";
@@ -25,8 +26,10 @@ export function App({
   const [router] = React.useState(() => createAppRouter(history));
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
+    <IconContext.Provider value={{ weight: "fill" }}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </IconContext.Provider>
   );
 }

@@ -2,7 +2,11 @@ import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { AlertCircleIcon, Loader2Icon, TerminalIcon } from "lucide-react";
+import {
+  CircleNotchIcon as Loader2Icon,
+  TerminalWindowIcon as TerminalIcon,
+  WarningCircleIcon as AlertCircleIcon,
+} from "@phosphor-icons/react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -97,7 +101,7 @@ export function LoginPage() {
       <div className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center gap-2 text-center">
           <div className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-            <TerminalIcon className="size-5" />
+            <TerminalIcon weight="bold" className="size-5" />
           </div>
           <h1 className="text-lg font-semibold tracking-tight">agent-remote</h1>
         </div>

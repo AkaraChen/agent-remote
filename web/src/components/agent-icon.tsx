@@ -13,7 +13,7 @@ import opencodeIcon from "@lobehub/icons-static-svg/icons/opencode.svg";
 import piIcon from "@lobehub/icons-static-svg/icons/pi.svg";
 import qoderIcon from "@lobehub/icons-static-svg/icons/qoder-color.svg";
 import qwenIcon from "@lobehub/icons-static-svg/icons/qwen-color.svg";
-import { BotIcon } from "lucide-react";
+import { RobotIcon as BotIcon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 
 interface AgentIconEntry {

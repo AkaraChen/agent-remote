@@ -7,7 +7,7 @@ import {
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { Loader2Icon } from "lucide-react";
+import { CircleNotchIcon as Loader2Icon } from "@phosphor-icons/react";
 import { AppShell } from "@/components/app-shell";
 import { Toaster } from "@/components/ui/sonner";
 import { useCurrentUser } from "@/hooks/use-current-user";

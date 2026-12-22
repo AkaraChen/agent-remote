@@ -2,15 +2,15 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
-  BoxIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
+  CaretDownIcon as ChevronDownIcon,
+  CaretRightIcon as ChevronRightIcon,
+  CircleNotchIcon as Loader2Icon,
+  CubeIcon as BoxIcon,
   LaptopIcon,
-  Loader2Icon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
-  TerminalIcon,
-} from "lucide-react";
+  TerminalWindowIcon as TerminalIcon,
+} from "@phosphor-icons/react";
 import { extractErrorMessage, getApiClient, queryKeys } from "@/api";
 import { AgentIcon } from "@/components/agent-icon";
 import { CopyBlock } from "@/components/copy-block";
@@ -23,7 +23,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 import {
   Sheet,
   SheetContent,
@@ -136,9 +135,7 @@ function AgentConnectSheet({
             <CopyBlock label="继续上次会话" command={resumeCommand} />
           </div>
 
-          <Separator />
-
-          <div className="space-y-3">
+          <div className="space-y-3 pt-2">
             <button
               type="button"
               onClick={() => setAdvancedOpen((prev) => !prev)}
@@ -294,13 +291,6 @@ export function ConnectPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">连接 Agent</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          选择一个可用的 Agent，获取本机终端接入命令。
-        </p>
-      </div>
-
       {/* Progressive Disclosure: First-time setup bar */}
       <div className="rounded-xl border bg-card">
         <button
@@ -321,7 +311,7 @@ export function ConnectPage() {
         </button>
 
         {setupOpen && (
-          <div className="space-y-4 border-t px-4 py-4">
+          <div className="space-y-4 px-4 pb-4 pt-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
                 安装完成后只需执行一次登录；也可在{" "}
@@ -391,32 +381,35 @@ export function ConnectPage() {
                 type="button"
                 data-testid={`agent-card-${agent.id}`}
                 onClick={() => setActiveAgent(agent)}
-                className="group flex items-center justify-between gap-3 rounded-xl border bg-card p-4 text-left transition-all hover:border-foreground/30 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="group flex cursor-pointer items-center justify-between gap-3 border bg-card p-4 text-left transition-colors duration-150 hover:border-sidebar-primary hover:bg-sidebar-primary hover:text-sidebar-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
+                  <div className="flex size-10 shrink-0 items-center justify-center border bg-muted/40 transition-colors duration-150 group-hover:border-white/25 group-hover:bg-white">
                     <AgentIcon agentId={agent.id} name={agent.name} className="size-5" />
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="truncate font-medium text-foreground">
+                      <span className="truncate font-medium text-foreground transition-colors duration-150 group-hover:text-sidebar-primary-foreground">
                         {agent.name}
                       </span>
                       {supportsInside && (
-                        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                        <Badge
+                          variant="secondary"
+                          className="px-1.5 py-0 text-[10px] transition-colors duration-150 group-hover:bg-white/20 group-hover:text-white"
+                        >
                           <ShieldCheckIcon className="size-2.5" />
                           支持沙盒
                         </Badge>
                       )}
                     </div>
-                    <p className="truncate font-mono text-xs text-muted-foreground">
+                    <p className="truncate font-mono text-xs text-muted-foreground transition-colors duration-150 group-hover:text-sidebar-primary-foreground/80">
                       {agent.version ? `${agent.id} · v${agent.version}` : agent.id}
                     </p>
                   </div>
                 </div>
-                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground transition-colors duration-150 group-hover:text-sidebar-primary-foreground">
                   连接
-                  <ChevronRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
+                  <ChevronRightIcon className="size-4 transition-transform duration-150 group-hover:translate-x-0.5" />
                 </span>
               </button>
             );

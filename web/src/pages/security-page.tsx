@@ -1,7 +1,11 @@
 import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRoundIcon, Loader2Icon, LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import {
+  CircleNotchIcon as Loader2Icon,
+  PlusIcon,
+  TrashIcon as Trash2Icon,
+} from "@phosphor-icons/react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -18,14 +22,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -36,6 +32,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 
 const changePasswordSchema = z
@@ -181,238 +185,227 @@ export function SecurityPage() {
   const sshKeys = sshKeysData?.sshKeys ?? [];
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">账号安全</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          管理你的 SSH 免密公钥与登录密码。
-        </p>
-      </div>
-
-      {/* Primary Focus: SSH Public Keys */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <KeyRoundIcon className="size-4 text-muted-foreground" />
-            <span>SSH 公钥</span>
-          </CardTitle>
-          <CardDescription>添加本机公钥后，终端连接可免输密码。</CardDescription>
-          <CardAction>
-            <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
-              <DialogTrigger asChild>
-                <Button size="sm">
-                  <PlusIcon className="size-4" />
-                  新增 SSH 公钥
-                </Button>
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>新增 SSH 公钥</DialogTitle>
-                  <DialogDescription>
-                    粘贴本机 <code className="rounded bg-muted px-1 py-0.5 text-xs">~/.ssh/id_ed25519.pub</code> 的内容。
-                  </DialogDescription>
-                </DialogHeader>
-                <form
-                  onSubmit={sshKeyForm.handleSubmit((v) => addSshKeyMutation.mutate(v))}
-                  className="space-y-4"
-                  noValidate
-                >
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ssh-key-label">名称</Label>
-                    <Input
-                      id="ssh-key-label"
-                      placeholder="例如 MacBook Pro"
-                      {...sshKeyForm.register("label")}
-                    />
-                    {sshKeyForm.formState.errors.label && (
-                      <p className="text-xs text-destructive">
-                        {sshKeyForm.formState.errors.label.message}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ssh-key-value">OpenSSH 公钥</Label>
-                    <Textarea
-                      id="ssh-key-value"
-                      rows={4}
-                      className="font-mono text-xs"
-                      placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..."
-                      {...sshKeyForm.register("publicKey")}
-                    />
-                    {sshKeyForm.formState.errors.publicKey && (
-                      <p className="text-xs text-destructive">
-                        {sshKeyForm.formState.errors.publicKey.message}
-                      </p>
-                    )}
-                  </div>
-                  <DialogFooter>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setAddDialogOpen(false)}
-                    >
-                      取消
-                    </Button>
-                    <Button type="submit" disabled={addSshKeyMutation.isPending}>
-                      {addSshKeyMutation.isPending && (
-                        <Loader2Icon className="size-4 animate-spin" />
-                      )}
-                      添加公钥
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
-          </CardAction>
-        </CardHeader>
-
-        <CardContent>
-          {keysLoading ? (
-            <div className="flex items-center py-6 text-sm text-muted-foreground">
-              <Loader2Icon className="mr-2 size-4 animate-spin" />
-              正在加载…
-            </div>
-          ) : sshKeys.length === 0 ? (
-            <div className="rounded-lg border border-dashed py-8 text-center text-sm text-muted-foreground">
-              尚未添加任何 SSH 公钥
-            </div>
-          ) : (
-            <div className="divide-y rounded-lg border">
-              {sshKeys.map((key) => (
-                <div
-                  key={key.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">{key.label}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {formatDate(key.createdAt)}
-                      </span>
-                    </div>
-                    <p className="truncate font-mono text-xs text-muted-foreground">
-                      {key.fingerprint}
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
-                    aria-label={`删除公钥 ${key.label}`}
-                    onClick={() =>
-                      setKeyToDelete({
-                        id: key.id,
-                        label: key.label,
-                        fingerprint: key.fingerprint,
-                      })
-                    }
-                  >
-                    <Trash2Icon className="size-4" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Progressive Disclosure: Password change in dialog */}
-      <Card>
-        <CardContent className="flex flex-wrap items-center justify-between gap-4 py-5">
-          <div className="flex items-center gap-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-              <LockIcon className="size-4" />
-            </div>
-            <div>
-              <p className="text-sm font-medium">登录密码</p>
-              <p className="text-xs text-muted-foreground">
-                用于登录本面板及终端密码连接。
-              </p>
-            </div>
+    <div className="space-y-10">
+      {/* Section 1: SSH Public Keys */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold tracking-tight">SSH 公钥</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              添加本机公钥后，终端连接可免输密码。
+            </p>
           </div>
 
-          <Dialog open={passwordDialogOpen} onOpenChange={setPasswordDialogOpen}>
+          <Dialog open={addDialogOpen} onOpenChange={setAddDialogOpen}>
             <DialogTrigger asChild>
-              <Button variant="outline" size="sm">
-                修改密码
+              <Button size="sm">
+                <PlusIcon className="size-4" />
+                新增 SSH 公钥
               </Button>
             </DialogTrigger>
-            <DialogContent className="sm:max-w-md">
+            <DialogContent>
               <DialogHeader>
-                <DialogTitle>修改登录密码</DialogTitle>
-                <DialogDescription>请输入当前密码并设置新密码（至少 8 位）。</DialogDescription>
+                <DialogTitle>新增 SSH 公钥</DialogTitle>
+                <DialogDescription>
+                  粘贴本机 <code className="bg-muted px-1 py-0.5 text-xs">~/.ssh/id_ed25519.pub</code> 的内容。
+                </DialogDescription>
               </DialogHeader>
               <form
-                onSubmit={passwordForm.handleSubmit((v) => changePasswordMutation.mutate(v))}
+                onSubmit={sshKeyForm.handleSubmit((v) => addSshKeyMutation.mutate(v))}
                 className="space-y-4"
                 noValidate
               >
                 <div className="space-y-1.5">
-                  <Label htmlFor="current-password">当前密码</Label>
+                  <Label htmlFor="ssh-key-label">名称</Label>
                   <Input
-                    id="current-password"
-                    type="password"
-                    autoComplete="current-password"
-                    {...passwordForm.register("currentPassword")}
+                    id="ssh-key-label"
+                    placeholder="例如 MacBook Pro"
+                    {...sshKeyForm.register("label")}
                   />
-                  {passwordForm.formState.errors.currentPassword && (
+                  {sshKeyForm.formState.errors.label && (
                     <p className="text-xs text-destructive">
-                      {passwordForm.formState.errors.currentPassword.message}
+                      {sshKeyForm.formState.errors.label.message}
                     </p>
                   )}
                 </div>
-
                 <div className="space-y-1.5">
-                  <Label htmlFor="new-password">新密码</Label>
-                  <Input
-                    id="new-password"
-                    type="password"
-                    autoComplete="new-password"
-                    {...passwordForm.register("newPassword")}
+                  <Label htmlFor="ssh-key-value">OpenSSH 公钥</Label>
+                  <Textarea
+                    id="ssh-key-value"
+                    rows={4}
+                    className="font-mono text-xs"
+                    placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..."
+                    {...sshKeyForm.register("publicKey")}
                   />
-                  {passwordForm.formState.errors.newPassword && (
+                  {sshKeyForm.formState.errors.publicKey && (
                     <p className="text-xs text-destructive">
-                      {passwordForm.formState.errors.newPassword.message}
+                      {sshKeyForm.formState.errors.publicKey.message}
                     </p>
                   )}
                 </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="confirm-password">确认新密码</Label>
-                  <Input
-                    id="confirm-password"
-                    type="password"
-                    autoComplete="new-password"
-                    {...passwordForm.register("confirmPassword")}
-                  />
-                  {passwordForm.formState.errors.confirmPassword && (
-                    <p className="text-xs text-destructive">
-                      {passwordForm.formState.errors.confirmPassword.message}
-                    </p>
-                  )}
-                </div>
-
                 <DialogFooter>
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setPasswordDialogOpen(false)}
+                    onClick={() => setAddDialogOpen(false)}
                   >
                     取消
                   </Button>
-                  <Button type="submit" disabled={changePasswordMutation.isPending}>
-                    {changePasswordMutation.isPending && (
+                  <Button type="submit" disabled={addSshKeyMutation.isPending}>
+                    {addSshKeyMutation.isPending && (
                       <Loader2Icon className="size-4 animate-spin" />
                     )}
-                    保存新密码
+                    添加公钥
                   </Button>
                 </DialogFooter>
               </form>
             </DialogContent>
           </Dialog>
-        </CardContent>
-      </Card>
+        </div>
+
+        {keysLoading ? (
+          <div className="flex items-center py-6 text-sm text-muted-foreground">
+            <Loader2Icon className="mr-2 size-4 animate-spin" />
+            正在加载…
+          </div>
+        ) : sshKeys.length === 0 ? (
+          <div className="bg-muted/30 py-8 text-center text-sm text-muted-foreground">
+            尚未添加任何 SSH 公钥
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>名称</TableHead>
+                <TableHead>指纹</TableHead>
+                <TableHead>添加时间</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {sshKeys.map((key) => (
+                <TableRow key={key.id}>
+                  <TableCell className="font-medium">{key.label}</TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">
+                    {key.fingerprint}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">
+                    {formatDate(key.createdAt)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-destructive"
+                      aria-label={`删除公钥 ${key.label}`}
+                      onClick={() =>
+                        setKeyToDelete({
+                          id: key.id,
+                          label: key.label,
+                          fingerprint: key.fingerprint,
+                        })
+                      }
+                    >
+                      <Trash2Icon className="size-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </section>
+
+      {/* Section 2: Password */}
+      <section className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-sm font-semibold tracking-tight">登录密码</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            用于登录本面板及终端密码连接。
+          </p>
+        </div>
+
+        <Dialog open={passwordDialogOpen} onOpenChange={setPasswordDialogOpen}>
+          <DialogTrigger asChild>
+            <Button variant="outline" size="sm">
+              修改密码
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>修改登录密码</DialogTitle>
+              <DialogDescription>请输入当前密码并设置新密码（至少 8 位）。</DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={passwordForm.handleSubmit((v) => changePasswordMutation.mutate(v))}
+              className="space-y-4"
+              noValidate
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="current-password">当前密码</Label>
+                <Input
+                  id="current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  {...passwordForm.register("currentPassword")}
+                />
+                {passwordForm.formState.errors.currentPassword && (
+                  <p className="text-xs text-destructive">
+                    {passwordForm.formState.errors.currentPassword.message}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="new-password">新密码</Label>
+                <Input
+                  id="new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  {...passwordForm.register("newPassword")}
+                />
+                {passwordForm.formState.errors.newPassword && (
+                  <p className="text-xs text-destructive">
+                    {passwordForm.formState.errors.newPassword.message}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="confirm-password">确认新密码</Label>
+                <Input
+                  id="confirm-password"
+                  type="password"
+                  autoComplete="new-password"
+                  {...passwordForm.register("confirmPassword")}
+                />
+                {passwordForm.formState.errors.confirmPassword && (
+                  <p className="text-xs text-destructive">
+                    {passwordForm.formState.errors.confirmPassword.message}
+                  </p>
+                )}
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPasswordDialogOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button type="submit" disabled={changePasswordMutation.isPending}>
+                  {changePasswordMutation.isPending && (
+                    <Loader2Icon className="size-4 animate-spin" />
+                  )}
+                  保存新密码
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </section>
 
       <AlertDialog
         open={keyToDelete !== null}

@@ -2,17 +2,17 @@ import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  BanIcon,
-  BotIcon,
-  CheckCircle2Icon,
-  ChevronDownIcon,
-  KeyRoundIcon,
-  Loader2Icon,
-  MoreHorizontalIcon,
+  CaretDownIcon as ChevronDownIcon,
+  CheckCircleIcon as CheckCircle2Icon,
+  CircleNotchIcon as Loader2Icon,
+  DotsThreeIcon as MoreHorizontalIcon,
+  KeyIcon as KeyRoundIcon,
   PlusIcon,
-  Trash2Icon,
+  ProhibitIcon as BanIcon,
+  RobotIcon as BotIcon,
+  TrashIcon as Trash2Icon,
   UserPlusIcon,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -30,7 +30,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -64,6 +63,14 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useCurrentUser } from "@/hooks/use-current-user";
 
@@ -344,81 +351,85 @@ export function AdminUsersPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">用户管理</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            管理成员账号与各自的可用 Agent。
-          </p>
-        </div>
-        <Button onClick={() => setCreateOpen(true)}>
+        <p className="text-sm text-muted-foreground">
+          共 <span className="font-mono font-medium text-foreground">{users.length}</span> 位成员
+        </p>
+        <Button size="sm" onClick={() => setCreateOpen(true)}>
           <UserPlusIcon className="size-4" />
           创建用户
         </Button>
       </div>
 
-      <Card>
-        <CardContent className="p-0">
-          {usersLoading ? (
-            <div className="flex items-center px-6 py-10 text-sm text-muted-foreground">
-              <Loader2Icon className="mr-2 size-4 animate-spin" />
-              正在加载…
-            </div>
-          ) : (
-            <div className="divide-y">
-              {users.map((u) => {
-                const isSelf = u.id === currentUserId;
-                const handle = u.displayUsername ?? u.username ?? u.id;
-                const initial = (u.name || handle).slice(0, 1).toUpperCase();
-                return (
-                  <div
-                    key={u.id}
-                    data-testid={`user-row-${u.username ?? u.id}`}
-                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-                        {initial}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium">{u.name}</span>
-                          <span className="truncate font-mono text-xs text-muted-foreground">
-                            @{handle}
-                          </span>
-                          {u.role === "admin" && (
-                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                              Admin
-                            </Badge>
-                          )}
-                          {isSelf && (
-                            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                              当前
-                            </Badge>
-                          )}
-                          {u.banned && (
-                            <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
-                              已封禁
-                            </Badge>
-                          )}
-                        </div>
-                        {u.disabledAgents.length > 0 && (
-                          <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                            <span>已禁用：</span>
-                            {u.disabledAgents.map((aid) => (
-                              <Badge
-                                key={aid}
-                                variant="outline"
-                                className="px-1.5 py-0 font-mono text-[10px]"
-                              >
-                                {aid}
-                              </Badge>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+      {usersLoading ? (
+        <div className="flex items-center py-10 text-sm text-muted-foreground">
+          <Loader2Icon className="mr-2 size-4 animate-spin" />
+          正在加载…
+        </div>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>用户</TableHead>
+              <TableHead>角色</TableHead>
+              <TableHead>状态</TableHead>
+              <TableHead>已禁用 Agent</TableHead>
+              <TableHead className="text-right">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {users.map((u) => {
+              const isSelf = u.id === currentUserId;
+              const handle = u.displayUsername ?? u.username ?? u.id;
+              return (
+                <TableRow key={u.id} data-testid={`user-row-${u.username ?? u.id}`}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{u.name}</span>
+                      <span className="font-mono text-xs text-muted-foreground">@{handle}</span>
+                      {isSelf && (
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                          当前
+                        </Badge>
+                      )}
                     </div>
-
-                    <div className="flex items-center gap-1.5">
+                  </TableCell>
+                  <TableCell>
+                    {u.role === "admin" ? (
+                      <Badge variant="default" className="px-1.5 py-0 font-mono text-[10px] uppercase">
+                        Admin
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">user</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {u.banned ? (
+                      <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                        已封禁
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">正常</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {u.disabledAgents.length === 0 ? (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {u.disabledAgents.map((aid) => (
+                          <Badge
+                            key={aid}
+                            variant="outline"
+                            className="px-1.5 py-0 font-mono text-[10px]"
+                          >
+                            {aid}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="inline-flex items-center gap-1">
                       <Button
                         type="button"
                         variant="outline"
@@ -479,13 +490,13 @@ export function AdminUsersPage() {
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
 
       {/* Create User Dialog — Progressive Disclosure: username + password first */}
       <Dialog
@@ -534,7 +545,7 @@ export function AdminUsersPage() {
               )}
             </div>
 
-            <div className="border-t pt-2">
+            <div className="pt-1">
               <button
                 type="button"
                 onClick={() => setCreateMoreOpen((prev) => !prev)}
@@ -645,7 +656,7 @@ export function AdminUsersPage() {
             {installedAgents.length === 0 ? (
               <p className="text-sm text-muted-foreground">本机尚未安装任何 Agent。</p>
             ) : (
-              <div className="divide-y rounded-lg border">
+              <div className="space-y-1">
                 {installedAgents.map((agent) => {
                   const isGloballyDisabled = globalDisabledSet.has(agent.id);
                   const isUserDisabled = editingDisabledAgents.includes(agent.id);
@@ -698,7 +709,7 @@ export function AdminUsersPage() {
                   />
                 </button>
                 {showUninstalledInSheet && (
-                  <div className="divide-y rounded-lg border bg-muted/20">
+                  <div className="space-y-1 bg-muted/20 p-1">
                     {uninstalledAgents.map((agent) => {
                       const isUserDisabled = editingDisabledAgents.includes(agent.id);
                       return (
@@ -823,7 +834,7 @@ export function AdminUsersPage() {
             ) : (selectedUserKeysData?.sshKeys ?? []).length === 0 ? (
               <p className="py-4 text-center text-sm text-muted-foreground">暂无 SSH 公钥</p>
             ) : (
-              <div className="divide-y rounded-lg border">
+              <div className="space-y-1">
                 {(selectedUserKeysData?.sshKeys ?? []).map((k) => (
                   <div
                     key={k.id}
