@@ -63,35 +63,11 @@ export const CreateSshKeyInputSchema = z.object({
 });
 export type CreateSshKeyInput = z.infer<typeof CreateSshKeyInputSchema>;
 
-export const AgentApiConfigInputSchema = z.object({
-  provider: z.string().trim().min(1).max(100).nullable().optional(),
-  baseUrl: z.url().nullable().optional(),
-  apiKey: z.string().trim().min(1).max(512).nullable().optional(),
-});
-export type AgentApiConfigInput = z.infer<typeof AgentApiConfigInputSchema>;
-
 export const UpdateServerSettingsInputSchema = z.object({
   publicSshHost: z.string().trim().min(1).max(255).optional(),
   globalDisabledAgents: z.array(z.string().min(1)).optional(),
-  agentApiConfigs: z.record(z.string().min(1), AgentApiConfigInputSchema).optional(),
 });
 export type UpdateServerSettingsInput = z.infer<typeof UpdateServerSettingsInputSchema>;
-
-export interface StoredAgentApiConfig {
-  provider: string | null;
-  baseUrl: string | null;
-  apiKey: string | null;
-  updatedAt: string;
-}
-
-export interface AgentApiConfigDto {
-  agentId: string;
-  provider: string | null;
-  baseUrl: string | null;
-  hasApiKey: boolean;
-  apiKeyLast4: string | null;
-  updatedAt: string | null;
-}
 
 export interface UserDto {
   id: string;
@@ -142,7 +118,6 @@ export interface EffectiveAgentDto {
 export interface ServerSettingsDto {
   publicSshHost: string;
   globalDisabledAgents: string[];
-  agentApiConfigs: Record<string, AgentApiConfigDto>;
   updatedAt: string;
 }
 
@@ -163,16 +138,4 @@ export interface AcpcConnectSnippetsDto {
     windows: string;
   };
   agents: AcpcAgentSnippetDto[];
-}
-
-export function maskApiKey(apiKey: string | null | undefined): {
-  hasApiKey: boolean;
-  apiKeyLast4: string | null;
-} {
-  if (!apiKey || apiKey.trim().length === 0) {
-    return { hasApiKey: false, apiKeyLast4: null };
-  }
-  const trimmed = apiKey.trim();
-  const last4 = trimmed.length >= 4 ? trimmed.slice(-4) : trimmed;
-  return { hasApiKey: true, apiKeyLast4: last4 };
 }

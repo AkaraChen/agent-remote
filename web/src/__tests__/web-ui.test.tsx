@@ -221,6 +221,7 @@ describe("Web UI + Hono RPC integration", () => {
       db: dbCtx.db,
       auth,
       probeAgents: async () => DETERMINISTIC_AGENTS,
+      resolveHostApiKey: () => null,
       loginRateLimit: { points: 50, durationSeconds: 60, blockDurationSeconds: 60 },
     });
 

@@ -85,11 +85,7 @@ function AgentConnectSheet({
   }, [supportsInside, placement]);
 
   if (!agent) {
-    return (
-      <Sheet open={false} onOpenChange={() => {}}>
-        <SheetContent />
-      </Sheet>
-    );
+    return null;
   }
 
   const hostArg = shellQuoteIfNeeded(publicSshHost);

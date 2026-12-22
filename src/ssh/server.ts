@@ -11,6 +11,7 @@ import {
 } from "../acp/gateway.ts";
 import type { AgentProbeFn } from "../agents/index.ts";
 import { verifyUserPassword } from "../auth/password.ts";
+import type { HostApiKeyResolverFn } from "../credentials/index.ts";
 import { user, userSshKeys, type AppDatabase } from "../db/index.ts";
 import {
   getOrCreateSshHostPrivateKeyPem,
@@ -38,6 +39,7 @@ export interface StartSshGatewayOptions {
   extraDeniedPaths?: readonly string[];
   runtimes?: readonly Runtime[];
   probeAgents?: AgentProbeFn;
+  resolveHostApiKey?: HostApiKeyResolverFn;
   proxyServerPort?: number;
   proxyTokenStore?: SessionProxyTokenStore;
   rateLimit?: SshRateLimitOptions;
@@ -369,6 +371,7 @@ export async function startSshGatewayServer(
                 execCommand: parsedCommand,
                 runtimes: options.runtimes,
                 probeAgents: options.probeAgents,
+                resolveHostApiKey: options.resolveHostApiKey,
               });
             } catch {
               rejectExec();
@@ -408,6 +411,7 @@ export async function startSshGatewayServer(
                 extraDeniedPaths: options.extraDeniedPaths,
                 runtimes: options.runtimes,
                 probeAgents: options.probeAgents,
+                resolveHostApiKey: options.resolveHostApiKey,
                 openReverseStream,
                 forwardBindAddr: boundForward?.bindAddr ?? "127.0.0.1",
                 proxyServerPort: options.proxyServerPort,

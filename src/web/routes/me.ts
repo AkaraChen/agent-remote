@@ -10,6 +10,7 @@ import {
   type AgentProbeFn,
 } from "../../agents/index.ts";
 import type { AppAuth } from "../../auth/index.ts";
+import type { HostApiKeyResolverFn } from "../../credentials/index.ts";
 import {
   ChangeOwnPasswordInputSchema,
   CreateSshKeyInputSchema,
@@ -24,10 +25,11 @@ export interface MeRoutesDeps {
   db: AppDatabase;
   auth: AppAuth;
   probeAgents: AgentProbeFn;
+  resolveHostApiKey?: HostApiKeyResolverFn;
 }
 
 export function createMeRoutes(deps: MeRoutesDeps) {
-  const { db, auth, probeAgents } = deps;
+  const { db, auth, probeAgents, resolveHostApiKey } = deps;
 
   return new Hono<{ Variables: AuthVariables }>()
     .get("/", async (c) => {
@@ -35,7 +37,12 @@ export function createMeRoutes(deps: MeRoutesDeps) {
       const settings = getServerSettingsRaw(db);
       const probed = await probeAgents();
       const userDisabled = parseJsonStringArray(currentUser.disabledAgents);
-      const effectiveAgents = computeEffectiveAgents(probed, settings, userDisabled);
+      const effectiveAgents = computeEffectiveAgents(
+        probed,
+        settings,
+        userDisabled,
+        resolveHostApiKey,
+      );
 
       return c.json({
         user: toUserDto(currentUser),
@@ -140,7 +147,12 @@ export function createMeRoutes(deps: MeRoutesDeps) {
       const settings = getServerSettingsRaw(db);
       const probed = await probeAgents();
       const userDisabled = parseJsonStringArray(currentUser.disabledAgents);
-      const effectiveAgents = computeEffectiveAgents(probed, settings, userDisabled);
+      const effectiveAgents = computeEffectiveAgents(
+        probed,
+        settings,
+        userDisabled,
+        resolveHostApiKey,
+      );
 
       const snippets = buildAcpcConnectSnippets({
         publicSshHost: settings.publicSshHost,

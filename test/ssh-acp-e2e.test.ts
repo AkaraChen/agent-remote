@@ -29,8 +29,11 @@ import { Client as Ssh2Client, utils as sshUtils } from "ssh2";
 import { createAuth } from "../src/auth/index.ts";
 import { loginToRemote, openRemoteAcpSession } from "../src/client/index.ts";
 import { parseOpenSshPublicKey } from "../src/contracts/ssh-key.ts";
+import {
+  resolveHostStaticApiKeyForAgent,
+  type HostApiKeyResolverFn,
+} from "../src/credentials/index.ts";
 import { openDatabase, user, userSshKeys, type DatabaseContext } from "../src/db/index.ts";
-import { updateServerSettings } from "../src/db/settings.ts";
 import {
   runCommandInsideSandboxWithRelays,
   startHostUnixRelay,
@@ -458,6 +461,7 @@ async function setupServerFixture(options: {
   runtimes?: Runtime[];
   allowInternalProxyForTests?: boolean;
   dbPath?: string;
+  resolveHostApiKey?: HostApiKeyResolverFn;
   onSessionCleanup?: () => void;
 } = {}) {
   const rootDir = createTempDir("agent-remote-e2e-");
@@ -542,6 +546,7 @@ async function setupServerFixture(options: {
       `${resolvedDb}-journal`,
     ],
     runtimes,
+    resolveHostApiKey: options.resolveHostApiKey ?? (() => null),
     proxyServerPort: proxyServer.port,
     proxyTokenStore,
     rateLimit: options.rateLimitPoints
@@ -960,8 +965,25 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
       return;
     }
 
-    const fixture = await setupServerFixture();
-    const clientWorkspace = createTempDir("agent-remote-inside-ws-");
+    const fakeHome = createTempDir("agent-remote-inside-home-");
+    // Seed ONLY OAuth subscription files for claude & codex -> must be ignored!
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".claude", ".credentials.json"),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "oauth-token-must-not-allow-inside",
+          expiresAt: "2099-01-01T00:00:00Z",
+        },
+      }),
+    );
+    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".codex", "auth.json"),
+      JSON.stringify({
+        tokens: { access_token: "codex-oauth-must-not-allow-inside" },
+      }),
+    );
 
     // Local mock LLM upstream verifying that StaticApiKeyProxy injects the real API key
     const receivedAuthHeaders: string[] = [];
@@ -974,14 +996,30 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
       },
     });
 
+    const fixture = await setupServerFixture({
+      runtimes: [createDeterministicTestRuntime({ id: "codex" })],
+      resolveHostApiKey: (agentId) => {
+        const resolved = resolveHostStaticApiKeyForAgent(agentId, {
+          homeDir: fakeHome,
+          ignoreEnv: true,
+        });
+        if (!resolved) return null;
+        return {
+          ...resolved,
+          upstreamBaseUrl: `http://127.0.0.1:${mockUpstream.port}`,
+        };
+      },
+    });
+    const clientWorkspace = createTempDir("agent-remote-inside-ws-");
+
     try {
-      // 1. Without static API key, --placement inside MUST be rejected
+      // 1. With ONLY OAuth credentials in fakeHome, --placement inside MUST be rejected
       await expect(
         openRemoteAcpSession({
           host: `127.0.0.1:${fixture.sshServer.port}`,
           username: "alice",
           privateKey: fixture.alicePrivateKey,
-          agentId: "test-agent",
+          agentId: "codex",
           placement: "inside",
           tools: "sandbox",
           cwd: clientWorkspace,
@@ -989,22 +1027,19 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         }),
       ).rejects.toThrow();
 
-      // 2. Configure static API key for test-agent pointing at mockUpstream
-      updateServerSettings(fixture.dbCtx.db, {
-        agentApiConfigs: {
-          "test-agent": {
-            provider: "openai",
-            baseUrl: `http://127.0.0.1:${mockUpstream.port}`,
-            apiKey: "sk-real-secret-key-9999",
-          },
-        },
-      });
+      // 2. Write static OPENAI_API_KEY into fakeHome/.codex/auth.json -> automatically unlocks inside mode
+      fs.writeFileSync(
+        path.join(fakeHome, ".codex", "auth.json"),
+        JSON.stringify({
+          OPENAI_API_KEY: "sk-real-secret-key-9999",
+        }),
+      );
 
       const remote = await openRemoteAcpSession({
         host: `127.0.0.1:${fixture.sshServer.port}`,
         username: "alice",
         privateKey: fixture.alicePrivateKey,
-        agentId: "test-agent",
+        agentId: "codex",
         placement: "inside",
         tools: "sandbox",
         cwd: clientWorkspace,
@@ -1537,15 +1572,12 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
       },
     });
 
-    // Put the server SQLite DB inside `binDir` (co-located with `fake-cli-agent.sh`,
-    // which IS mounted `extraReadonly`), so only file-level `extraDeniedPaths` can block it!
-    const coLocatedDbPath = path.join(binDir, "co-located-agent-remote.db");
-    const fixture = await setupServerFixture({
-      runtimes: [execRuntime],
-      dbPath: coLocatedDbPath,
-    });
-    serverDbPath = fixture.dbPath;
-    const clientWorkspace = createTempDir("agent-remote-inside-client-ws-");
+    const fakeExecHome = createTempDir("agent-remote-exec-inside-home-");
+    fs.mkdirSync(path.join(fakeExecHome, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeExecHome, ".codex", "auth.json"),
+      JSON.stringify({ OPENAI_API_KEY: "sk-exec-inside-secret-4242" }),
+    );
 
     const receivedAuthHeaders: string[] = [];
     const mockUpstream = Bun.serve({
@@ -1557,17 +1589,29 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
       },
     });
 
-    try {
-      updateServerSettings(fixture.dbCtx.db, {
-        agentApiConfigs: {
-          "exec-agent": {
-            provider: "openai",
-            baseUrl: `http://127.0.0.1:${mockUpstream.port}`,
-            apiKey: "sk-exec-inside-secret-4242",
-          },
-        },
-      });
+    // Put the server SQLite DB inside `binDir` (co-located with `fake-cli-agent.sh`,
+    // which IS mounted `extraReadonly`), so only file-level `extraDeniedPaths` can block it!
+    const coLocatedDbPath = path.join(binDir, "co-located-agent-remote.db");
+    const fixture = await setupServerFixture({
+      runtimes: [execRuntime],
+      dbPath: coLocatedDbPath,
+      resolveHostApiKey: (agentId) => {
+        if (agentId !== "exec-agent") return null;
+        const resolved = resolveHostStaticApiKeyForAgent("codex", {
+          homeDir: fakeExecHome,
+          ignoreEnv: true,
+        });
+        if (!resolved) return null;
+        return {
+          ...resolved,
+          upstreamBaseUrl: `http://127.0.0.1:${mockUpstream.port}`,
+        };
+      },
+    });
+    serverDbPath = fixture.dbPath;
+    const clientWorkspace = createTempDir("agent-remote-inside-client-ws-");
 
+    try {
       const remote = await openRemoteAcpSession({
         host: `127.0.0.1:${fixture.sshServer.port}`,
         username: "alice",

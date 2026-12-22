@@ -5,7 +5,11 @@ import type {
   EffectiveAgentDto,
   ProbedAgentDto,
 } from "../contracts/index.ts";
-import { hasStaticApiKeyForAgent, type ParsedServerSettings } from "../db/settings.ts";
+import {
+  resolveHostStaticApiKeyForAgent,
+  type HostApiKeyResolverFn,
+} from "../credentials/index.ts";
+import type { ParsedServerSettings } from "../db/settings.ts";
 
 export const ACPC_INSTALL_UNIX =
   "curl -fsSL https://raw.githubusercontent.com/AkaraChen/acpc/main/install.sh | sh";
@@ -124,10 +128,11 @@ export async function probeHostAgents(
 export function buildAdminAgentList(
   probed: readonly RawAgentProbeResult[],
   settings: ParsedServerSettings,
+  resolveHostApiKey: HostApiKeyResolverFn = resolveHostStaticApiKeyForAgent,
 ): ProbedAgentDto[] {
   const globalDisabled = new Set(settings.globalDisabledAgents);
   return probed.map((agent) => {
-    const hasStaticApiKey = hasStaticApiKeyForAgent(settings, agent.id);
+    const hasStaticApiKey = resolveHostApiKey(agent.id) !== null;
     return {
       ...agent,
       globallyDisabled: globalDisabled.has(agent.id),
@@ -146,6 +151,7 @@ export function computeEffectiveAgents(
   probed: readonly RawAgentProbeResult[],
   settings: ParsedServerSettings,
   userDisabledAgents: readonly string[],
+  resolveHostApiKey: HostApiKeyResolverFn = resolveHostStaticApiKeyForAgent,
 ): EffectiveAgentDto[] {
   const globalDisabled = new Set(settings.globalDisabledAgents);
   const userDisabled = new Set(userDisabledAgents);
@@ -156,7 +162,7 @@ export function computeEffectiveAgents(
         agent.installed && !globalDisabled.has(agent.id) && !userDisabled.has(agent.id),
     )
     .map((agent) => {
-      const hasStaticApiKey = hasStaticApiKeyForAgent(settings, agent.id);
+      const hasStaticApiKey = resolveHostApiKey(agent.id) !== null;
       return {
         id: agent.id,
         name: agent.name,

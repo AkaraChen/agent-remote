@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { buildAdminAgentList, type AgentProbeFn } from "../../agents/index.ts";
 import type { AppAuth } from "../../auth/index.ts";
+import type { HostApiKeyResolverFn } from "../../credentials/index.ts";
 import {
   CreateSshKeyInputSchema,
   CreateUserInputSchema,
@@ -28,6 +29,7 @@ export interface AdminRoutesDeps {
   db: AppDatabase;
   auth: AppAuth;
   probeAgents: AgentProbeFn;
+  resolveHostApiKey?: HostApiKeyResolverFn;
 }
 
 function mapAuthError(err: unknown): { status: ContentfulStatusCode; message: string } {
@@ -44,7 +46,7 @@ function mapAuthError(err: unknown): { status: ContentfulStatusCode; message: st
 }
 
 export function createAdminRoutes(deps: AdminRoutesDeps) {
-  const { db, auth, probeAgents } = deps;
+  const { db, auth, probeAgents, resolveHostApiKey } = deps;
 
   return new Hono<{ Variables: AuthVariables }>()
     .use("*", requireAdminMiddleware)
@@ -298,7 +300,7 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
         Promise.resolve(getServerSettingsRaw(db)),
       ]);
       return c.json({
-        agents: buildAdminAgentList(probed, settings),
+        agents: buildAdminAgentList(probed, settings, resolveHostApiKey),
         globalDisabledAgents: settings.globalDisabledAgents,
       });
     })

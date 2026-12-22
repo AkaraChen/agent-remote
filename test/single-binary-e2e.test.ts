@@ -127,6 +127,8 @@ function isBinaryStale(): boolean {
     path.join(REPO_ROOT, "web", "src"),
     path.join(REPO_ROOT, "web", "index.html"),
     path.join(REPO_ROOT, "scripts"),
+    path.join(REPO_ROOT, "native", "agent-credentials-napi", "src"),
+    path.join(REPO_ROOT, "native", "agent-credentials-napi", "Cargo.toml"),
   ];
   return watchedPaths.some((p) => getLatestMtimeMs(p) > binMtime);
 }
@@ -151,13 +153,20 @@ describe("True single-binary /tmp release E2E", () => {
   it("runs standalone dist/agent-remote from an empty /tmp dir with embedded UI, API, and SSH ACP round-trip", async () => {
     await ensureCompiledBinary();
 
-    // Verify compile left src/web/embedded-assets.gen.ts as a clean empty stub
+    // Verify compile left BOTH src/web/embedded-assets.gen.ts and src/credentials/embedded-addon.gen.ts as clean empty stubs
     const stubContent = fs.readFileSync(
       path.join(REPO_ROOT, "src", "web", "embedded-assets.gen.ts"),
       "utf8",
     );
     expect(stubContent).toContain("export const EMBEDDED_WEB_ASSETS: Record<string, EmbeddedWebAsset> = {};");
     expect(stubContent).not.toContain('with { type: "file" }');
+
+    const addonStubContent = fs.readFileSync(
+      path.join(REPO_ROOT, "src", "credentials", "embedded-addon.gen.ts"),
+      "utf8",
+    );
+    expect(addonStubContent).toContain("export const EMBEDDED_CREDENTIALS_ADDON: string | null = null;");
+    expect(addonStubContent).not.toContain('with { type: "file" }');
 
     // 1. Copy ONLY dist/agent-remote into a brand-new empty /tmp/ar-release-... directory
     const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-release-"));
@@ -170,9 +179,39 @@ describe("True single-binary /tmp release E2E", () => {
     // Sanity check: releaseDir contains ONLY agent-remote
     expect(fs.readdirSync(releaseDir)).toEqual(["agent-remote"]);
 
+    // Prepare an isolated server HOME with a static Claude API key (.claude.json)
+    // so we verify the $bunfs-embedded Rust N-API .node extracts and executes from an empty directory.
+    const serverHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-server-home-"));
+    tempDirs.push(serverHomeDir);
+    fs.writeFileSync(
+      path.join(serverHomeDir, ".claude.json"),
+      JSON.stringify({ primaryApiKey: "sk-ant-api03-e2e-key" }),
+    );
+
     const webPort = await getFreePort();
     const sshPort = await getFreePort();
     const baseUrl = `http://127.0.0.1:${webPort}`;
+
+    // Build clean server env without host provider API keys so extraction comes strictly from serverHomeDir
+    const serverEnv: Record<string, string | undefined> = {
+      ...process.env,
+      HOME: serverHomeDir,
+      AGENT_REMOTE_ADMIN_PASSWORD: "",
+    };
+    for (const key of [
+      "ANTHROPIC_API_KEY",
+      "CLAUDE_API_KEY",
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "GEMINI_API_KEY",
+      "XAI_API_KEY",
+      "MOONSHOT_API_KEY",
+      "KIMI_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "DASHSCOPE_API_KEY",
+    ]) {
+      delete serverEnv[key];
+    }
 
     // 2. Start ./agent-remote serve from the empty releaseDir
     const serverProc = spawn(
@@ -190,10 +229,7 @@ describe("True single-binary /tmp release E2E", () => {
       ],
       {
         cwd: releaseDir,
-        env: {
-          ...process.env,
-          AGENT_REMOTE_ADMIN_PASSWORD: "",
-        },
+        env: serverEnv,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -301,6 +337,26 @@ describe("True single-binary /tmp release E2E", () => {
       body: JSON.stringify({ username: "admin", password: adminPassword }),
     });
     expect(adminLoginRes.status).toBe(200);
+
+    // 4b. Verify $bunfs-embedded Rust N-API addon extracted .claude.json from serverHomeDir
+    const adminAgentsRes = await adminFetch(`${baseUrl}/api/admin/agents`);
+    expect(adminAgentsRes.status).toBe(200);
+    const { agents: adminAgents } = (await adminAgentsRes.json()) as {
+      agents: Array<{
+        id: string;
+        hasStaticApiKey: boolean;
+        agentPlacement: Array<"outside" | "inside">;
+      }>;
+    };
+    const claudeAgent = adminAgents.find((a) => a.id === "claude");
+    expect(claudeAgent).toBeDefined();
+    expect(claudeAgent?.hasStaticApiKey).toBe(true);
+    expect(claudeAgent?.agentPlacement).toContain("inside");
+
+    const codexAgent = adminAgents.find((a) => a.id === "codex");
+    expect(codexAgent).toBeDefined();
+    expect(codexAgent?.hasStaticApiKey).toBe(false);
+    expect(codexAgent?.agentPlacement).toEqual(["outside"]);
 
     const alicePassword = `Alice_${crypto.randomBytes(8).toString("hex")}!`;
     const createAliceRes = await adminFetch(`${baseUrl}/api/admin/users`, {
@@ -419,4 +475,27 @@ describe("True single-binary /tmp release E2E", () => {
       clientProc.kill("SIGTERM");
     }
   }, 45_000);
+
+  it("passes bun run typecheck with 0 errors even when native/agent-credentials-napi/agent-credentials.node is absent (fresh-clone safety)", () => {
+    const addonPath = path.join(
+      REPO_ROOT,
+      "native",
+      "agent-credentials-napi",
+      "agent-credentials.node",
+    );
+    fs.rmSync(addonPath, { force: true });
+    expect(fs.existsSync(addonPath)).toBe(false);
+
+    const proc = Bun.spawnSync(["bun", "run", "typecheck"], {
+      cwd: REPO_ROOT,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.exitCode !== 0) {
+      throw new Error(
+        `bun run typecheck failed without .node binary:\n${proc.stdout.toString()}\n${proc.stderr.toString()}`,
+      );
+    }
+    expect(proc.exitCode).toBe(0);
+  }, 30_000);
 });

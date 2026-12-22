@@ -36,7 +36,6 @@ export function openDatabase(dbPath: string): DatabaseContext {
         id: 1,
         globalDisabledAgents: "[]",
         publicSshHost: process.env.AGENT_REMOTE_PUBLIC_SSH_HOST || "localhost:2222",
-        agentApiConfigs: "{}",
         authSecret: randomBytes(32).toString("hex"),
         updatedAt: new Date(),
       })
