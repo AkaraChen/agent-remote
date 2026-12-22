@@ -317,33 +317,9 @@ describe("Web UI + Hono RPC integration", () => {
       expect(screen.getByText("对外 SSH 地址已保存")).toBeTruthy();
     });
 
-    // Configure static API Key for claude
+    // Verify Admin Agents page has NO manual API Key configuration button
     const claudeRow = screen.getByTestId("admin-agent-row-claude");
-    fireEvent.click(within(claudeRow).getByRole("button", { name: "配置 API Key" }));
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("API Key（只写不回显）")).toBeTruthy();
-    });
-
-    // Submitting empty API Key on first-time configuration must show inline validation error
-    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-    await waitFor(() => {
-      expect(screen.getByText("首次配置请输入静态 API Key")).toBeTruthy();
-    });
-
-    fireEvent.change(screen.getByLabelText("API Key（只写不回显）"), {
-      target: { value: "sk-ant-api03-test-secret-9876" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
-
-    await waitFor(() => {
-      expect(
-        within(screen.getByTestId("admin-agent-row-claude")).getByText(/••••9876/),
-      ).toBeTruthy();
-      expect(
-        within(screen.getByTestId("admin-agent-row-claude")).getByText(/沙盒可用/),
-      ).toBeTruthy();
-    });
+    expect(within(claudeRow).queryByRole("button", { name: /API Key/ })).toBeNull();
 
     // 6. Sign out as admin and sign in as friend1
     fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
@@ -380,17 +356,15 @@ describe("Web UI + Hono RPC integration", () => {
     expect(claudeSheet.textContent).toContain("acpc -a remote-claude");
     expect(claudeSheet.textContent).toContain("acpc resume -a remote-claude");
 
-    // Expand advanced options and toggle --tools sandbox and --placement inside
+    // Expand advanced options and toggle --tools sandbox
     fireEvent.click(within(claudeSheet).getByRole("button", { name: /高级选项/ }));
     await waitFor(() => {
       expect(within(claudeSheet).getByRole("button", { name: /远端沙盒/ })).toBeTruthy();
     });
     fireEvent.click(within(claudeSheet).getByRole("button", { name: /远端沙盒/ }));
-    fireEvent.click(within(claudeSheet).getByRole("button", { name: /沙盒隔离/ }));
 
     await waitFor(() => {
       expect(claudeSheet.textContent).toContain("--tools sandbox");
-      expect(claudeSheet.textContent).toContain("--placement inside");
     });
 
     // Close sheet before navigating

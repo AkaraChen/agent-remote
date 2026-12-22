@@ -199,41 +199,40 @@ function AgentConnectSheet({
                   </p>
                 </div>
 
-                <div className="space-y-2">
-                  <Label className="text-xs font-medium">Agent 运行环境</Label>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setPlacement("outside")}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                        placement === "outside"
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border bg-background text-foreground hover:bg-accent"
-                      }`}
-                    >
-                      默认模式
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!supportsInside}
-                      onClick={() => setPlacement("inside")}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                        placement === "inside"
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border bg-background text-foreground hover:bg-accent"
-                      }`}
-                    >
-                      沙盒隔离
-                    </button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {!supportsInside
-                      ? "需要管理员为此 Agent 配置静态 API Key 后才可启用沙盒隔离。"
-                      : placement === "inside"
-                        ? "Agent 进程运行在服务器无内网访问权限的独立沙盒中。"
+                {supportsInside && (
+                  <div className="space-y-2">
+                    <Label className="text-xs font-medium">Agent 运行环境</Label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPlacement("outside")}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          placement === "outside"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground hover:bg-accent"
+                        }`}
+                      >
+                        默认模式
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlacement("inside")}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          placement === "inside"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground hover:bg-accent"
+                        }`}
+                      >
+                        沙盒隔离
+                      </button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {placement === "inside"
+                        ? "Agent 进程运行在服务器独立沙盒中。"
                         : "Agent 进程直接运行在服务端宿主机环境中。"}
-                  </p>
-                </div>
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>

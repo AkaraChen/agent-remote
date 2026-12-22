@@ -1,0 +1,23 @@
+[package]
+name = "agent-credentials-napi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "2.16.17", default-features = false, features = ["napi8", "serde-json"] }
+napi-derive = "2.16.13"
+sandbox-agent-agent-credentials = { git = "https://github.com/rivet-dev/sandbox-agent", rev = "7a46bf33b00d230b1ec60bf55cbbb5e528184c55" }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+napi-build = "2.1.5"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"

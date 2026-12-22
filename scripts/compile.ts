@@ -29,7 +29,34 @@ function runOrThrow(cmd: string[], cwd: string): void {
   }
 }
 
+function ensureNativeCredentialsAddon(): void {
+  const crateDir = path.join(REPO_ROOT, "native", "agent-credentials-napi");
+  const addonPath = path.join(crateDir, "agent-credentials.node");
+  const embedPath = path.join(crateDir, "agent-credentials.napi");
+  if (fs.existsSync(addonPath) && fs.existsSync(embedPath)) {
+    return;
+  }
+  if (!fs.existsSync(addonPath)) {
+    console.info("[compile] Building native/agent-credentials-napi Rust N-API addon...");
+    runOrThrow(
+      ["cargo", "build", "--release", "--manifest-path", path.join(crateDir, "Cargo.toml")],
+      REPO_ROOT,
+    );
+    const libName =
+      process.platform === "darwin"
+        ? "libagent_credentials_napi.dylib"
+        : process.platform === "win32"
+          ? "agent_credentials_napi.dll"
+          : "libagent_credentials_napi.so";
+    const builtPath = path.join(crateDir, "target", "release", libName);
+    fs.copyFileSync(builtPath, addonPath);
+  }
+  fs.copyFileSync(addonPath, embedPath);
+}
+
 function main(): void {
+  ensureNativeCredentialsAddon();
+
   const webNodeModules = path.join(REPO_ROOT, "web", "node_modules");
   if (!fs.existsSync(webNodeModules)) {
     console.info("[compile] web/node_modules missing; running `bun install --cwd web`...");

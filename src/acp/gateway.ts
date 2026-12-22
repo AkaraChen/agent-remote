@@ -30,6 +30,7 @@ import {
   probeHostAgents,
   type AgentProbeFn,
 } from "../agents/index.ts";
+import { resolveHostStaticApiKeyForAgent } from "../credentials/index.ts";
 import { user as userTable, type AppDatabase } from "../db/index.ts";
 import {
   getServerSettingsRaw,
@@ -475,9 +476,11 @@ export async function serveAcpOverChannel(
       let extraEnv: Record<string, string | null> | undefined;
 
       if (options.execCommand.placement === "inside") {
+        const hostResolved = resolveHostStaticApiKeyForAgent(options.execCommand.agentId);
         const settings = getServerSettingsRaw(options.db);
         const apiCfg = settings.agentApiConfigs[options.execCommand.agentId];
-        if (!apiCfg?.apiKey) {
+        const effectiveApiKey = hostResolved?.apiKey ?? apiCfg?.apiKey ?? null;
+        if (!effectiveApiKey) {
           throw new Error(
             `Static API key is required for agent "${options.execCommand.agentId}" when placement="inside".`,
           );
@@ -489,9 +492,10 @@ export async function serveAcpOverChannel(
           throw new Error("Missing sessionTempDir for inside sandbox placement.");
         }
 
-        const provider = apiCfg.provider ?? "openai";
+        const provider = hostResolved?.provider ?? apiCfg?.provider ?? "openai";
         const upstreamBaseUrl =
-          apiCfg.baseUrl ??
+          hostResolved?.upstreamBaseUrl ??
+          apiCfg?.baseUrl ??
           (provider.toLowerCase() === "anthropic"
             ? "https://api.anthropic.com"
             : "https://api.openai.com");
@@ -500,7 +504,7 @@ export async function serveAcpOverChannel(
           agentId: options.execCommand.agentId,
           provider,
           upstreamBaseUrl,
-          apiKey: apiCfg.apiKey,
+          apiKey: effectiveApiKey,
         });
         proxyToken = issued.token;
 

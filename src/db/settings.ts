@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { utils as sshUtils } from "ssh2";
+import { resolveHostStaticApiKeyForAgent } from "../credentials/index.ts";
 import {
   maskApiKey,
   type AgentApiConfigDto,
@@ -197,6 +198,9 @@ export function hasStaticApiKeyForAgent(
   settings: ParsedServerSettings,
   agentId: string,
 ): boolean {
+  if (resolveHostStaticApiKeyForAgent(agentId) !== null) {
+    return true;
+  }
   const cfg = settings.agentApiConfigs[agentId];
   return Boolean(cfg?.apiKey && cfg.apiKey.trim().length > 0);
 }

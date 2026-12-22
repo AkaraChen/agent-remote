@@ -11,3 +11,4 @@ web/dist/
 !.env.example
 .DS_Store
 .eta/
+native/agent-credentials-napi/target/

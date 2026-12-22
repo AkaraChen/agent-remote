@@ -1,14 +1,7 @@
 import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ChevronDownIcon,
-  GlobeIcon,
-  KeyIcon,
-  Loader2Icon,
-  ShieldCheckIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { ChevronDownIcon, GlobeIcon, Loader2Icon } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -23,23 +16,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 
 const hostSettingsSchema = z.object({
@@ -48,26 +26,9 @@ const hostSettingsSchema = z.object({
 
 type HostSettingsValues = z.infer<typeof hostSettingsSchema>;
 
-const apiKeyFormSchema = z.object({
-  providerPreset: z.enum(["anthropic", "openai", "custom"]),
-  customProvider: z.string().trim().max(100).optional(),
-  baseUrl: z
-    .string()
-    .trim()
-    .refine((v) => v === "" || /^https?:\/\/.+/.test(v), "请输入有效的 http(s):// URL"),
-  apiKey: z.string().trim().max(512),
-});
-
-type ApiKeyFormValues = z.infer<typeof apiKeyFormSchema>;
-
 export function AdminAgentsPage() {
   const queryClient = useQueryClient();
   const [uninstalledOpen, setUninstalledOpen] = React.useState(false);
-  const [configuringAgent, setConfiguringAgent] = React.useState<{
-    id: string;
-    name: string;
-    hasStaticApiKey: boolean;
-  } | null>(null);
 
   const { data: settingsData, isLoading: settingsLoading } = useQuery({
     queryKey: queryKeys.adminSettings,
@@ -92,16 +53,6 @@ export function AdminAgentsPage() {
     defaultValues: { publicSshHost: "" },
   });
 
-  const apiKeyForm = useForm<ApiKeyFormValues>({
-    resolver: zodResolver(apiKeyFormSchema),
-    defaultValues: {
-      providerPreset: "anthropic",
-      customProvider: "",
-      baseUrl: "",
-      apiKey: "",
-    },
-  });
-
   React.useEffect(() => {
     if (settingsData?.settings.publicSshHost !== undefined) {
       hostForm.reset({ publicSshHost: settingsData.settings.publicSshHost });
@@ -112,10 +63,6 @@ export function AdminAgentsPage() {
     mutationFn: async (patch: {
       publicSshHost?: string;
       globalDisabledAgents?: string[];
-      agentApiConfigs?: Record<
-        string,
-        { provider?: string | null; baseUrl?: string | null; apiKey?: string | null }
-      >;
     }) => {
       const res = await getApiClient().api.admin.settings.$patch({
         json: patch,
@@ -150,78 +97,9 @@ export function AdminAgentsPage() {
     toast.success(enabled ? `已启用 ${agentId}` : `已禁用 ${agentId}`);
   };
 
-  const openApiKeyDialog = (agent: { id: string; name: string; hasStaticApiKey: boolean }) => {
-    const existing = settingsData?.settings.agentApiConfigs[agent.id];
-    const existingProvider = existing?.provider ?? "";
-    let preset: "anthropic" | "openai" | "custom" = "anthropic";
-    let customProvider = "";
-    if (existingProvider === "openai") {
-      preset = "openai";
-    } else if (existingProvider === "anthropic" || existingProvider === "") {
-      preset = "anthropic";
-    } else {
-      preset = "custom";
-      customProvider = existingProvider;
-    }
-
-    apiKeyForm.reset({
-      providerPreset: preset,
-      customProvider,
-      baseUrl: existing?.baseUrl ?? "",
-      apiKey: "",
-    });
-    setConfiguringAgent(agent);
-  };
-
-  const handleSaveApiKey = async (values: ApiKeyFormValues) => {
-    if (!configuringAgent) return;
-    if (!configuringAgent.hasStaticApiKey && values.apiKey.trim().length === 0) {
-      apiKeyForm.setError("apiKey", { message: "首次配置请输入静态 API Key" });
-      return;
-    }
-
-    const provider =
-      values.providerPreset === "custom"
-        ? values.customProvider?.trim() || null
-        : values.providerPreset;
-    const baseUrl = values.baseUrl.trim() || null;
-
-    const payload: {
-      provider?: string | null;
-      baseUrl?: string | null;
-      apiKey?: string | null;
-    } = {
-      provider,
-      baseUrl,
-    };
-    if (values.apiKey.trim().length > 0) {
-      payload.apiKey = values.apiKey.trim();
-    }
-
-    await patchSettingsMutation.mutateAsync({
-      agentApiConfigs: {
-        [configuringAgent.id]: payload,
-      },
-    });
-    toast.success(`已保存 ${configuringAgent.name} 的 API Key`);
-    setConfiguringAgent(null);
-  };
-
-  const handleClearApiKey = async () => {
-    if (!configuringAgent) return;
-    await patchSettingsMutation.mutateAsync({
-      agentApiConfigs: {
-        [configuringAgent.id]: { apiKey: null },
-      },
-    });
-    toast.success(`已清除 ${configuringAgent.name} 的 API Key`);
-    setConfiguringAgent(null);
-  };
-
   const agents = agentsData?.agents ?? [];
   const installedAgents = agents.filter((a) => a.installed);
   const uninstalledAgents = agents.filter((a) => !a.installed);
-  const apiConfigs = settingsData?.settings.agentApiConfigs ?? {};
 
   return (
     <div className="space-y-6">
@@ -279,9 +157,7 @@ export function AdminAgentsPage() {
           <CardTitle className="text-base">
             已安装的 Agent（{installedAgents.length}）
           </CardTitle>
-          <CardDescription>
-            关闭开关将对所有成员隐藏该 Agent；配置静态 API Key 后可启用沙盒隔离。
-          </CardDescription>
+          <CardDescription>关闭开关将对所有成员隐藏对应的 Agent。</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           {agentsLoading ? (
@@ -295,63 +171,35 @@ export function AdminAgentsPage() {
             </div>
           ) : (
             <div className="divide-y border-t">
-              {installedAgents.map((agent) => {
-                const cfg = apiConfigs[agent.id];
-                const hasKey = agent.hasStaticApiKey || Boolean(cfg?.hasApiKey);
-                const last4 = cfg?.apiKeyLast4;
-                return (
-                  <div
-                    key={agent.id}
-                    data-testid={`admin-agent-row-${agent.id}`}
-                    className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
-                        <AgentIcon agentId={agent.id} name={agent.name} className="size-4" />
-                      </div>
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium text-foreground">{agent.name}</span>
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {agent.version ? `${agent.id} · v${agent.version}` : agent.id}
-                          </span>
-                          {hasKey && (
-                            <Badge variant="success" className="gap-1 px-1.5 py-0 text-[10px]">
-                              <ShieldCheckIcon className="size-2.5" />
-                              沙盒可用 · ••••{last4 ?? "****"}
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
+              {installedAgents.map((agent) => (
+                <div
+                  key={agent.id}
+                  data-testid={`admin-agent-row-${agent.id}`}
+                  className="flex items-center justify-between gap-3 px-6 py-3.5"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/40">
+                      <AgentIcon agentId={agent.id} name={agent.name} className="size-4" />
                     </div>
-
-                    <div className="flex items-center gap-3">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          openApiKeyDialog({
-                            id: agent.id,
-                            name: agent.name,
-                            hasStaticApiKey: hasKey,
-                          })
-                        }
-                      >
-                        <KeyIcon className="size-3.5" />
-                        配置 API Key
-                      </Button>
-                      <Switch
-                        checked={!agent.globallyDisabled}
-                        onCheckedChange={(checked) =>
-                          void handleToggleGlobalAgent(agent.id, checked)
-                        }
-                        aria-label={`全局启用 ${agent.id}`}
-                      />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-foreground">{agent.name}</span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {agent.version ? `${agent.id} · v${agent.version}` : agent.id}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                );
-              })}
+
+                  <Switch
+                    checked={!agent.globallyDisabled}
+                    onCheckedChange={(checked) =>
+                      void handleToggleGlobalAgent(agent.id, checked)
+                    }
+                    aria-label={`全局启用 ${agent.id}`}
+                  />
+                </div>
+              ))}
             </div>
           )}
         </CardContent>
@@ -394,128 +242,6 @@ export function AdminAgentsPage() {
           )}
         </div>
       )}
-
-      {/* API Key Dialog */}
-      <Dialog
-        open={configuringAgent !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfiguringAgent(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>配置 API Key — {configuringAgent?.name}</DialogTitle>
-            <DialogDescription>
-              密钥只写不回显。配置后允许该 Agent 在服务器沙盒中运行。
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            onSubmit={apiKeyForm.handleSubmit(handleSaveApiKey)}
-            className="space-y-4"
-            noValidate
-          >
-            <div className="space-y-1.5">
-              <Label htmlFor="api-key-provider">Provider</Label>
-              <Select
-                value={apiKeyForm.watch("providerPreset")}
-                onValueChange={(val) =>
-                  apiKeyForm.setValue(
-                    "providerPreset",
-                    val as "anthropic" | "openai" | "custom",
-                    { shouldValidate: true },
-                  )
-                }
-              >
-                <SelectTrigger id="api-key-provider">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="anthropic">anthropic</SelectItem>
-                  <SelectItem value="openai">openai</SelectItem>
-                  <SelectItem value="custom">自定义</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {apiKeyForm.watch("providerPreset") === "custom" && (
-              <div className="space-y-1.5">
-                <Label htmlFor="api-key-custom-provider">自定义 Provider</Label>
-                <Input
-                  id="api-key-custom-provider"
-                  placeholder="例如 openrouter"
-                  {...apiKeyForm.register("customProvider")}
-                />
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              <Label htmlFor="api-key-secret">API Key（只写不回显）</Label>
-              <Input
-                id="api-key-secret"
-                type="password"
-                autoComplete="off"
-                placeholder={
-                  configuringAgent?.hasStaticApiKey
-                    ? "留空保留当前密钥，输入新值将覆盖"
-                    : "例如 sk-ant-..."
-                }
-                {...apiKeyForm.register("apiKey")}
-              />
-              {apiKeyForm.formState.errors.apiKey && (
-                <p className="text-xs text-destructive">
-                  {apiKeyForm.formState.errors.apiKey.message}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="api-key-baseurl">Base URL（可选）</Label>
-              <Input
-                id="api-key-baseurl"
-                placeholder="https://api.anthropic.com"
-                {...apiKeyForm.register("baseUrl")}
-              />
-              {apiKeyForm.formState.errors.baseUrl && (
-                <p className="text-xs text-destructive">
-                  {apiKeyForm.formState.errors.baseUrl.message}
-                </p>
-              )}
-            </div>
-
-            <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
-              {configuringAgent?.hasStaticApiKey ? (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => void handleClearApiKey()}
-                  disabled={patchSettingsMutation.isPending}
-                >
-                  <Trash2Icon className="size-3.5" />
-                  清除密钥
-                </Button>
-              ) : (
-                <div />
-              )}
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setConfiguringAgent(null)}
-                >
-                  取消
-                </Button>
-                <Button type="submit" disabled={patchSettingsMutation.isPending}>
-                  {patchSettingsMutation.isPending && (
-                    <Loader2Icon className="size-4 animate-spin" />
-                  )}
-                  保存配置
-                </Button>
-              </div>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
