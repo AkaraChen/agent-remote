@@ -1,0 +1,88 @@
+{
+  "meta": {
+    "title": "Agent Remote",
+    "description": "Manage local and remote agent-remote gateways, sandboxed runtimes, and ACP adapter hot-sync.",
+    "detail": "Automatically downloads and verifies the agent-remote single binary, hosts an optional local gateway and sandboxed runtime, manages remote SSH server cards with TOFU fingerprint verification and secure credential storage, and hot-syncs agents into @zaimokuza/dsh-acp-adapter."
+  },
+  "nav": {
+    "title": "Agent Remote"
+  },
+  "banner": {
+    "acpAdapterMissingTitle": "@zaimokuza/dsh-acp-adapter is not installed",
+    "acpAdapterMissingBody": "Install the ACP adapter plugin to expose synced local and remote agents in main sessions:",
+    "copyCommand": "Copy command",
+    "copied": "Copied"
+  },
+  "binary": {
+    "title": "Binary Runtime",
+    "status": {
+      "idle": "Not checked",
+      "checking": "Checking",
+      "downloading": "Downloading",
+      "verifying": "Verifying SHA-256",
+      "ready": "Ready",
+      "error": "Error"
+    },
+    "customPathLabel": "Custom binary path (optional)",
+    "customPathPlaceholder": "/path/to/agent-remote",
+    "savePath": "Save",
+    "ensure": "Check / Download",
+    "version": "Version",
+    "source": "Source"
+  },
+  "local": {
+    "title": "Local Server & Runtime",
+    "enabled": "Enable local server",
+    "baseIp": "Bind IP",
+    "sshPort": "SSH Port",
+    "webPort": "Web Port",
+    "exposeLocalRuntime": "Expose local sandboxed runtime",
+    "localTools": "Tool execution",
+    "toolsClient": "Local workspace (client)",
+    "toolsSandbox": "Sandbox workspace (sandbox)",
+    "preferSandboxPlacement": "Prefer sandboxed agent placement",
+    "save": "Apply local settings",
+    "openDashboard": "Open Web Dashboard",
+    "initialPasswordLabel": "Initial admin password",
+    "copyPassword": "Copy password",
+    "detectedAgents": "Detected local agents",
+    "noAgents": "No local agents detected yet",
+    "refreshAgents": "Refresh",
+    "status": {
+      "stopped": "Stopped",
+      "starting": "Starting",
+      "running": "Running",
+      "error": "Error"
+    }
+  },
+  "remote": {
+    "title": "Remote Servers",
+    "add": "Add Server",
+    "edit": "Edit",
+    "delete": "Delete",
+    "probe": "Probe",
+    "probing": "Probing...",
+    "empty": "No remote servers configured yet.",
+    "fingerprintMismatch": "SSH host key fingerprint changed!",
+    "trustNewFingerprint": "Trust New Fingerprint",
+    "modal": {
+      "addTitle": "Add Remote Server",
+      "editTitle": "Edit Remote Server",
+      "name": "Display Name",
+      "host": "SSH Host (host:port)",
+      "username": "SSH Username",
+      "authMode": "Authentication",
+      "authPassword": "Password (stored in credentials)",
+      "authIdentity": "SSH Private Key",
+      "password": "Password",
+      "passwordPlaceholder": "Leave blank to keep existing password",
+      "identityPath": "Private Key Path",
+      "tools": "Tools Location",
+      "placement": "Agent Placement",
+      "placementOutside": "Host (outside)",
+      "placementInside": "Sandbox (inside)",
+      "cancel": "Cancel",
+      "save": "Save Server"
+    }
+  }
+}

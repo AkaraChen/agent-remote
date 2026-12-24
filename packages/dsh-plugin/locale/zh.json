@@ -1,0 +1,88 @@
+{
+  "meta": {
+    "title": "Agent Remote",
+    "description": "托管本机与远端 agent-remote 网关、沙盒 Runtime，并热同步至 ACP 适配器。",
+    "detail": "自动下载并校验 agent-remote 单二进制，按需托管本机网关与带沙盒 Local Runtime，管理支持 TOFU 指纹锁定与安全凭据存储的远端 SSH Server 卡片，并将可用 Agent 热同步至 @zaimokuza/dsh-acp-adapter。"
+  },
+  "nav": {
+    "title": "Agent Remote"
+  },
+  "banner": {
+    "acpAdapterMissingTitle": "未检测到 @zaimokuza/dsh-acp-adapter",
+    "acpAdapterMissingBody": "安装 ACP 适配器插件即可在主会话中直接使用同步的本机与远端 Agent：",
+    "copyCommand": "复制命令",
+    "copied": "已复制"
+  },
+  "binary": {
+    "title": "单二进制状态",
+    "status": {
+      "idle": "未检查",
+      "checking": "检查中",
+      "downloading": "下载中",
+      "verifying": "校验 SHA-256",
+      "ready": "就绪",
+      "error": "错误"
+    },
+    "customPathLabel": "自定义二进制路径（可选）",
+    "customPathPlaceholder": "/path/to/agent-remote",
+    "savePath": "保存",
+    "ensure": "检查 / 下载",
+    "version": "版本",
+    "source": "来源"
+  },
+  "local": {
+    "title": "本机 Server 与 Local Runtime",
+    "enabled": "启用本机 Server",
+    "baseIp": "监听 IP",
+    "sshPort": "SSH 端口",
+    "webPort": "Web 端口",
+    "exposeLocalRuntime": "暴露本机沙盒 Runtime",
+    "localTools": "工具执行位置",
+    "toolsClient": "本机目录 (client)",
+    "toolsSandbox": "沙盒目录 (sandbox)",
+    "preferSandboxPlacement": "优先沙盒隔离运行 Agent",
+    "save": "应用本机配置",
+    "openDashboard": "打开 Web 面板",
+    "initialPasswordLabel": "首次生成的 admin 密码",
+    "copyPassword": "复制密码",
+    "detectedAgents": "已探测本机 Agent",
+    "noAgents": "暂未探测到本机 Agent",
+    "refreshAgents": "刷新",
+    "status": {
+      "stopped": "已停止",
+      "starting": "启动中",
+      "running": "运行中",
+      "error": "异常"
+    }
+  },
+  "remote": {
+    "title": "远端 Server",
+    "add": "新增服务器",
+    "edit": "编辑",
+    "delete": "删除",
+    "probe": "探测",
+    "probing": "探测中...",
+    "empty": "尚未配置远端服务器。",
+    "fingerprintMismatch": "SSH 主机密钥指纹已变更！",
+    "trustNewFingerprint": "信任新指纹",
+    "modal": {
+      "addTitle": "新增远端服务器",
+      "editTitle": "编辑远端服务器",
+      "name": "显示名称",
+      "host": "SSH 地址 (host:port)",
+      "username": "SSH 用户名",
+      "authMode": "认证方式",
+      "authPassword": "密码（仅存入安全凭据）",
+      "authIdentity": "SSH 私钥文件",
+      "password": "密码",
+      "passwordPlaceholder": "留空则保留现有密码",
+      "identityPath": "私钥文件路径",
+      "tools": "工具执行位置",
+      "placement": "Agent 运行环境",
+      "placementOutside": "宿主机 (outside)",
+      "placementInside": "沙盒隔离 (inside)",
+      "cancel": "取消",
+      "save": "保存服务器"
+    }
+  }
+}
