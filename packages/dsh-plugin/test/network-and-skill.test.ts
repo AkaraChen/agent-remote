@@ -16,8 +16,43 @@ import {
   parseAgentRemoteShareUri,
   parseTailscaleStatusJson,
   type DshPluginContext,
+  type DshSkillProvider,
   type DshToolDefinition,
 } from "../src/index.ts";
+
+const ALLOWED_DSH_JSON_SCHEMA_KEYS = new Set([
+  "type",
+  "oneOf",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "const",
+  "description",
+  "title",
+  "default",
+  "examples",
+]);
+
+function assertSupportedDshJsonSchema(schema: unknown, label: string): void {
+  expect(schema && typeof schema === "object" && !Array.isArray(schema)).toBe(true);
+  const obj = schema as Record<string, unknown>;
+  expect("_zod" in obj).toBe(false);
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_DSH_JSON_SCHEMA_KEYS.has(key)) {
+      throw new Error(`Unsupported JSON Schema keyword "${key}" in ${label}`);
+    }
+  }
+  if (obj.properties && typeof obj.properties === "object") {
+    for (const [k, v] of Object.entries(obj.properties as Record<string, unknown>)) {
+      assertSupportedDshJsonSchema(v, `${label}.properties.${k}`);
+    }
+  }
+  if (obj.items !== undefined) {
+    assertSupportedDshJsonSchema(obj.items, `${label}.items`);
+  }
+}
 
 const tempDirs: string[] = [];
 
@@ -175,7 +210,7 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
   it("installs ACP adapter via pluginManager.installBundle, registers skill provider (rank 600), and executes agent_remote_manage safely", async () => {
     const dshHome = createTempDir("dsh-skill-home-");
     const installedBundles: string[] = [];
-    const registeredSkills: Array<Record<string, unknown>> = [];
+    const registeredSkills: DshSkillProvider[] = [];
     const registeredTools = new Map<string, DshToolDefinition>();
     let acpInstalled = false;
 
@@ -193,7 +228,10 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
         has: (name: string) => acpInstalled && name === ACP_ADAPTER_PACKAGE,
       },
       skills: {
-        registerProvider(provider) {
+        registerProvider(create) {
+          // Real `@deepseek-ai/dsh-skill` immediately invokes factory `create(control)`!
+          expect(typeof create).toBe("function");
+          const provider = create({});
           registeredSkills.push(provider);
           return () => {
             const idx = registeredSkills.indexOf(provider);
@@ -203,6 +241,8 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
       },
       tools: {
         register(def) {
+          assertSupportedDshJsonSchema(def.parameters, `${def.name}.parameters`);
+          assertSupportedDshJsonSchema(def.output.schema, `${def.name}.output.schema`);
           registeredTools.set(def.name, def);
           return () => {
             registeredTools.delete(def.name);
@@ -234,20 +274,34 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
       expect(installedBundles).toEqual([ACP_ADAPTER_PACKAGE]);
       expect(afterInstall.acpAdapterInstalled).toBe(true);
 
-      // 2. Built-in /agent-remote skill registered with rank 600 & invocable flags
+      // 2. Built-in /agent-remote skill registered via factory with real SkillCandidate / SkillDefinition
       expect(registeredSkills).toHaveLength(1);
       const skillProvider = registeredSkills[0]!;
-      expect(skillProvider.name).toBe(AGENT_REMOTE_SKILL_NAME);
-      expect(skillProvider.rank).toBe(AGENT_REMOTE_SKILL_RANK);
-      expect(skillProvider.modelInvocable).toBe(true);
-      expect(skillProvider.userInvocable).toBe(true);
-      const skillList = (skillProvider.list as () => Array<{ name: string; content: string }>)();
-      expect(skillList[0]?.name).toBe("agent-remote");
-      expect(skillList[0]?.content).toContain("agent_remote_manage");
+      const candidates = await skillProvider.list();
+      expect(candidates).toHaveLength(1);
+      const candidate = candidates[0]!;
+      expect(candidate.name).toBe(AGENT_REMOTE_SKILL_NAME);
+      expect(candidate.rank).toBe(AGENT_REMOTE_SKILL_RANK);
+      expect(candidate.provider).toBe("dsh-plugin-agent-remote");
+      expect(candidate.source).toBe("bundled");
+      expect(candidate.invocation).toEqual({
+        modelInvocable: true,
+        userInvocable: true,
+      });
+      expect(candidate.locator).toBeTruthy();
+      expect(candidate.resourceBase?.kind).toBe("directory");
 
-      // 3. agent_remote_manage tool registered & executes actions safely
+      const skillDef = await skillProvider.get(candidate);
+      expect(skillDef.name).toBe("agent-remote");
+      expect(skillDef.content).toContain("agent_remote_manage");
+
+      // 3. agent_remote_manage tool registered with host="independent", strict JSON Schema, and 2-arg render
       const manageTool = registeredTools.get(AGENT_REMOTE_MANAGE_TOOL_NAME)!;
       expect(manageTool).toBeDefined();
+      expect(manageTool.host).toBe("independent");
+      expect(manageTool.output.render({}, { text: "hello" })).toEqual([
+        { type: "text", text: "hello" },
+      ]);
 
       const ifacesRes = await manageTool.execute({ action: "list_interfaces" });
       expect(ifacesRes.isError).toBeUndefined();

@@ -117,37 +117,34 @@ declare module "@deepseek-ai/dsh-client-ui-primitives/client" {
 
   export type MenuEntry =
     | {
-        kind?: "item";
-        key: string;
+        id: string;
         label: ReactNode;
-        description?: ReactNode;
         icon?: ReactNode;
-        checked?: boolean;
-        selected?: boolean;
-        disabled?: boolean;
+        shortcut?: readonly string[];
         danger?: boolean;
-        title?: string;
-        onSelect?: () => void;
+        disabled?: boolean;
       }
     | {
-        kind: "separator";
-        key?: string;
+        type: "separator";
+        id: string;
       }
     | {
-        kind: "label" | "header";
-        key?: string;
-        label: ReactNode;
+        type: "label";
+        id: string;
+        text: string;
       };
 
   export function Menu(props: {
-    trigger: ReactNode;
+    open: boolean;
+    onClose: () => void;
+    anchor: ReactNode;
     items: readonly MenuEntry[];
+    selectedIds?: readonly string[];
+    onSelect?: (id: string) => void;
     portal?: boolean;
-    side?: "top" | "bottom" | "left" | "right";
-    align?: "start" | "center" | "end";
+    side?: "top" | "bottom";
+    align?: "start" | "end";
     className?: string;
-    open?: boolean;
-    onOpenChange?: (open: boolean) => void;
   }): JSX.Element;
 
   export type DshIconProps = SVGAttributes<SVGSVGElement> & {

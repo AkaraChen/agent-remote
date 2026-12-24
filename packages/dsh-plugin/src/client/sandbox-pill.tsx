@@ -21,6 +21,8 @@ import {
 export const SANDBOX_SIDEBAR_TAB_KIND = "agent-remote-sandbox";
 
 export interface DshSidebarRightServiceLike {
+  commandTarget?(): unknown;
+  openTabFromTarget?(kind: string, target: unknown): void;
   openTab?(kind: string, options?: Record<string, unknown>): void;
 }
 
@@ -102,6 +104,12 @@ const pillStyles = {
     color: "inherit",
     cursor: "pointer",
   },
+  disabledHint: {
+    display: "block",
+    fontSize: "11px",
+    color: "var(--dsw-alias-label-tertiary)",
+    marginTop: "2px",
+  },
 };
 
 export function SandboxPill({
@@ -113,6 +121,7 @@ export function SandboxPill({
   const t = React.useMemo(() => getLocaleBundle(locale), [locale]);
   const [state, setState] = React.useState<SessionSandboxState | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
 
   const effectiveSessionId = sessionId?.trim() || "";
 
@@ -165,6 +174,15 @@ export function SandboxPill({
     }
   };
 
+  const openSandboxSidebar = () => {
+    const target = sidebarRight?.commandTarget?.();
+    if (target && typeof sidebarRight?.openTabFromTarget === "function") {
+      sidebarRight.openTabFromTarget(SANDBOX_SIDEBAR_TAB_KIND, target);
+    } else {
+      sidebarRight?.openTab?.(SANDBOX_SIDEBAR_TAB_KIND);
+    }
+  };
+
   const label = !enabled
     ? t.sandbox.pillLabel
     : effectiveMode === "public-only"
@@ -174,66 +192,76 @@ export function SandboxPill({
   const publicOnlyDisabledReason =
     state?.publicOnlyUnavailableReason || t.sandbox.policyPublicOnlyDisabledHint;
 
+  const selectedIds: string[] = enabled
+    ? [effectiveMode === "public-only" ? "policy-public-only" : "policy-none"]
+    : [];
+
   const menuItems: MenuEntry[] = [
     {
-      kind: "item",
-      key: "toggle-sandbox",
+      id: "toggle-sandbox",
       label: enabled ? t.sandbox.menuToggleOff : t.sandbox.menuToggleOn,
       icon: <ShieldIcon size={14} />,
-      onSelect: () => {
-        void updateSandbox({ enabled: !enabled });
-      },
     },
-    { kind: "separator", key: "sep-policy" },
+    { type: "separator", id: "sep-policy" },
     {
-      kind: "label",
-      key: "network-section",
-      label: t.sandbox.menuNetworkSection,
+      type: "label",
+      id: "network-section",
+      text: t.sandbox.menuNetworkSection,
     },
     {
-      kind: "item",
-      key: "policy-public-only",
-      label: t.sandbox.policyPublicOnly,
-      description: canPublicOnly ? undefined : publicOnlyDisabledReason,
-      title: canPublicOnly ? undefined : publicOnlyDisabledReason,
+      id: "policy-public-only",
+      label: canPublicOnly ? (
+        t.sandbox.policyPublicOnly
+      ) : (
+        <span>
+          <span>{t.sandbox.policyPublicOnly}</span>
+          <span style={pillStyles.disabledHint}>{publicOnlyDisabledReason}</span>
+        </span>
+      ),
       disabled: !canPublicOnly,
-      checked: enabled && effectiveMode === "public-only",
-      selected: enabled && effectiveMode === "public-only",
       icon:
         enabled && effectiveMode === "public-only" ? (
           <IconCheckOutlineRegular size={14} />
         ) : (
           <IconGlobeOutlineRegular size={14} />
         ),
-      onSelect: () => {
-        if (!canPublicOnly) return;
-        void updateSandbox({ enabled: true, networkMode: "public-only" });
-      },
     },
     {
-      kind: "item",
-      key: "policy-none",
+      id: "policy-none",
       label: t.sandbox.policyOffline,
-      checked: enabled && effectiveMode === "none",
-      selected: enabled && effectiveMode === "none",
       icon:
         enabled && effectiveMode === "none" ? (
           <IconCheckOutlineRegular size={14} />
         ) : undefined,
-      onSelect: () => {
-        void updateSandbox({ enabled: true, networkMode: "none" });
-      },
     },
-    { kind: "separator", key: "sep-panel" },
+    { type: "separator", id: "sep-panel" },
     {
-      kind: "item",
-      key: "open-sandbox-panel",
+      id: "open-sandbox-panel",
       label: t.sandbox.menuOpenPanel,
-      onSelect: () => {
-        sidebarRight?.openTab?.(SANDBOX_SIDEBAR_TAB_KIND);
-      },
     },
   ];
+
+  const handleMenuSelect = (id: string) => {
+    setMenuOpen(false);
+    switch (id) {
+      case "toggle-sandbox":
+        void updateSandbox({ enabled: !enabled });
+        break;
+      case "policy-public-only":
+        if (canPublicOnly) {
+          void updateSandbox({ enabled: true, networkMode: "public-only" });
+        }
+        break;
+      case "policy-none":
+        void updateSandbox({ enabled: true, networkMode: "none" });
+        break;
+      case "open-sandbox-panel":
+        openSandboxSidebar();
+        break;
+      default:
+        break;
+    }
+  };
 
   return (
     <div
@@ -255,17 +283,24 @@ export function SandboxPill({
       </button>
       <span style={pillStyles.divider} aria-hidden="true" />
       <Menu
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        onSelect={handleMenuSelect}
+        selectedIds={selectedIds}
         portal
         side="top"
         align="start"
         items={menuItems}
-        trigger={
+        anchor={
           <button
             type="button"
             style={pillStyles.chevronBtn}
             data-testid="sandbox-pill-menu-trigger"
             aria-label={t.sandbox.menuNetworkSection}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
             disabled={busy}
+            onClick={() => setMenuOpen((prev) => !prev)}
           >
             <IconChevronDownOutlineRegular size={12} />
           </button>

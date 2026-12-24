@@ -87,9 +87,15 @@ export interface DshClientContext {
   sidebarRight?: DshSidebarRightServiceLike;
   sidebarRightTabs?: DshSidebarRightTabsServiceLike;
   get?(name: string): unknown;
+  inject?(
+    deps: readonly string[],
+    callback: (subCtx: DshClientContext) => (() => void) | void,
+  ): (() => void) | void;
   /** Real Cordis `ctx.effect(setup)`: runs `setup()` immediately and invokes returned disposer on unload. */
   effect?(setup: () => (() => void | Promise<void>) | void): void;
 }
+
+export const SANDBOX_TAB_DEFINITION_ID = `${PLUGIN_ID}#sandbox`;
 
 export interface SlotViewProps extends Partial<AgentRemoteSettingsPageProps> {
   view?: "summary" | "page";
@@ -325,13 +331,16 @@ export async function apply(
     });
   };
 
-  const sidebarRightTabs = readOptionalClientService<DshSidebarRightTabsServiceLike>(
-    ctx,
-    "sidebarRightTabs",
-  );
-  if (typeof sidebarRightTabs?.register === "function") {
-    const disposeTab = sidebarRightTabs.register({
-      id: `${PLUGIN_ID}#sandbox`,
+  const registerSidebarTab = (targetCtx: DshClientContext): (() => void) | void => {
+    const sidebarRightTabs = readOptionalClientService<DshSidebarRightTabsServiceLike>(
+      targetCtx,
+      "sidebarRightTabs",
+    );
+    if (typeof sidebarRightTabs?.register !== "function") {
+      return undefined;
+    }
+    return sidebarRightTabs.register({
+      id: SANDBOX_TAB_DEFINITION_ID,
       kind: SANDBOX_SIDEBAR_TAB_KIND,
       multiple: false,
       priority: "builtin",
@@ -343,10 +352,21 @@ export async function apply(
           title: () => getLocaleBundle(readActiveLocale(ctx)).sandbox.guideTitle,
           description: () =>
             getLocaleBundle(readActiveLocale(ctx)).sandbox.guideDescription,
-          icon: () => React.createElement(ShieldIcon, { size: 16 }),
+          icon: ShieldIcon,
         },
       ],
     });
+  };
+
+  if (typeof ctx.inject === "function") {
+    const disposeInject = ctx.inject(["sidebarRightTabs"], (subCtx) =>
+      registerSidebarTab(subCtx),
+    );
+    if (typeof disposeInject === "function") {
+      disposers.push(disposeInject);
+    }
+  } else {
+    const disposeTab = registerSidebarTab(ctx);
     if (typeof disposeTab === "function") {
       disposers.push(disposeTab);
     }
@@ -370,7 +390,8 @@ export async function apply(
       ctx.slots!.register(
         {
           name: "conversation.input.left",
-          key: `${PLUGIN_ID}#sandbox-pill`,
+          id: `${PLUGIN_ID}#sandbox-pill`,
+          order: 50,
         },
         SandboxPillSlot,
       ),
@@ -383,8 +404,7 @@ export async function apply(
       ctx.slots!.register(
         {
           name: "sidebar.right.pane.tab",
-          key: `${PLUGIN_ID}#sandbox-tab`,
-          kind: SANDBOX_SIDEBAR_TAB_KIND,
+          key: SANDBOX_TAB_DEFINITION_ID,
         },
         SandboxSidebarTabSlot,
       ),

@@ -242,67 +242,80 @@ function createMockDshPrimitives() {
     });
   }
 
+  /**
+   * Strict mock of real `@deepseek-ai/dsh-client-ui-primitives/client` controlled `<Menu>`:
+   * accepts `open`, `onClose`, `anchor`, `items`, `selectedIds`, `onSelect`, `portal`, `side`, `align`.
+   */
   function Menu({
-    trigger,
+    open,
+    onClose,
+    anchor,
     items,
+    selectedIds,
+    onSelect,
   }: {
-    trigger: React.ReactNode;
-    items: readonly {
-      kind?: string;
-      key?: string;
-      label?: React.ReactNode;
-      description?: React.ReactNode;
-      disabled?: boolean;
-      title?: string;
-      onSelect?: () => void;
-    }[];
+    open: boolean;
+    onClose: () => void;
+    anchor: React.ReactNode;
+    items: readonly (
+      | {
+          id: string;
+          label: React.ReactNode;
+          icon?: React.ReactNode;
+          disabled?: boolean;
+          danger?: boolean;
+        }
+      | { type: "separator"; id: string }
+      | { type: "label"; id: string; text: string }
+    )[];
+    selectedIds?: readonly string[];
+    onSelect?: (id: string) => void;
+    portal?: boolean;
+    side?: "top" | "bottom";
+    align?: "start" | "end";
   }) {
-    const [open, setOpen] = React.useState(false);
+    if (anchor === undefined) {
+      throw new Error("Real DSH Menu requires `anchor` prop (no `trigger` prop)");
+    }
+    const selectedSet = new Set(selectedIds ?? []);
     return React.createElement(
       "div",
       { "data-dsh-primitive": "Menu", "data-open": open ? "true" : "false" },
-      React.createElement(
-        "span",
-        {
-          "data-testid": "mock-menu-trigger-wrap",
-          onClick: () => setOpen((prev) => !prev),
-        },
-        trigger,
-      ),
+      anchor,
       open
         ? React.createElement(
             "div",
             { role: "menu", "data-testid": "mock-menu-content" },
-            items.map((item, idx) => {
-              if (item.kind === "separator") {
-                return React.createElement("hr", { key: item.key ?? `sep-${idx}` });
+            items.map((item) => {
+              if ("kind" in item || "key" in item) {
+                throw new Error("Real DSH MenuEntry does not use `kind` or `key`");
               }
-              if (item.kind === "label" || item.kind === "header") {
+              if ("type" in item && item.type === "separator") {
+                return React.createElement("hr", { key: item.id });
+              }
+              if ("type" in item && item.type === "label") {
                 return React.createElement(
                   "div",
-                  { key: item.key ?? `lbl-${idx}`, "data-menu-label": "true" },
-                  item.label,
+                  { key: item.id, "data-menu-label": "true" },
+                  item.text,
                 );
               }
               return React.createElement(
                 "button",
                 {
-                  key: item.key ?? `item-${idx}`,
+                  key: item.id,
                   type: "button",
                   role: "menuitem",
-                  "data-menu-key": item.key,
+                  "data-menu-id": item.id,
+                  "data-selected": selectedSet.has(item.id) ? "true" : "false",
                   disabled: item.disabled,
-                  title: item.title,
                   onClick: () => {
                     if (item.disabled) return;
-                    item.onSelect?.();
-                    setOpen(false);
+                    onSelect?.(item.id);
+                    onClose();
                   },
                 },
                 item.label,
-                item.description
-                  ? React.createElement("span", { "data-menu-desc": "true" }, item.description)
-                  : null,
               );
             }),
           )
@@ -912,10 +925,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         },
       );
 
-      const openedSidebarTabs: string[] = [];
+      const openedSidebarTabs: Array<{ kind: string; target?: unknown }> = [];
       const registeredSidebarTabs: Array<Record<string, unknown>> = [];
       const copiedClipboard: string[] = [];
       let clipboardReadValue = "";
+      let injectCalledForSidebarTabs = false;
       Object.defineProperty(domWindow!.navigator, "clipboard", {
         configurable: true,
         value: {
@@ -928,26 +942,45 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         },
       });
 
+      const mockSidebarRightTabs = {
+        register(tab: Record<string, unknown>) {
+          registeredSidebarTabs.push(tab);
+          return () => {
+            const idx = registeredSidebarTabs.indexOf(tab);
+            if (idx >= 0) registeredSidebarTabs.splice(idx, 1);
+          };
+        },
+      };
+
       const applyCleanup = await loadedModule!.apply({
         get(name: string) {
           if (name === "remote.agentRemote") return remoteNamespaceService;
           if (name === "sidebarRight") {
             return {
+              commandTarget() {
+                return { paneId: "right-pane-1" };
+              },
+              openTabFromTarget(kind: string, target: unknown) {
+                openedSidebarTabs.push({ kind, target });
+              },
               openTab(kind: string) {
-                openedSidebarTabs.push(kind);
+                openedSidebarTabs.push({ kind });
               },
             };
           }
           if (name === "sidebarRightTabs") {
-            return {
-              register(tab: Record<string, unknown>) {
-                registeredSidebarTabs.push(tab);
-                return () => {
-                  const idx = registeredSidebarTabs.indexOf(tab);
-                  if (idx >= 0) registeredSidebarTabs.splice(idx, 1);
-                };
+            return mockSidebarRightTabs;
+          }
+          return undefined;
+        },
+        inject(deps: readonly string[], cb: (subCtx: Record<string, unknown>) => (() => void) | void) {
+          if (deps.includes("sidebarRightTabs")) {
+            injectCalledForSidebarTabs = true;
+            return cb({
+              get(name: string) {
+                return name === "sidebarRightTabs" ? mockSidebarRightTabs : undefined;
               },
-            };
+            });
           }
           return undefined;
         },
@@ -1002,8 +1035,26 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(activeSlots.has("conversation.input.left")).toBe(true);
       expect(activeSlots.has("sidebar.right.pane.tab")).toBe(true);
       expect(activeSlots.has("plugins.item")).toBe(false);
+
+      // Strict DSH slot registration contracts:
+      // 1) conversation.input.left is a `list` slot -> requires `id` (NOT `key`)
+      expect(activeSlots.get("conversation.input.left")!.options).toEqual({
+        name: "conversation.input.left",
+        id: "dsh-plugin-agent-remote#sandbox-pill",
+        order: 50,
+      });
+      // 2) sidebar.right.pane.tab is a `keyed` slot -> `key === tabDef.id`, NO extra `kind`
+      expect(activeSlots.get("sidebar.right.pane.tab")!.options).toEqual({
+        name: "sidebar.right.pane.tab",
+        key: "dsh-plugin-agent-remote#sandbox",
+      });
+      expect(injectCalledForSidebarTabs).toBe(true);
       expect(registeredSidebarTabs).toHaveLength(1);
+      expect(registeredSidebarTabs[0]?.id).toBe("dsh-plugin-agent-remote#sandbox");
       expect(registeredSidebarTabs[0]?.kind).toBe("agent-remote-sandbox");
+      const guide = (registeredSidebarTabs[0]?.guide as Array<{ icon?: React.ComponentType<{ size?: number }> }>)?.[0];
+      expect(typeof guide?.icon).toBe("function");
+      expect(React.createElement(guide!.icon!, { size: 26 })).toBeTruthy();
 
       const { createRoot } = await import("react-dom/client");
       const SlotComponent = activeSlots.get("plugins.bundle.config")!.component;
@@ -1290,22 +1341,27 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const menuTrigger = container!.querySelector(
         '[data-testid="sandbox-pill-menu-trigger"]',
       ) as HTMLButtonElement;
+      expect(menuTrigger.getAttribute("aria-haspopup")).toBe("menu");
+      expect(menuTrigger.getAttribute("aria-expanded")).toBe("false");
       await act(async () => {
         menuTrigger.click();
       });
+      expect(menuTrigger.getAttribute("aria-expanded")).toBe("true");
       const publicOnlyItem = container!.querySelector(
-        '[data-menu-key="policy-public-only"]',
+        '[data-menu-id="policy-public-only"]',
       ) as HTMLButtonElement;
       expect(publicOnlyItem.disabled).toBe(true);
       expect(publicOnlyItem.textContent).toContain("slirp4netns");
 
       const openPanelItem = container!.querySelector(
-        '[data-menu-key="open-sandbox-panel"]',
+        '[data-menu-id="open-sandbox-panel"]',
       ) as HTMLButtonElement;
       await act(async () => {
         openPanelItem.click();
       });
-      expect(openedSidebarTabs).toEqual(["agent-remote-sandbox"]);
+      expect(openedSidebarTabs).toEqual([
+        { kind: "agent-remote-sandbox", target: { paneId: "right-pane-1" } },
+      ]);
 
       // Right sidebar panel displays Bubblewrap tag, workspace, protection summary, and activity feed
       const sidebarPanel = container!.querySelector('[data-testid="sandbox-sidebar-panel"]')!;

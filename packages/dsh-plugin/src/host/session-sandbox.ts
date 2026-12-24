@@ -8,6 +8,7 @@ import {
   readCtxService,
   type DshAgentLike,
   type DshAgentsService,
+  type DshCommandResult,
   type DshCommandsService,
   type DshPluginContext,
   type DshSystemPromptService,
@@ -107,55 +108,192 @@ interface SessionRuntimeRecord {
   updatedAt: string;
 }
 
-const SandboxToolOutputSchema = z.object({
-  text: z.string(),
-  isError: z.boolean().optional(),
-});
+const SANDBOX_TOOL_OUTPUT_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["text"],
+  properties: {
+    text: { type: "string" },
+    isError: { type: "boolean" },
+  },
+};
+
+const SANDBOX_BASH_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["command"],
+  properties: {
+    command: {
+      type: "string",
+      description: "Shell command to execute inside the MXC sandbox",
+    },
+    cwd: {
+      type: "string",
+      description: "Working directory relative to workspace root",
+    },
+    timeoutMs: {
+      type: "integer",
+      description: "Execution timeout in milliseconds (100-300000, default 30000)",
+    },
+  },
+};
+
+const SANDBOX_READ_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["path"],
+  properties: {
+    path: {
+      type: "string",
+      description: "File path relative to workspace root",
+    },
+    offset: {
+      type: "integer",
+      description: "1-based starting line number",
+    },
+    limit: {
+      type: "integer",
+      description: "Maximum number of lines (1-2000)",
+    },
+  },
+};
+
+const SANDBOX_WRITE_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["path", "content"],
+  properties: {
+    path: {
+      type: "string",
+      description: "File path relative to workspace root",
+    },
+    content: {
+      type: "string",
+      description: "Full UTF-8 file contents to write",
+    },
+  },
+};
+
+const SANDBOX_EDIT_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["path", "oldString", "newString"],
+  properties: {
+    path: {
+      type: "string",
+      description: "File path relative to workspace root",
+    },
+    oldString: {
+      type: "string",
+      description: "Exact substring to replace",
+    },
+    newString: {
+      type: "string",
+      description: "Replacement substring",
+    },
+    replaceAll: {
+      type: "boolean",
+      description: "Replace all occurrences when true",
+    },
+  },
+};
+
+const SANDBOX_GLOB_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["pattern"],
+  properties: {
+    pattern: {
+      type: "string",
+      description: "Glob pattern to match files",
+    },
+    path: {
+      type: "string",
+      description: "Optional subdirectory relative to workspace root",
+    },
+    ignore: {
+      type: "array",
+      items: { type: "string" },
+      description: "Glob patterns to ignore",
+    },
+    limit: {
+      type: "integer",
+      description: "Maximum paths to return (1-2000)",
+    },
+  },
+};
+
+const SANDBOX_GREP_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  required: ["pattern"],
+  properties: {
+    pattern: {
+      type: "string",
+      description: "Regular expression pattern to search",
+    },
+    path: {
+      type: "string",
+      description: "Optional file or directory relative to workspace root",
+    },
+    glob: {
+      type: "string",
+      description: "Optional file glob filter",
+    },
+    caseInsensitive: {
+      type: "boolean",
+      description: "Case-insensitive search",
+    },
+    outputMode: {
+      type: "string",
+      enum: ["files_with_matches", "content", "count"],
+      description: "Output mode",
+    },
+    limit: {
+      type: "integer",
+      description: "Maximum output lines (1-2000)",
+    },
+  },
+};
 
 const SandboxBashParamsSchema = z.object({
-  command: z.string().min(1).describe("Shell command to execute inside the MXC sandbox"),
-  cwd: z.string().optional().describe("Working directory relative to workspace root"),
-  timeoutMs: z
-    .number()
-    .int()
-    .min(100)
-    .max(300_000)
-    .optional()
-    .describe("Execution timeout in milliseconds (default 30000)"),
+  command: z.string().min(1),
+  cwd: z.string().optional(),
+  timeoutMs: z.number().int().min(100).max(300_000).optional(),
 });
 
 const SandboxReadParamsSchema = z.object({
-  path: z.string().min(1).describe("File path relative to workspace root"),
-  offset: z.number().int().min(1).optional().describe("1-based starting line number"),
-  limit: z.number().int().min(1).max(2000).optional().describe("Maximum number of lines"),
+  path: z.string().min(1),
+  offset: z.number().int().min(1).optional(),
+  limit: z.number().int().min(1).max(2000).optional(),
 });
 
 const SandboxWriteParamsSchema = z.object({
-  path: z.string().min(1).describe("File path relative to workspace root"),
-  content: z.string().describe("Full UTF-8 file contents to write"),
+  path: z.string().min(1),
+  content: z.string(),
 });
 
 const SandboxEditParamsSchema = z.object({
-  path: z.string().min(1).describe("File path relative to workspace root"),
-  oldString: z.string().min(1).describe("Exact substring to replace"),
-  newString: z.string().describe("Replacement substring"),
-  replaceAll: z.boolean().optional().describe("Replace all occurrences when true"),
+  path: z.string().min(1),
+  oldString: z.string().min(1),
+  newString: z.string(),
+  replaceAll: z.boolean().optional(),
 });
 
 const SandboxGlobParamsSchema = z.object({
-  pattern: z.string().min(1).describe("Glob pattern to match files"),
-  path: z.string().optional().describe("Optional subdirectory relative to workspace root"),
-  ignore: z.array(z.string()).optional().describe("Glob patterns to ignore"),
-  limit: z.number().int().min(1).max(2000).optional().describe("Maximum paths to return"),
+  pattern: z.string().min(1),
+  path: z.string().optional(),
+  ignore: z.array(z.string()).optional(),
+  limit: z.number().int().min(1).max(2000).optional(),
 });
 
 const SandboxGrepParamsSchema = z.object({
-  pattern: z.string().min(1).describe("Regular expression pattern to search"),
-  path: z.string().optional().describe("Optional file or directory relative to workspace root"),
-  glob: z.string().optional().describe("Optional file glob filter"),
-  caseInsensitive: z.boolean().optional().describe("Case-insensitive search"),
+  pattern: z.string().min(1),
+  path: z.string().optional(),
+  glob: z.string().optional(),
+  caseInsensitive: z.boolean().optional(),
   outputMode: z.enum(["files_with_matches", "content", "count"]).optional(),
-  limit: z.number().int().min(1).max(2000).optional().describe("Maximum output lines"),
+  limit: z.number().int().min(1).max(2000).optional(),
 });
 
 export function getSessionSandboxesFilePath(dshHome: string): string {
@@ -324,6 +462,24 @@ export async function spawnNdjsonSandboxWorker(
         status = "running";
         if (typeof msg.backend === "string" && msg.backend.trim()) {
           backend = msg.backend.trim();
+        } else if (
+          msg.capabilities &&
+          typeof msg.capabilities === "object" &&
+          Array.isArray((msg.capabilities as { backends?: unknown }).backends)
+        ) {
+          const first = (
+            msg.capabilities as { backends: Array<string | { backend?: string }> }
+          ).backends[0];
+          if (typeof first === "string" && first.trim()) {
+            backend = first.trim();
+          } else if (
+            first &&
+            typeof first === "object" &&
+            typeof first.backend === "string" &&
+            first.backend.trim()
+          ) {
+            backend = first.backend.trim();
+          }
         }
         readyResolve?.();
         return;
@@ -546,16 +702,26 @@ export class SessionSandboxController {
   }
 
   init(): void {
-    // 1. Hook future agents via `agent/created`
+    // 1. Hook future agents via `agent/created` and clean up on `agent/disposed`
     if (typeof this.ctx.on === "function") {
-      const off = this.ctx.on("agent/created", (payload: unknown) => {
+      const offCreated = this.ctx.on("agent/created", (payload: unknown) => {
         const agent = this.extractAgentFromPayload(payload);
         if (agent) {
           this.trackAgent(agent);
         }
       });
-      if (typeof off === "function") {
-        this.globalDisposers.push(off);
+      if (typeof offCreated === "function") {
+        this.globalDisposers.push(offCreated);
+      }
+
+      const offDisposed = this.ctx.on("agent/disposed", (payload: unknown) => {
+        const agent = this.extractAgentFromPayload(payload);
+        if (agent) {
+          this.untrackAgent(agent);
+        }
+      });
+      if (typeof offDisposed === "function") {
+        this.globalDisposers.push(offDisposed);
       }
     }
 
@@ -568,17 +734,15 @@ export class SessionSandboxController {
       }
     }
 
-    // 3. Register `/sandbox` slash command
+    // 3. Register `/sandbox` slash command (real `@deepseek-ai/dsh-commands` contract)
     const commandsSvc = readCtxService<DshCommandsService>(this.ctx, "commands");
     if (commandsSvc?.register) {
       const offCmd = commandsSvc.register({
         name: "sandbox",
         description:
           "Toggle or configure session MXC sandbox (/sandbox [on|off|public-only|none|status])",
-        execute: async (rawArgs: unknown, cmdCtx?: unknown) =>
-          await this.handleSlashCommand(rawArgs, cmdCtx),
-        handler: async (rawArgs: unknown, cmdCtx?: unknown) =>
-          await this.handleSlashCommand(rawArgs, cmdCtx),
+        input: { hint: "[on|off|public-only|none|status]" },
+        handler: async (invocation) => await this.handleSlashCommand(invocation),
       });
       if (typeof offCmd === "function") {
         this.globalDisposers.push(offCmd);
@@ -697,6 +861,31 @@ export class SessionSandboxController {
     }
   }
 
+  private untrackAgent(agent: DshAgentLike): void {
+    this.detachFromAgent(agent);
+    const sessionId = agent.session?.id;
+    if (!sessionId) return;
+    const set = this.agentsBySession.get(sessionId);
+    if (set) {
+      set.delete(agent);
+      if (set.size === 0) {
+        this.agentsBySession.delete(sessionId);
+      }
+    }
+  }
+
+  private ensureTrackedLiveAgent(sessionId: string): void {
+    const existing = this.agentsBySession.get(sessionId);
+    if (existing && existing.size > 0) {
+      return;
+    }
+    const agentsSvc = readCtxService<DshAgentsService>(this.ctx, "agents");
+    const liveAgent = agentsSvc?.get?.(sessionId);
+    if (liveAgent && liveAgent.session?.id) {
+      this.trackAgent(liveAgent);
+    }
+  }
+
   private attachToAgent(sessionId: string, agent: DshAgentLike): void {
     if (this.agentDisposers.has(agent)) {
       return;
@@ -715,27 +904,35 @@ export class SessionSandboxController {
       }
     }
 
-    // 2. Fallback interceptor on tools/pre-execute
+    // 2. Fallback interceptor on tools/pre-execute (Cordis `@mode waterfall` contract:
+    //    MUST call `await next()` when allowing so legitimate tools continue executing!)
     if (typeof agent.ctx.on === "function") {
-      const offPreExec = agent.ctx.on("tools/pre-execute", (rawEvent: unknown) => {
-        const rec = this.sessions.get(sessionId);
-        if (!rec?.enabled) return undefined;
-        const toolName = this.extractToolNameFromPreExecute(rawEvent);
-        if (toolName && HOST_UNSANDBOXED_TOOLS_SET.has(toolName)) {
-          this.recordAudit(
-            sessionId,
-            toolName,
-            "Blocked unsandboxed host tool",
-            0,
-            "denied",
-          );
-          return {
-            kind: "deny",
-            reason: DENY_REASON,
-          };
-        }
-        return undefined;
-      });
+      const offPreExec = agent.ctx.on(
+        "tools/pre-execute",
+        async (rawEvent: unknown, next?: unknown) => {
+          const rec = this.sessions.get(sessionId);
+          if (rec?.enabled) {
+            const toolName = this.extractToolNameFromPreExecute(rawEvent);
+            if (toolName && HOST_UNSANDBOXED_TOOLS_SET.has(toolName)) {
+              this.recordAudit(
+                sessionId,
+                toolName,
+                "Blocked unsandboxed host tool",
+                0,
+                "denied",
+              );
+              return {
+                kind: "deny",
+                reason: DENY_REASON,
+              };
+            }
+          }
+          if (typeof next === "function") {
+            return await (next as () => Promise<unknown> | unknown)();
+          }
+          return { kind: "allow" };
+        },
+      );
       if (typeof offPreExec === "function") {
         disposers.push(offPreExec);
       }
@@ -752,20 +949,26 @@ export class SessionSandboxController {
       }
     }
 
-    // 4. Inject system prompt sandbox context
+    // 4. Inject system prompt sandbox context (real `@deepseek-ai/dsh-system-prompt` contract)
     const systemPromptSvc = readCtxService<DshSystemPromptService>(
       agent.ctx,
       "systemPrompt",
     );
     if (systemPromptSvc?.context) {
       const workspacePath = this.resolveWorkspacePath(agent);
+      const baseOrder =
+        typeof systemPromptSvc.getContextOrder === "function"
+          ? systemPromptSvc.getContextOrder("SANDBOX_POLICY")
+          : 50;
       const offPrompt = systemPromptSvc.context({
-        id: "agent-remote-session-sandbox",
-        content: [
-          `MXC Session Sandbox is ACTIVE for workspace "${workspacePath}".`,
-          "Host file, shell, and terminal tools are disabled. Use sandbox_bash, sandbox_read, sandbox_write, sandbox_edit, sandbox_glob, and sandbox_grep instead.",
-          "Safe built-in tools such as web_search, web_fetch, ask_user_question, and skill remain available.",
-        ].join(" "),
+        name: "agent-remote:session-sandbox",
+        order: (Number.isFinite(baseOrder) ? baseOrder : 50) + 1,
+        text: () =>
+          [
+            `MXC Session Sandbox is ACTIVE for workspace "${workspacePath}".`,
+            "Host file, shell, and terminal tools are disabled. Use sandbox_bash, sandbox_read, sandbox_write, sandbox_edit, sandbox_glob, and sandbox_grep instead.",
+            "Safe built-in tools such as web_search, web_fetch, ask_user_question, and skill remain available.",
+          ].join(" "),
       });
       if (typeof offPrompt === "function") {
         disposers.push(offPrompt);
@@ -888,25 +1091,30 @@ export class SessionSandboxController {
   ): DshToolDefinition[] {
     const createTool = (
       sandboxToolName: (typeof SANDBOX_TOOL_NAMES)[number],
-      workerToolName: string,
+      workerToolName: "Bash" | "Read" | "Write" | "Edit" | "Glob" | "Grep",
       description: string,
-      parameters: z.ZodType,
+      parametersJsonSchema: Record<string, unknown>,
+      zodValidator: z.ZodType,
     ): DshToolDefinition => ({
       name: sandboxToolName,
       description,
-      parameters,
+      parameters: parametersJsonSchema,
       output: {
-        schema: SandboxToolOutputSchema,
-        render: (output) => output.text,
+        schema: SANDBOX_TOOL_OUTPUT_JSON_SCHEMA,
+        render: (_args, value) => [{ type: "text", text: value.text }],
       },
-      execute: async (input, execCtx) => {
+      execute: async (rawInput, execCtx) => {
         const startedAt = Date.now();
-        const summary = summarizeToolCall(sandboxToolName, input ?? {});
+        const summary = summarizeToolCall(sandboxToolName, rawInput ?? {});
         try {
+          const parsedInput = zodValidator.parse(rawInput ?? {}) as Record<
+            string,
+            unknown
+          >;
           const worker = await this.ensureSessionWorker(sessionId, agent);
           const result = await worker.call(
             workerToolName,
-            input ?? {},
+            parsedInput,
             execCtx?.signal,
           );
           const durationMs = Date.now() - startedAt;
@@ -917,7 +1125,9 @@ export class SessionSandboxController {
             durationMs,
             result.isError ? "error" : "ok",
           );
-          return result;
+          return result.isError !== undefined
+            ? { text: result.text, isError: result.isError }
+            : { text: result.text };
         } catch (err) {
           const durationMs = Date.now() - startedAt;
           const message = err instanceof Error ? err.message : String(err);
@@ -930,44 +1140,51 @@ export class SessionSandboxController {
     return [
       createTool(
         "sandbox_bash",
-        "bash",
+        "Bash",
         "Execute a shell command inside the MXC isolated session sandbox.",
+        SANDBOX_BASH_JSON_SCHEMA,
         SandboxBashParamsSchema,
       ),
       createTool(
         "sandbox_read",
-        "read",
+        "Read",
         "Read UTF-8 text file contents inside the sandboxed workspace.",
+        SANDBOX_READ_JSON_SCHEMA,
         SandboxReadParamsSchema,
       ),
       createTool(
         "sandbox_write",
-        "write",
+        "Write",
         "Write UTF-8 text file contents inside the sandboxed workspace.",
+        SANDBOX_WRITE_JSON_SCHEMA,
         SandboxWriteParamsSchema,
       ),
       createTool(
         "sandbox_edit",
-        "edit",
+        "Edit",
         "Replace exact text inside a file in the sandboxed workspace.",
+        SANDBOX_EDIT_JSON_SCHEMA,
         SandboxEditParamsSchema,
       ),
       createTool(
         "sandbox_glob",
-        "glob",
+        "Glob",
         "Find files matching a glob pattern inside the sandboxed workspace.",
+        SANDBOX_GLOB_JSON_SCHEMA,
         SandboxGlobParamsSchema,
       ),
       createTool(
         "sandbox_grep",
-        "grep",
+        "Grep",
         "Search file contents by regex inside the sandboxed workspace.",
+        SANDBOX_GREP_JSON_SCHEMA,
         SandboxGrepParamsSchema,
       ),
     ];
   }
 
   getState(sessionId: string): SessionSandboxState {
+    this.ensureTrackedLiveAgent(sessionId);
     const rec = this.getOrCreateSession(sessionId);
     const caps = this.getCapabilities();
     const agents = this.agentsBySession.get(sessionId);
@@ -997,6 +1214,7 @@ export class SessionSandboxController {
     sessionId: string,
     patch: UpdateSessionSandboxInput,
   ): Promise<SessionSandboxState> {
+    this.ensureTrackedLiveAgent(sessionId);
     const rec = this.getOrCreateSession(sessionId);
     const prevEnabled = rec.enabled;
     const prevEffectiveMode = this.getEffectiveNetworkMode(rec.networkMode);
@@ -1050,7 +1268,7 @@ export class SessionSandboxController {
   async handleSlashCommand(
     rawArgs: unknown,
     cmdCtx?: unknown,
-  ): Promise<{ text: string; state: SessionSandboxState }> {
+  ): Promise<DshCommandResult> {
     const sessionId = this.extractSessionIdFromCommandContext(rawArgs, cmdCtx);
     const argText = this.extractArgTextFromCommand(rawArgs);
     const token = argText.trim().toLowerCase().split(/\s+/)[0] ?? "";
@@ -1076,10 +1294,9 @@ export class SessionSandboxController {
     } else if (token === "status") {
       state = this.getState(sessionId);
     } else {
-      state = this.getState(sessionId);
       return {
+        kind: "error",
         text: `Unknown /sandbox option "${token}". Usage: /sandbox [on|off|public-only|none|status]`,
-        state,
       };
     }
 
@@ -1087,17 +1304,24 @@ export class SessionSandboxController {
       ? `Sandbox enabled for session "${sessionId}" (network: ${state.effectiveNetworkMode}${state.backend ? `, backend: ${state.backend}` : ""}).`
       : `Sandbox disabled for session "${sessionId}". Native host tools restored.`;
 
-    return { text: summary, state };
+    return { kind: "success", text: summary };
   }
 
   private extractSessionIdFromCommandContext(
     rawArgs: unknown,
     cmdCtx?: unknown,
   ): string {
-    const candidates = [cmdCtx, rawArgs];
+    const candidates = [rawArgs, cmdCtx];
     for (const c of candidates) {
       if (!c || typeof c !== "object") continue;
       const obj = c as Record<string, unknown>;
+      if (
+        obj.agent &&
+        typeof obj.agent === "object" &&
+        (obj.agent as { session?: { id?: unknown } }).session?.id
+      ) {
+        return String((obj.agent as { session: { id: string } }).session.id);
+      }
       if (typeof obj.sessionId === "string" && obj.sessionId) {
         return obj.sessionId;
       }
@@ -1108,13 +1332,6 @@ export class SessionSandboxController {
       ) {
         return (obj.session as { id: string }).id;
       }
-      if (
-        obj.agent &&
-        typeof obj.agent === "object" &&
-        (obj.agent as { session?: { id?: unknown } }).session?.id
-      ) {
-        return String((obj.agent as { session: { id: string } }).session.id);
-      }
     }
     return "default";
   }
@@ -1124,6 +1341,7 @@ export class SessionSandboxController {
     if (Array.isArray(rawArgs)) return rawArgs.map(String).join(" ");
     if (rawArgs && typeof rawArgs === "object") {
       const obj = rawArgs as Record<string, unknown>;
+      if (typeof obj.rawInput === "string") return obj.rawInput;
       if (typeof obj.args === "string") return obj.args;
       if (Array.isArray(obj.args)) return obj.args.map(String).join(" ");
       if (typeof obj.input === "string") return obj.input;

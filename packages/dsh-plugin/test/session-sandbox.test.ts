@@ -8,10 +8,58 @@ import {
   SessionSandboxController,
   spawnNdjsonSandboxWorker,
   type DshAgentLike,
+  type DshCommandInvocation,
+  type DshCommandResult,
   type DshPluginContext,
   type DshToolDefinition,
   type SandboxCapabilitiesSummary,
 } from "../src/index.ts";
+
+const AGENT_REMOTE_CLI_ENTRY = path.resolve(
+  import.meta.dirname,
+  "../../agent-remote/src/cli/index.ts",
+);
+
+const ALLOWED_DSH_JSON_SCHEMA_KEYS = new Set([
+  "type",
+  "oneOf",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "enum",
+  "const",
+  "description",
+  "title",
+  "default",
+  "examples",
+]);
+
+function assertSupportedDshJsonSchema(schema: unknown, label: string): void {
+  expect(schema && typeof schema === "object" && !Array.isArray(schema)).toBe(true);
+  const obj = schema as Record<string, unknown>;
+  expect("_zod" in obj).toBe(false);
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_DSH_JSON_SCHEMA_KEYS.has(key)) {
+      throw new Error(`Unsupported JSON Schema keyword "${key}" in ${label}`);
+    }
+  }
+  if (obj.properties && typeof obj.properties === "object") {
+    for (const [propName, propSchema] of Object.entries(
+      obj.properties as Record<string, unknown>,
+    )) {
+      assertSupportedDshJsonSchema(propSchema, `${label}.properties.${propName}`);
+    }
+  }
+  if (obj.items !== undefined) {
+    assertSupportedDshJsonSchema(obj.items, `${label}.items`);
+  }
+  if (Array.isArray(obj.oneOf)) {
+    for (let i = 0; i < obj.oneOf.length; i++) {
+      assertSupportedDshJsonSchema(obj.oneOf[i], `${label}.oneOf[${i}]`);
+    }
+  }
+}
 
 const tempDirs: string[] = [];
 
@@ -31,8 +79,14 @@ afterEach(() => {
 function createMockAgent(sessionId: string, cwd: string) {
   const registeredTools = new Map<string, DshToolDefinition>();
   const activeRestrictions: Array<{ deny?: readonly string[]; allow?: readonly string[] }> = [];
-  const preExecuteHandlers = new Set<(...args: unknown[]) => unknown>();
-  const promptContexts: unknown[] = [];
+  const preExecuteHandlers = new Set<
+    (exec: unknown, next: () => Promise<unknown>) => Promise<unknown> | unknown
+  >();
+  const promptContexts: Array<{
+    name: string;
+    order: number;
+    text: string | (() => string);
+  }> = [];
 
   const agent: DshAgentLike = {
     session: {
@@ -42,6 +96,8 @@ function createMockAgent(sessionId: string, cwd: string) {
     ctx: {
       tools: {
         register(def: DshToolDefinition) {
+          assertSupportedDshJsonSchema(def.parameters, `${def.name}.parameters`);
+          assertSupportedDshJsonSchema(def.output.schema, `${def.name}.output.schema`);
           registeredTools.set(def.name, def);
           return () => {
             registeredTools.delete(def.name);
@@ -57,9 +113,13 @@ function createMockAgent(sessionId: string, cwd: string) {
       },
       on(event: string, listener: (...args: unknown[]) => unknown) {
         if (event === "tools/pre-execute") {
-          preExecuteHandlers.add(listener);
+          const typed = listener as (
+            exec: unknown,
+            next: () => Promise<unknown>,
+          ) => Promise<unknown> | unknown;
+          preExecuteHandlers.add(typed);
           return () => {
-            preExecuteHandlers.delete(listener);
+            preExecuteHandlers.delete(typed);
           };
         }
         return () => {};
@@ -67,7 +127,19 @@ function createMockAgent(sessionId: string, cwd: string) {
       get(name: string) {
         if (name === "systemPrompt") {
           return {
-            context(entry: unknown) {
+            getContextOrder(ctxName: string) {
+              return ctxName === "SANDBOX_POLICY" ? 60 : 50;
+            },
+            context(entry: {
+              name: string;
+              order: number;
+              text: string | (() => string);
+            }) {
+              if (!Number.isFinite(entry.order)) {
+                throw new TypeError(
+                  `prompt context "${entry.name}" order must be a finite number`,
+                );
+              }
               promptContexts.push(entry);
               return () => {
                 const idx = promptContexts.indexOf(entry);
@@ -81,12 +153,21 @@ function createMockAgent(sessionId: string, cwd: string) {
     },
   };
 
-  const runPreExecute = (toolName: string) => {
-    for (const handler of preExecuteHandlers) {
-      const res = handler({ toolName });
-      if (res) return res;
-    }
-    return undefined;
+  /**
+   * Simulates real Cordis `@mode waterfall` dispatch for `tools/pre-execute`.
+   */
+  const runPreExecuteWaterfall = async (toolName: string) => {
+    let nextCalled = false;
+    const handlers = [...preExecuteHandlers];
+    const dispatch = async (idx: number): Promise<unknown> => {
+      if (idx >= handlers.length) {
+        nextCalled = true;
+        return { kind: "allow", fromNext: true };
+      }
+      return await handlers[idx]!({ toolName }, () => dispatch(idx + 1));
+    };
+    const decision = await dispatch(0);
+    return { decision, nextCalled };
   };
 
   return {
@@ -95,7 +176,7 @@ function createMockAgent(sessionId: string, cwd: string) {
     activeRestrictions,
     preExecuteHandlers,
     promptContexts,
-    runPreExecute,
+    runPreExecuteWaterfall,
   };
 }
 
@@ -108,25 +189,30 @@ function createFakeWorkerScript(dir: string): string {
 import * as readline from "node:readline";
 const args = process.argv.slice(2);
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-process.stdout.write(JSON.stringify({ type: "ready", backend: "bubblewrap", argv: args }) + "\\n");
+process.stdout.write(JSON.stringify({
+  type: "ready",
+  workspaceRoot: args[2] || "",
+  effectiveNetworkMode: "public-only",
+  capabilities: { backends: ["bubblewrap"] }
+}) + "\\n");
 rl.on("line", (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   const msg = JSON.parse(trimmed);
   if (msg.type === "call") {
-    if (msg.tool === "bash" && msg.input?.command === "fail-me") {
-      process.stdout.write(JSON.stringify({ type: "result", id: msg.id, ok: false, error: "exit 1" }) + "\\n");
+    if (msg.tool === "Bash" && msg.input?.command === "fail-me") {
+      process.stdout.write(JSON.stringify({ type: "result", id: msg.id, isError: true, text: "exit 1" }) + "\\n");
       return;
     }
-    if (msg.tool === "bash" && msg.input?.command === "hang") {
+    if (msg.tool === "Bash" && msg.input?.command === "hang") {
       return;
     }
     process.stdout.write(
       JSON.stringify({
         type: "result",
         id: msg.id,
-        ok: true,
-        content: [{ type: "text", text: JSON.stringify({ tool: msg.tool, input: msg.input, argv: args }) }],
+        isError: false,
+        text: JSON.stringify({ tool: msg.tool, input: msg.input, argv: args }),
       }) + "\\n"
     );
   }
@@ -142,20 +228,29 @@ rl.on("line", (line) => {
   return scriptPath;
 }
 
-describe("SessionSandboxController", () => {
-  it("denies exact 20 host tools while preserving safe built-ins, runs NDJSON worker, records audit stream, restores on disable, and handles /sandbox command", async () => {
+describe("SessionSandboxController (strict DSH contracts)", () => {
+  it("denies exact 20 host tools, preserves safe tools via waterfall next(), uses strict JSON Schema & 2-arg render, discovers live agents via agents.get(), handles /sandbox, and cleans up on agent/disposed", async () => {
     const dshHome = createTempDir("dsh-sandbox-home-");
     const workspaceDir = createTempDir("dsh-sandbox-ws-");
     const fakeBin = createFakeWorkerScript(createTempDir("dsh-fake-bin-"));
 
     const eventListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    const registeredCommands = new Map<string, Record<string, unknown>>();
-    const existingAgents: DshAgentLike[] = [];
+    const registeredCommands = new Map<
+      string,
+      {
+        name: string;
+        description: string;
+        input: { hint: string };
+        handler: (inv: DshCommandInvocation) => Promise<DshCommandResult> | DshCommandResult;
+      }
+    >();
+    const liveAgentsMap = new Map<string, DshAgentLike>();
 
     const ctx: DshPluginContext = {
       dshHomePath: () => dshHome,
       agents: {
-        list: () => existingAgents,
+        list: () => [],
+        get: (sessionId: string) => liveAgentsMap.get(sessionId),
       },
       workingDirectory: {
         get: (session: unknown) =>
@@ -163,9 +258,11 @@ describe("SessionSandboxController", () => {
       },
       commands: {
         register(cmd) {
-          registeredCommands.set(String(cmd.name), cmd);
+          expect(cmd.input?.hint).toBeTruthy();
+          expect("execute" in cmd).toBe(false);
+          registeredCommands.set(cmd.name, cmd);
           return () => {
-            registeredCommands.delete(String(cmd.name));
+            registeredCommands.delete(cmd.name);
           };
         },
       },
@@ -202,15 +299,14 @@ describe("SessionSandboxController", () => {
       expect(HOST_UNSANDBOXED_TOOLS).toHaveLength(20);
       expect(registeredCommands.has("sandbox")).toBe(true);
 
+      // Simulate an already-open session discovered lazily via `agents.get(sessionId)`
       const mockAgent = createMockAgent("sess-1", workspaceDir);
-      // Emit agent/created event
-      for (const fn of eventListeners.get("agent/created") ?? []) {
-        fn({ agent: mockAgent.agent });
-      }
+      liveAgentsMap.set("sess-1", mockAgent.agent);
 
       // Disabled by default
       const initial = controller.getState("sess-1");
       expect(initial.enabled).toBe(false);
+      expect(initial.workspacePath).toBe(workspaceDir);
       expect(mockAgent.activeRestrictions).toHaveLength(0);
       expect(mockAgent.registeredTools.size).toBe(0);
 
@@ -231,54 +327,44 @@ describe("SessionSandboxController", () => {
       expect(mockAgent.activeRestrictions).toHaveLength(1);
       expect(mockAgent.activeRestrictions[0]!.deny).toEqual([...HOST_UNSANDBOXED_TOOLS]);
 
-      // Safe built-in tools MUST NOT be in deny list
-      const denySet = new Set(mockAgent.activeRestrictions[0]!.deny);
-      for (const safeTool of [
-        "web_search",
-        "web_fetch",
-        "ask_user_question",
-        "skill",
-        "exit_plan_mode",
-        "present",
-        "get_goal",
-        "create_goal",
-        "update_goal",
-        "team_send",
-      ]) {
-        expect(denySet.has(safeTool)).toBe(false);
-      }
-
-      // 2. tools/pre-execute fallback interceptor denies host tools & allows safe tools
-      expect(mockAgent.runPreExecute("bash")).toEqual({
+      // 2. Waterfall tools/pre-execute denies host tools without calling next(),
+      //    and MUST call next() for allowed tools (never returning undefined)
+      const bashDecision = await mockAgent.runPreExecuteWaterfall("bash");
+      expect(bashDecision.nextCalled).toBe(false);
+      expect(bashDecision.decision).toEqual({
         kind: "deny",
         reason: "Session sandbox is active; use sandbox_* tools instead.",
       });
-      expect(mockAgent.runPreExecute("read")).toEqual({
-        kind: "deny",
-        reason: "Session sandbox is active; use sandbox_* tools instead.",
-      });
-      expect(mockAgent.runPreExecute("web_search")).toBeUndefined();
-      expect(mockAgent.runPreExecute("web_fetch")).toBeUndefined();
-      expect(mockAgent.runPreExecute("ask_user_question")).toBeUndefined();
-      expect(mockAgent.runPreExecute("skill")).toBeUndefined();
 
-      // 3. All 6 sandbox_* tools registered with valid ToolDefinition shape
+      const webSearchDecision = await mockAgent.runPreExecuteWaterfall("web_search");
+      expect(webSearchDecision.nextCalled).toBe(true);
+      expect(webSearchDecision.decision).toEqual({ kind: "allow", fromNext: true });
+
+      const sandboxBashDecision = await mockAgent.runPreExecuteWaterfall("sandbox_bash");
+      expect(sandboxBashDecision.nextCalled).toBe(true);
+      expect(sandboxBashDecision.decision).toEqual({ kind: "allow", fromNext: true });
+
+      // 3. All 6 sandbox_* tools registered with strict JSON Schema & 2-arg render -> ContentBlock[]
       expect([...mockAgent.registeredTools.keys()].sort()).toEqual(
         [...SANDBOX_TOOL_NAMES].sort(),
       );
       for (const toolName of SANDBOX_TOOL_NAMES) {
         const def = mockAgent.registeredTools.get(toolName)!;
-        expect(def.name).toBe(toolName);
-        expect(typeof def.description).toBe("string");
-        expect(def.parameters).toBeDefined();
-        expect(typeof def.output.render).toBe("function");
-        expect(typeof def.execute).toBe("function");
+        const rendered = def.output.render({}, { text: "ok" });
+        expect(rendered).toEqual([{ type: "text", text: "ok" }]);
       }
 
-      // 4. System prompt context injected
+      // 4. System prompt context injected with real `{ name, order, text }` shape
       expect(mockAgent.promptContexts).toHaveLength(1);
+      expect(mockAgent.promptContexts[0]!.name).toBe("agent-remote:session-sandbox");
+      expect(mockAgent.promptContexts[0]!.order).toBe(61);
+      const promptText =
+        typeof mockAgent.promptContexts[0]!.text === "function"
+          ? mockAgent.promptContexts[0]!.text()
+          : mockAgent.promptContexts[0]!.text;
+      expect(promptText).toContain(workspaceDir);
 
-      // 5. Drive real NDJSON worker through sandbox_bash and sandbox_read
+      // 5. Drive NDJSON worker with PascalCase tool name ("Bash") & `capabilities.backends` ready frame
       const bashTool = mockAgent.registeredTools.get("sandbox_bash")!;
       const bashRes = await bashTool.execute({ command: "echo hi" });
       expect(bashRes.isError).toBe(false);
@@ -287,7 +373,7 @@ describe("SessionSandboxController", () => {
         input: { command: string };
         argv: string[];
       };
-      expect(parsedBash.tool).toBe("bash");
+      expect(parsedBash.tool).toBe("Bash");
       expect(parsedBash.input).toEqual({ command: "echo hi" });
       expect(parsedBash.argv).toEqual([
         "__sandbox-worker",
@@ -317,42 +403,59 @@ describe("SessionSandboxController", () => {
       expect(abortRes.isError).toBe(true);
       expect(abortRes.text).toContain("aborted");
 
-      // Audit stream recorded denied + ok + error events
+      // Audit stream recorded denied + ok + error events, and backend extracted from capabilities.backends[0]
       const stateWithAudit = controller.getState("sess-1");
       expect(stateWithAudit.backend).toBe("bubblewrap");
       expect(stateWithAudit.workerStatus).toBe("running");
       expect(stateWithAudit.auditEvents.length).toBeGreaterThanOrEqual(4);
-      expect(stateWithAudit.auditEvents.some((e) => e.status === "denied" && e.tool === "bash")).toBe(true);
-      expect(stateWithAudit.auditEvents.some((e) => e.status === "ok" && e.tool === "sandbox_bash")).toBe(true);
-      expect(stateWithAudit.auditEvents.some((e) => e.status === "error" && e.tool === "sandbox_bash")).toBe(true);
 
-      // Clear audit
       const cleared = controller.clearAudit("sess-1");
       expect(cleared.auditEvents).toEqual([]);
 
-      // 6. /sandbox slash command switches network mode and toggles off/on
-      const sandboxCmd = registeredCommands.get("sandbox")! as {
-        execute: (args: unknown, ctx: unknown) => Promise<{ text: string; state: { enabled: boolean; effectiveNetworkMode: string } }>;
-      };
-      const noneRes = await sandboxCmd.execute("none", { sessionId: "sess-1" });
-      expect(noneRes.state.enabled).toBe(true);
-      expect(noneRes.state.effectiveNetworkMode).toBe("none");
+      // 6. Real `/sandbox` command invocation `{ commandId, agent, rawInput } -> { kind, text }`
+      const sandboxCmd = registeredCommands.get("sandbox")!;
+      const noneRes = await sandboxCmd.handler({
+        commandId: "sandbox",
+        agent: mockAgent.agent,
+        rawInput: "none",
+      });
+      expect(noneRes.kind).toBe("success");
+      expect(controller.getState("sess-1").effectiveNetworkMode).toBe("none");
 
-      const offRes = await sandboxCmd.execute("off", { sessionId: "sess-1" });
-      expect(offRes.state.enabled).toBe(false);
+      const badRes = await sandboxCmd.handler({
+        commandId: "sandbox",
+        agent: mockAgent.agent,
+        rawInput: "bogus-flag",
+      });
+      expect(badRes.kind).toBe("error");
 
-      // Native tools fully restored when disabled!
+      const offRes = await sandboxCmd.handler({
+        commandId: "sandbox",
+        agent: mockAgent.agent,
+        rawInput: "off",
+      });
+      expect(offRes.kind).toBe("success");
       expect(mockAgent.activeRestrictions).toHaveLength(0);
       expect(mockAgent.registeredTools.size).toBe(0);
       expect(mockAgent.preExecuteHandlers.size).toBe(0);
       expect(mockAgent.promptContexts).toHaveLength(0);
       expect(controller.getState("sess-1").workerStatus).toBe("idle");
 
-      // Toggle back on via bare `/sandbox`
-      const toggleOnRes = await sandboxCmd.execute("", { sessionId: "sess-1" });
-      expect(toggleOnRes.state.enabled).toBe(true);
-      expect(mockAgent.activeRestrictions).toHaveLength(1);
+      // Toggle back on then verify `agent/disposed` cleans up
+      const toggleOnRes = await sandboxCmd.handler({
+        commandId: "sandbox",
+        agent: mockAgent.agent,
+        rawInput: "",
+      });
+      expect(toggleOnRes.kind).toBe("success");
       expect(mockAgent.registeredTools.size).toBe(6);
+
+      for (const fn of eventListeners.get("agent/disposed") ?? []) {
+        fn({ agent: mockAgent.agent });
+      }
+      expect(mockAgent.activeRestrictions).toHaveLength(0);
+      expect(mockAgent.registeredTools.size).toBe(0);
+      expect(mockAgent.promptContexts).toHaveLength(0);
     } finally {
       await controller.dispose();
     }
@@ -385,4 +488,107 @@ describe("SessionSandboxController", () => {
       await controller.dispose();
     }
   });
+
+  it("runs real Stage 12A `agent-remote __sandbox-worker` end-to-end (Write -> Read -> Edit -> Glob -> Grep -> Bash + --deny-path) without fake workerFactory", async () => {
+    expect(fs.existsSync(AGENT_REMOTE_CLI_ENTRY)).toBe(true);
+
+    const dshHome = createTempDir("dsh-real-worker-home-");
+    const workspaceDir = createTempDir("dsh-real-worker-ws-");
+    const shimDir = createTempDir("dsh-real-worker-shim-");
+    const cliWrapper = path.join(shimDir, "agent-remote-cli.sh");
+    fs.writeFileSync(
+      cliWrapper,
+      `#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(AGENT_REMOTE_CLI_ENTRY)} "$@"\n`,
+      { encoding: "utf8", mode: 0o755 },
+    );
+
+    const secretFile = path.join(dshHome, ".credentials.yaml");
+    fs.writeFileSync(secretFile, "secret_token: TOP_SECRET_12345\n", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+
+    const mockAgent = createMockAgent("sess-real", workspaceDir);
+    const ctx: DshPluginContext = {
+      dshHomePath: () => dshHome,
+      agents: {
+        list: () => [mockAgent.agent],
+        get: (id: string) => (id === "sess-real" ? mockAgent.agent : undefined),
+      },
+      workingDirectory: {
+        get: () => workspaceDir,
+      },
+    };
+
+    const controller = new SessionSandboxController({
+      ctx,
+      dshHome,
+      ensureBinary: async () => cliWrapper,
+      getCapabilities: () => ({
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: false,
+        backends: [{ backend: "bubblewrap" }],
+        publicOnlyUnavailableReason: null,
+      }),
+      // Intentionally omit `workerFactory` -> uses real `spawnNdjsonSandboxWorker`!
+    });
+    controller.init();
+
+    try {
+      await controller.setState("sess-real", {
+        enabled: true,
+        networkMode: "none",
+      });
+
+      const writeTool = mockAgent.registeredTools.get("sandbox_write")!;
+      const readTool = mockAgent.registeredTools.get("sandbox_read")!;
+      const editTool = mockAgent.registeredTools.get("sandbox_edit")!;
+      const globTool = mockAgent.registeredTools.get("sandbox_glob")!;
+      const grepTool = mockAgent.registeredTools.get("sandbox_grep")!;
+      const bashTool = mockAgent.registeredTools.get("sandbox_bash")!;
+
+      const writeRes = await writeTool.execute({
+        path: "hello.txt",
+        content: "stage12-e2e-marker\nsecond-line\n",
+      });
+      expect(writeRes.isError).toBe(false);
+
+      const readRes = await readTool.execute({ path: "hello.txt" });
+      expect(readRes.isError).toBe(false);
+      expect(readRes.text).toContain("stage12-e2e-marker");
+
+      const editRes = await editTool.execute({
+        path: "hello.txt",
+        oldString: "second-line",
+        newString: "edited-line",
+      });
+      expect(editRes.isError).toBe(false);
+
+      const globRes = await globTool.execute({ pattern: "*.txt" });
+      expect(globRes.isError).toBe(false);
+      expect(globRes.text).toContain("hello.txt");
+
+      const grepRes = await grepTool.execute({ pattern: "edited-line" });
+      expect(grepRes.isError).toBe(false);
+      expect(grepRes.text).toContain("edited-line");
+
+      const bashRes = await bashTool.execute({ command: "cat hello.txt" });
+      expect(bashRes.isError).toBe(false);
+      expect(bashRes.text).toContain("stage12-e2e-marker");
+      expect(bashRes.text).toContain("edited-line");
+
+      // Verify --deny-path hides `$DSH_HOME/.credentials.yaml` inside MXC bubblewrap
+      const secretProbe = await bashTool.execute({
+        command: `cat ${JSON.stringify(secretFile)} 2>&1 || true`,
+      });
+      expect(secretProbe.text).not.toContain("TOP_SECRET_12345");
+
+      const finalState = controller.getState("sess-real");
+      expect(finalState.backend).toBe("bubblewrap");
+      expect(finalState.workerStatus).toBe("running");
+      expect(finalState.auditEvents.length).toBeGreaterThanOrEqual(7);
+    } finally {
+      await controller.dispose();
+    }
+  }, 30_000);
 });

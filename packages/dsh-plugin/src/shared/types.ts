@@ -377,9 +377,9 @@ export interface DshPluginManagerService {
   installBundle?(spec: string): Promise<unknown> | unknown;
 }
 
-export interface DshToolOutputDefinition<TOutput = { text: string; isError?: boolean }> {
-  schema: unknown;
-  render(output: TOutput): string | ContentBlock[];
+export interface DshToolOutputDefinition<TInput = Record<string, unknown>, TOutput = { text: string; isError?: boolean }> {
+  schema: Record<string, unknown>;
+  render(args: TInput, value: TOutput): ContentBlock[];
 }
 
 export interface DshToolExecuteContext {
@@ -390,8 +390,9 @@ export interface DshToolExecuteContext {
 export interface DshToolDefinition<TInput = Record<string, unknown>, TOutput = { text: string; isError?: boolean }> {
   name: string;
   description: string;
-  parameters: unknown;
-  output: DshToolOutputDefinition<TOutput>;
+  host?: "independent" | string;
+  parameters: Record<string, unknown>;
+  output: DshToolOutputDefinition<TInput, TOutput>;
   execute(
     input: TInput,
     context?: DshToolExecuteContext,
@@ -407,7 +408,12 @@ export interface DshToolsService {
 }
 
 export interface DshSystemPromptService {
-  context?(entry: unknown): (() => void) | void;
+  getContextOrder?(name: string): number;
+  context?(entry: {
+    name: string;
+    order: number;
+    text: string | (() => string);
+  }): (() => void) | void;
 }
 
 export interface DshAgentContextLike {
@@ -432,18 +438,77 @@ export interface DshAgentLike {
 
 export interface DshAgentsService {
   list?(): Iterable<DshAgentLike> | DshAgentLike[];
+  get?(sessionId: string): DshAgentLike | undefined;
 }
 
 export interface DshWorkingDirectoryService {
   get?(session: unknown): string | undefined;
 }
 
+export interface DshCommandResult {
+  kind: "success" | "error";
+  text: string;
+}
+
+export interface DshCommandInvocation {
+  commandId?: string;
+  agent?: DshAgentLike;
+  rawInput?: string;
+  attachments?: unknown[];
+  signal?: AbortSignal;
+}
+
 export interface DshCommandsService {
-  register?(command: Record<string, unknown>): (() => void) | void;
+  register?(command: {
+    name: string;
+    description: string;
+    input: { hint: string };
+    handler: (
+      invocation: DshCommandInvocation,
+    ) => Promise<DshCommandResult> | DshCommandResult;
+  }): (() => void) | void;
+}
+
+export interface DshSkillResourceBase {
+  kind: "directory";
+  path: string;
+}
+
+export interface DshSkillInvocation {
+  readonly modelInvocable: boolean;
+  readonly userInvocable: boolean;
+}
+
+export interface DshSkillCandidate {
+  name: string;
+  description: string;
+  invocation: DshSkillInvocation;
+  provider: string;
+  source: "bundled" | string;
+  rank: number;
+  locator: string;
+  resourceBase?: DshSkillResourceBase;
+}
+
+export interface DshSkillDefinition {
+  name: string;
+  description: string;
+  invocation: DshSkillInvocation;
+  provider: string;
+  source: "bundled" | string;
+  resourceBase?: DshSkillResourceBase;
+  content: string;
+}
+
+export interface DshSkillProvider {
+  list(): Promise<DshSkillCandidate[]>;
+  get(candidate: DshSkillCandidate): Promise<DshSkillDefinition>;
 }
 
 export interface DshSkillsService {
-  registerProvider?(provider: Record<string, unknown>): (() => void) | void;
+  registerProvider?(
+    create: (control: unknown) => DshSkillProvider,
+  ): (() => void) | void;
 }
 
 export interface DshPluginContext {
