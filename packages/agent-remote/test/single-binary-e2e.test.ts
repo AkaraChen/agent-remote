@@ -19,18 +19,44 @@ const BINARY_PATH = path.join(REPO_ROOT, "dist", "agent-remote");
 const tempDirs: string[] = [];
 const spawnedChildren: ChildProcess[] = [];
 
+async function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve();
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    child.once("exit", onExit);
+  });
+}
+
 afterAll(async () => {
   for (const child of spawnedChildren) {
-    if (child.exitCode === null && !child.killed) {
-      child.kill("SIGTERM");
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore
+      }
     }
   }
-  await new Promise((r) => setTimeout(r, 200));
+  await Promise.all(spawnedChildren.map((child) => waitForChildExit(child, 2_000)));
   for (const child of spawnedChildren) {
-    if (child.exitCode === null && !child.killed) {
-      child.kill("SIGKILL");
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore
+      }
     }
   }
+  await Promise.all(spawnedChildren.map((child) => waitForChildExit(child, 2_000)));
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
@@ -516,19 +542,26 @@ describe("True single-binary /tmp release E2E", () => {
       "agent-credentials-napi",
       "agent-credentials.node",
     );
-    fs.rmSync(addonPath, { force: true });
-    expect(fs.existsSync(addonPath)).toBe(false);
+    const backup = fs.existsSync(addonPath) ? fs.readFileSync(addonPath) : null;
+    try {
+      fs.rmSync(addonPath, { force: true });
+      expect(fs.existsSync(addonPath)).toBe(false);
 
-    const proc = Bun.spawnSync(["bun", "run", "typecheck"], {
-      cwd: REPO_ROOT,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (proc.exitCode !== 0) {
-      throw new Error(
-        `bun run typecheck failed without .node binary:\n${proc.stdout.toString()}\n${proc.stderr.toString()}`,
-      );
+      const proc = Bun.spawnSync(["bun", "run", "typecheck"], {
+        cwd: REPO_ROOT,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (proc.exitCode !== 0) {
+        throw new Error(
+          `bun run typecheck failed without .node binary:\n${proc.stdout.toString()}\n${proc.stderr.toString()}`,
+        );
+      }
+      expect(proc.exitCode).toBe(0);
+    } finally {
+      if (backup !== null) {
+        fs.writeFileSync(addonPath, backup);
+      }
     }
-    expect(proc.exitCode).toBe(0);
   }, 30_000);
 });

@@ -373,9 +373,7 @@ export async function createAgentRemotePlugin(
 
   // Real Cordis `ctx.effect(setup)` runs `setup()` immediately and calls the returned cleanup on dispose!
   if (typeof ctx.effect === "function") {
-    ctx.effect(() => () => {
-      void dispose();
-    });
+    ctx.effect(() => () => dispose());
   } else if (typeof ctx.on === "function") {
     ctx.on("dispose", () => {
       void dispose();

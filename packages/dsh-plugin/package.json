@@ -44,6 +44,7 @@
   },
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "prepack": "bun run scripts/build.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

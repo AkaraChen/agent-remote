@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import {
   ACP_ADAPTER_NAMESPACE,
   ACP_ADAPTER_PACKAGE,
@@ -23,6 +23,26 @@ const COMPILED_BIN = path.resolve(
   import.meta.dirname,
   "../../agent-remote/dist/agent-remote",
 );
+
+beforeAll(() => {
+  const requiredDistFiles = [
+    path.join(PKG_DIR, "dist/index.js"),
+    path.join(PKG_DIR, "dist/typert.host.js"),
+    path.join(PKG_DIR, "dist/client.js"),
+  ];
+  if (requiredDistFiles.some((f) => !fs.existsSync(f))) {
+    const proc = Bun.spawnSync(["bun", "run", "scripts/build.ts"], {
+      cwd: PKG_DIR,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.exitCode !== 0) {
+      throw new Error(
+        `dsh-plugin build failed (exit ${proc.exitCode}):\n${proc.stderr.toString("utf8")}`,
+      );
+    }
+  }
+});
 
 const tempDirs: string[] = [];
 
@@ -397,7 +417,6 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     expect(ctx.agentRemote).toBeUndefined();
     expect(registeredTypertManifests).toHaveLength(0);
     if (serverPid) {
-      await Bun.sleep(100);
       expect(isPidAlive(serverPid)).toBe(false);
     }
   }, 30_000);

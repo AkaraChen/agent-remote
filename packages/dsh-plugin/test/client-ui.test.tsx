@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import * as React from "react";
 import { act } from "react";
@@ -14,6 +14,26 @@ import type { RemoteResult } from "../src/typert/contract.ts";
 
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
 const CLIENT_BUNDLE_PATH = path.join(PKG_DIR, "dist/client.js");
+
+beforeAll(() => {
+  const requiredDistFiles = [
+    path.join(PKG_DIR, "dist/index.js"),
+    path.join(PKG_DIR, "dist/typert.host.js"),
+    path.join(PKG_DIR, "dist/client.js"),
+  ];
+  if (requiredDistFiles.some((f) => !fs.existsSync(f))) {
+    const proc = Bun.spawnSync(["bun", "run", "scripts/build.ts"], {
+      cwd: PKG_DIR,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (proc.exitCode !== 0) {
+      throw new Error(
+        `dsh-plugin build failed (exit ${proc.exitCode}):\n${proc.stderr.toString("utf8")}`,
+      );
+    }
+  }
+});
 
 let domWindow: Window | null = null;
 let root: Root | null = null;
