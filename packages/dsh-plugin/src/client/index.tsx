@@ -1,4 +1,5 @@
 import * as React from "react";
+import { IconShieldOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import {
   PLUGIN_ID,
   TYPERT_NAMESPACE,
@@ -23,7 +24,6 @@ import {
 import {
   SANDBOX_SIDEBAR_TAB_KIND,
   SandboxPill,
-  ShieldIcon,
   type DshSidebarRightServiceLike,
 } from "./sandbox-pill.tsx";
 import { SandboxSidebarPanel } from "./sandbox-sidebar.tsx";
@@ -352,7 +352,7 @@ export async function apply(
           title: () => getLocaleBundle(readActiveLocale(ctx)).sandbox.guideTitle,
           description: () =>
             getLocaleBundle(readActiveLocale(ctx)).sandbox.guideDescription,
-          icon: ShieldIcon,
+          icon: IconShieldOutlineRegular,
         },
       ],
     });

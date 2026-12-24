@@ -10,7 +10,6 @@ import {
   Switch,
   Tag,
   type StateDotState,
-  type TagTone,
 } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import {
   buildDirectShareUri,
@@ -82,22 +81,9 @@ const styles = {
   },
   sectionHeader: {
     display: "flex",
-    alignItems: "flex-start",
+    alignItems: "center",
     justifyContent: "space-between",
     gap: "12px",
-    flexWrap: "wrap" as const,
-  },
-  titleGroup: {
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: "2px",
-    minWidth: 0,
-    flex: "1 1 200px",
-  },
-  titleRow: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
     flexWrap: "wrap" as const,
   },
   title: {
@@ -105,11 +91,6 @@ const styles = {
     fontSize: "14px",
     fontWeight: 600,
     color: "var(--dsw-alias-label-primary)",
-  },
-  description: {
-    margin: 0,
-    fontSize: "12px",
-    color: "var(--dsw-alias-label-secondary)",
   },
   muted: {
     fontSize: "12px",
@@ -252,18 +233,18 @@ function getBinaryStateDot(
   }
 }
 
-function getLocalStatusTone(
+function getLocalStatusDot(
   status: PluginStateSnapshot["localServer"]["status"],
-): TagTone {
+): StateDotState {
   switch (status) {
     case "running":
-      return "success";
+      return "done";
     case "starting":
-      return "warning";
+      return "ongoing";
     case "error":
-      return "danger";
+      return "error";
     default:
-      return "neutral";
+      return "idle";
   }
 }
 
@@ -321,6 +302,9 @@ function RemoteServerModal({
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const [pasteNotice, setPasteNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  const showTransportToggle =
+    dshRemoteClientAvailable || transport === "dsh-remote-p2p";
 
   const applyShareUri = React.useCallback(
     (raw: string): boolean => {
@@ -478,32 +462,20 @@ function RemoteServerModal({
         data-testid="remote-server-modal"
         onSubmit={handleSubmit}
       >
-        <div style={styles.rowBetween}>
-          <span style={styles.label}>{t.remote.modal.transport}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            icon={<IconLinkOutlineRegular size={13} />}
-            data-testid="remote-paste-uri-btn"
-            onClick={() => void handlePasteShareLink()}
-          >
-            {t.remote.modal.pasteShareLink}
-          </Button>
-        </div>
-
-        <div style={styles.field}>
-          <SegmentedControl
-            id="ar-remote-transport"
-            label={t.remote.modal.transport}
-            value={transport}
-            options={[
-              { value: "direct", label: t.remote.modal.transportDirect },
-              { value: "dsh-remote-p2p", label: t.remote.modal.transportP2p },
-            ]}
-            onChange={(next) => setTransport(next)}
-          />
-        </div>
+        {showTransportToggle && (
+          <div style={styles.field} data-testid="remote-transport-section">
+            <SegmentedControl
+              id="ar-remote-transport"
+              label={t.remote.modal.transport}
+              value={transport}
+              options={[
+                { value: "direct", label: t.remote.modal.transportDirect },
+                { value: "dsh-remote-p2p", label: t.remote.modal.transportP2p },
+              ]}
+              onChange={(next) => setTransport(next)}
+            />
+          </div>
+        )}
 
         {pasteNotice && (
           <div style={styles.muted} data-testid="remote-paste-notice">
@@ -518,19 +490,6 @@ function RemoteServerModal({
           </div>
         )}
 
-        <div style={styles.field}>
-          <label style={styles.label} htmlFor="ar-remote-name">
-            {t.remote.modal.name}
-          </label>
-          <Input
-            id="ar-remote-name"
-            data-testid="remote-input-name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="prod-gpu"
-          />
-        </div>
-
         {transport === "dsh-remote-p2p" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             {!dshRemoteClientAvailable && (
@@ -544,18 +503,30 @@ function RemoteServerModal({
                 <label style={styles.label} htmlFor="ar-remote-dsh-device">
                   {t.remote.modal.dshDevice}
                 </label>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="remote-refresh-devices-btn"
-                  disabled={loadingDevices || !dshRemoteClientAvailable}
-                  onClick={() => void loadDevices()}
-                >
-                  {loadingDevices
-                    ? t.remote.modal.loadingDevices
-                    : t.remote.modal.refreshDevices}
-                </Button>
+                <div style={styles.row}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    icon={<IconLinkOutlineRegular size={13} />}
+                    data-testid="remote-paste-uri-btn"
+                    onClick={() => void handlePasteShareLink()}
+                  >
+                    {t.remote.modal.pasteShareLink}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="remote-refresh-devices-btn"
+                    disabled={loadingDevices || !dshRemoteClientAvailable}
+                    onClick={() => void loadDevices()}
+                  >
+                    {loadingDevices
+                      ? t.remote.modal.loadingDevices
+                      : t.remote.modal.refreshDevices}
+                  </Button>
+                </div>
               </div>
               <select
                 id="ar-remote-dsh-device"
@@ -647,11 +618,23 @@ function RemoteServerModal({
             )}
           </div>
         ) : (
-          <div style={styles.grid2}>
+          <>
             <div style={styles.field}>
-              <label style={styles.label} htmlFor="ar-remote-host">
-                {t.remote.modal.host}
-              </label>
+              <div style={styles.rowBetween}>
+                <label style={styles.label} htmlFor="ar-remote-host">
+                  {t.remote.modal.host}
+                </label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  icon={<IconLinkOutlineRegular size={13} />}
+                  data-testid="remote-paste-uri-btn"
+                  onClick={() => void handlePasteShareLink()}
+                >
+                  {t.remote.modal.pasteShareLink}
+                </Button>
+              </div>
               <Input
                 id="ar-remote-host"
                 data-testid="remote-input-host"
@@ -673,6 +656,7 @@ function RemoteServerModal({
                 placeholder={t.remote.modal.hostPlaceholder}
               />
             </div>
+
             <div style={styles.field}>
               <label style={styles.label} htmlFor="ar-remote-user">
                 {t.remote.modal.username}
@@ -686,28 +670,25 @@ function RemoteServerModal({
                 placeholder="alice"
               />
             </div>
-          </div>
+          </>
         )}
-
-        <div style={styles.field}>
-          <span style={styles.label}>{t.remote.modal.authMode}</span>
-          <SegmentedControl
-            id="ar-remote-auth"
-            label={t.remote.modal.authMode}
-            value={authMode}
-            options={[
-              { value: "password", label: t.remote.modal.authPassword },
-              { value: "identity", label: t.remote.modal.authIdentity },
-            ]}
-            onChange={(next) => setAuthMode(next)}
-          />
-        </div>
 
         {authMode === "password" ? (
           <div style={styles.field}>
-            <label style={styles.label} htmlFor="ar-remote-password">
-              {t.remote.modal.password}
-            </label>
+            <div style={styles.rowBetween}>
+              <label style={styles.label} htmlFor="ar-remote-password">
+                {t.remote.modal.password}
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="remote-auth-mode-toggle"
+                onClick={() => setAuthMode("identity")}
+              >
+                {t.remote.modal.switchToIdentity}
+              </Button>
+            </div>
             <Input
               id="ar-remote-password"
               data-testid="remote-input-password"
@@ -719,9 +700,20 @@ function RemoteServerModal({
           </div>
         ) : (
           <div style={styles.field}>
-            <label style={styles.label} htmlFor="ar-remote-identity">
-              {t.remote.modal.identityPath}
-            </label>
+            <div style={styles.rowBetween}>
+              <label style={styles.label} htmlFor="ar-remote-identity">
+                {t.remote.modal.identityPath}
+              </label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="remote-auth-mode-toggle"
+                onClick={() => setAuthMode("password")}
+              >
+                {t.remote.modal.switchToPassword}
+              </Button>
+            </div>
             <Input
               id="ar-remote-identity"
               data-testid="remote-input-identity"
@@ -731,8 +723,6 @@ function RemoteServerModal({
             />
           </div>
         )}
-
-        <div style={styles.divider} />
 
         <div>
           <Button
@@ -749,6 +739,18 @@ function RemoteServerModal({
 
         {advancedOpen && (
           <div style={styles.subPanel} data-testid="remote-advanced-panel">
+            <div style={styles.field}>
+              <label style={styles.label} htmlFor="ar-remote-name">
+                {t.remote.modal.name}
+              </label>
+              <Input
+                id="ar-remote-name"
+                data-testid="remote-input-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="prod-gpu"
+              />
+            </div>
             <div style={styles.field}>
               <span style={styles.label}>{t.remote.modal.tools}</span>
               <SegmentedControl
@@ -795,6 +797,7 @@ export function AgentRemoteSettingsPage({
   const [customIpMode, setCustomIpMode] = React.useState(false);
   const [sshPortDraft, setSshPortDraft] = React.useState("2222");
   const [webPortDraft, setWebPortDraft] = React.useState("3000");
+  const [editingPorts, setEditingPorts] = React.useState(false);
   const [shareTarget, setShareTarget] = React.useState("");
   const [p2pDevices, setP2pDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
   const [busy, setBusy] = React.useState(false);
@@ -804,6 +807,8 @@ export function AgentRemoteSettingsPage({
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [editingCard, setEditingCard] = React.useState<RemoteServerCard | null>(null);
+  const [binaryExpanded, setBinaryExpanded] = React.useState(false);
 
   React.useEffect(() => {
     return () => {
@@ -813,8 +818,6 @@ export function AgentRemoteSettingsPage({
       }
     };
   }, []);
-  const [editingCard, setEditingCard] = React.useState<RemoteServerCard | null>(null);
-  const [binaryExpanded, setBinaryExpanded] = React.useState(false);
 
   const syncDrafts = React.useCallback((next: PluginStateSnapshot) => {
     setSnapshot(next);
@@ -864,12 +867,13 @@ export function AgentRemoteSettingsPage({
     };
   }, [api, syncDrafts]);
 
-  const runAction = async (fn: () => Promise<PluginStateSnapshot>) => {
+  const runAction = async (fn: () => Promise<PluginStateSnapshot>): Promise<boolean> => {
     setBusy(true);
     setErrorMsg(null);
     try {
       const next = await fn();
       syncDrafts(next);
+      return true;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
       try {
@@ -878,6 +882,7 @@ export function AgentRemoteSettingsPage({
       } catch {
         // Ignore refresh error
       }
+      return false;
     } finally {
       setBusy(false);
     }
@@ -913,17 +918,16 @@ export function AgentRemoteSettingsPage({
     binary.state === "verifying" ||
     binary.state === "error";
 
-  const isPortDirty =
-    baseIpDraft.trim() !== localCfg.baseIp ||
-    Number(sshPortDraft) !== localCfg.sshPort ||
-    Number(webPortDraft) !== localCfg.webPort;
+  const showBinaryFooter =
+    showTopBinaryAlert || Boolean(settings.binaryPath?.trim());
+
+  const showPortsEditor = editingPorts || localServer.status === "error";
 
   return (
     <div style={styles.root} data-testid="agent-remote-settings">
       {!acpAdapterInstalled && (
         <div style={styles.warnBanner} data-testid="acp-adapter-missing-banner">
           <div style={styles.warnText}>{t.banner.acpAdapterMissingTitle}</div>
-          <span style={styles.muted}>{t.banner.acpAdapterMissingBody}</span>
           <div style={styles.row}>
             <Button
               type="button"
@@ -959,7 +963,6 @@ export function AgentRemoteSettingsPage({
         </div>
       )}
 
-      {/* Compact top binary strip ONLY during downloading / verifying / error */}
       {showTopBinaryAlert && (
         <section style={styles.compactCard} data-testid="binary-alert-bar">
           <div style={styles.rowBetween}>
@@ -1008,13 +1011,10 @@ export function AgentRemoteSettingsPage({
         </section>
       )}
 
-      {/* 1. Remote Servers (Primary top section) */}
+      {/* 1. Remote Servers */}
       <section style={styles.card} data-testid="remote-servers-section">
         <div style={styles.sectionHeader}>
-          <div style={styles.titleGroup}>
-            <h2 style={styles.title}>{t.remote.title}</h2>
-            <p style={styles.description}>{t.remote.description}</p>
-          </div>
+          <h2 style={styles.title}>{t.remote.title}</h2>
           <Button
             type="button"
             variant="primary"
@@ -1160,48 +1160,21 @@ export function AgentRemoteSettingsPage({
         )}
       </section>
 
-      {/* 2A. Row Card A: Local Shared Gateway */}
+      {/* 2A. Share This Device */}
       <section style={styles.card} data-testid="local-gateway-card">
         <div style={styles.rowBetween}>
-          <div style={styles.titleGroup}>
-            <div style={styles.titleRow}>
-              <h2 style={styles.title}>{t.local.gatewayTitle}</h2>
-              {localCfg.enabled && (
-                <span data-testid="local-server-status">
-                  <Tag tone={getLocalStatusTone(localServer.status)}>
-                    {t.local.status[localServer.status]}
-                  </Tag>
-                </span>
-              )}
-            </div>
-            <p style={styles.description}>{t.local.gatewayDesc}</p>
-          </div>
-
-          <div style={styles.row}>
-            {localCfg.enabled &&
-              localServer.status === "running" &&
-              localServer.webUrl && (
-                <a
-                  href={localServer.webUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  data-testid="local-web-url"
-                  style={styles.link}
-                >
-                  {t.local.openDashboard}
-                </a>
-              )}
-            <span data-testid="local-enabled-switch">
-              <Switch
-                checked={localCfg.enabled}
-                disabled={busy}
-                label={t.local.enabled}
-                onChange={(next) =>
-                  void runAction(() => api.updateLocalServer({ enabled: next }))
-                }
-              />
-            </span>
-          </div>
+          <h2 style={styles.title}>{t.local.gatewayTitle}</h2>
+          <span data-testid="local-enabled-switch">
+            <Switch
+              checked={localCfg.enabled}
+              disabled={busy}
+              label={t.local.enabled}
+              onChange={(next) => {
+                if (!next) setEditingPorts(false);
+                void runAction(() => api.updateLocalServer({ enabled: next }));
+              }}
+            />
+          </span>
         </div>
 
         {localCfg.enabled && (() => {
@@ -1272,99 +1245,26 @@ export function AgentRemoteSettingsPage({
           };
 
           return (
-          <div style={styles.subPanel} data-testid="local-gateway-details">
-            <div style={styles.grid3}>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-local-ip-select">
-                  {t.local.baseIp}
-                </label>
-                <select
-                  id="ar-local-ip-select"
-                  data-testid="local-ip-select"
-                  style={styles.select}
-                  value={selectedIfaceValue}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === CUSTOM_IP_VALUE) {
-                      setCustomIpMode(true);
-                    } else {
-                      setCustomIpMode(false);
-                      setBaseIpDraft(val);
-                    }
-                  }}
-                >
-                  {networkInterfaces.map((iface) => (
-                    <option key={iface.address} value={iface.address}>
-                      {formatInterfaceLabel(iface)}
-                    </option>
-                  ))}
-                  <option value={CUSTOM_IP_VALUE}>{t.local.interfaceCustom}</option>
-                </select>
-                {selectedIfaceValue === CUSTOM_IP_VALUE && (
-                  <Input
-                    id="ar-local-ip"
-                    data-testid="local-ip-input"
-                    value={baseIpDraft}
-                    onChange={(e) => setBaseIpDraft(e.target.value)}
-                    placeholder={t.local.customIpPlaceholder}
-                  />
-                )}
-              </div>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-local-ssh-port">
-                  {t.local.sshPort}
-                </label>
-                <Input
-                  id="ar-local-ssh-port"
-                  data-testid="local-ssh-port-input"
-                  type="number"
-                  value={sshPortDraft}
-                  onChange={(e) => setSshPortDraft(e.target.value)}
-                />
-              </div>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-local-web-port">
-                  {t.local.webPort}
-                </label>
-                <Input
-                  id="ar-local-web-port"
-                  data-testid="local-web-port-input"
-                  type="number"
-                  value={webPortDraft}
-                  onChange={(e) => setWebPortDraft(e.target.value)}
-                />
-              </div>
-            </div>
+            <div style={styles.subPanel} data-testid="local-gateway-details">
+              <div style={styles.rowBetween}>
+                <div style={styles.row}>
+                  <StateDot state={getLocalStatusDot(localServer.status)} />
+                  <span style={styles.monoAddress} data-testid="local-ports-summary">
+                    {localCfg.baseIp} · SSH {localCfg.sshPort} · Web {localCfg.webPort}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="local-edit-ports-toggle"
+                    onClick={() => setEditingPorts((prev) => !prev)}
+                  >
+                    {t.local.editPorts}
+                  </Button>
+                </div>
 
-            {isPortDirty && (
-              <div style={styles.row}>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  data-testid="local-apply-ports-btn"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(() =>
-                      api.updateLocalServer({
-                        baseIp: baseIpDraft.trim() || "127.0.0.1",
-                        sshPort: Number(sshPortDraft) || 2222,
-                        webPort: Number(webPortDraft) || 3000,
-                      }),
-                    )
-                  }
-                >
-                  {t.local.applyPorts}
-                </Button>
-              </div>
-            )}
-
-            {localServer.status === "running" && (
-              <>
-                <div style={styles.divider} />
-                <div style={styles.rowBetween} data-testid="local-share-link-bar">
-                  <div style={styles.row}>
-                    <span style={styles.label}>{t.local.shareTarget}</span>
+                {localServer.status === "running" && (
+                  <div style={styles.row} data-testid="local-share-link-bar">
                     {localCfg.baseIp === "0.0.0.0" && (
                       <select
                         aria-label={t.local.shareTarget}
@@ -1385,92 +1285,202 @@ export function AgentRemoteSettingsPage({
                         ))}
                       </select>
                     )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      icon={<IconCopyOutlineRegular size={13} />}
+                      data-testid="copy-share-link-btn"
+                      onClick={() => copyText("share-uri", computeShareUri())}
+                    >
+                      {copiedKey === "share-uri"
+                        ? t.local.shareLinkCopied
+                        : t.local.copyShareLink}
+                    </Button>
+                    {localServer.webUrl && (
+                      <a
+                        href={localServer.webUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        data-testid="local-web-url"
+                        style={styles.link}
+                      >
+                        {t.local.openDashboard}
+                      </a>
+                    )}
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    icon={<IconCopyOutlineRegular size={13} />}
-                    data-testid="copy-share-link-btn"
-                    onClick={() => copyText("share-uri", computeShareUri())}
+                )}
+              </div>
+
+              {showPortsEditor && (
+                <>
+                  <div style={styles.divider} />
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: "10px" }}
+                    data-testid="local-ports-editor"
                   >
-                    {copiedKey === "share-uri"
-                      ? t.local.shareLinkCopied
-                      : t.local.copyShareLink}
-                  </Button>
-                </div>
-              </>
-            )}
+                    <div style={styles.grid3}>
+                      <div style={styles.field}>
+                        <label style={styles.label} htmlFor="ar-local-ip-select">
+                          {t.local.baseIp}
+                        </label>
+                        <select
+                          id="ar-local-ip-select"
+                          data-testid="local-ip-select"
+                          style={styles.select}
+                          value={selectedIfaceValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === CUSTOM_IP_VALUE) {
+                              setCustomIpMode(true);
+                            } else {
+                              setCustomIpMode(false);
+                              setBaseIpDraft(val);
+                            }
+                          }}
+                        >
+                          {networkInterfaces.map((iface) => (
+                            <option key={iface.address} value={iface.address}>
+                              {formatInterfaceLabel(iface)}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_IP_VALUE}>
+                            {t.local.interfaceCustom}
+                          </option>
+                        </select>
+                        {selectedIfaceValue === CUSTOM_IP_VALUE && (
+                          <Input
+                            id="ar-local-ip"
+                            data-testid="local-ip-input"
+                            value={baseIpDraft}
+                            onChange={(e) => setBaseIpDraft(e.target.value)}
+                            placeholder={t.local.customIpPlaceholder}
+                          />
+                        )}
+                      </div>
+                      <div style={styles.field}>
+                        <label style={styles.label} htmlFor="ar-local-ssh-port">
+                          {t.local.sshPort}
+                        </label>
+                        <Input
+                          id="ar-local-ssh-port"
+                          data-testid="local-ssh-port-input"
+                          type="number"
+                          value={sshPortDraft}
+                          onChange={(e) => setSshPortDraft(e.target.value)}
+                        />
+                      </div>
+                      <div style={styles.field}>
+                        <label style={styles.label} htmlFor="ar-local-web-port">
+                          {t.local.webPort}
+                        </label>
+                        <Input
+                          id="ar-local-web-port"
+                          data-testid="local-web-port-input"
+                          type="number"
+                          value={webPortDraft}
+                          onChange={(e) => setWebPortDraft(e.target.value)}
+                        />
+                      </div>
+                    </div>
 
-            {localServer.error && (
-              <div style={styles.errorText}>{localServer.error}</div>
-            )}
-
-            {localServer.initialAdminPassword && (
-              <>
-                <div style={styles.divider} />
-                <div style={styles.rowBetween} data-testid="local-initial-password-box">
-                  <span style={styles.muted}>{t.local.initialPasswordLabel}</span>
-                  <div style={styles.row}>
-                    <code style={styles.code}>{localServer.initialAdminPassword}</code>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="copy-initial-password-btn"
-                      onClick={() =>
-                        copyText("admin-pw", localServer.initialAdminPassword ?? "")
-                      }
-                    >
-                      {copiedKey === "admin-pw"
-                        ? t.banner.copied
-                        : t.local.copyPassword}
-                    </Button>
+                    <div style={styles.row}>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        data-testid="local-apply-ports-btn"
+                        disabled={busy}
+                        onClick={() => {
+                          void runAction(() =>
+                            api.updateLocalServer({
+                              baseIp: baseIpDraft.trim() || "127.0.0.1",
+                              sshPort: Number(sshPortDraft) || 2222,
+                              webPort: Number(webPortDraft) || 3000,
+                            }),
+                          ).then((ok) => {
+                            if (ok) setEditingPorts(false);
+                          });
+                        }}
+                      >
+                        {t.local.applyPorts}
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              </>
-            )}
+                </>
+              )}
 
-            {snapshot.dshRemoteHost?.installed && (
-              <>
-                <div style={styles.divider} />
-                <div style={styles.rowBetween} data-testid="dsh-remote-host-bar">
-                  <span style={styles.label}>{t.local.dshRemoteTitle}</span>
-                  {snapshot.dshRemoteHost.loopbackPortAllowed ? (
-                    <span data-testid="dsh-remote-port-allowed-badge">
-                      <Tag tone="success">
-                        {t.local.dshRemotePortAllowed} (:{localCfg.webPort})
-                      </Tag>
-                    </span>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="dsh-remote-allow-port-btn"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(() => api.allowLocalPortInDshRemote())
-                      }
-                    >
-                      {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
-                    </Button>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+              {localServer.error && (
+                <div style={styles.errorText}>{localServer.error}</div>
+              )}
+
+              {localServer.initialAdminPassword && (
+                <>
+                  <div style={styles.divider} />
+                  <div
+                    style={styles.rowBetween}
+                    data-testid="local-initial-password-box"
+                  >
+                    <span style={styles.muted}>{t.local.initialPasswordLabel}</span>
+                    <div style={styles.row}>
+                      <code style={styles.code}>
+                        {localServer.initialAdminPassword}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="copy-initial-password-btn"
+                        onClick={() =>
+                          copyText("admin-pw", localServer.initialAdminPassword ?? "")
+                        }
+                      >
+                        {copiedKey === "admin-pw"
+                          ? t.banner.copied
+                          : t.local.copyPassword}
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {snapshot.dshRemoteHost?.installed && (
+                <>
+                  <div style={styles.divider} />
+                  <div style={styles.rowBetween} data-testid="dsh-remote-host-bar">
+                    <span style={styles.label}>{t.local.dshRemoteTitle}</span>
+                    {snapshot.dshRemoteHost.loopbackPortAllowed ? (
+                      <span data-testid="dsh-remote-port-allowed-badge">
+                        <Tag tone="success">
+                          {t.local.dshRemotePortAllowed} (:{localCfg.webPort})
+                        </Tag>
+                      </span>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="dsh-remote-allow-port-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(() => api.allowLocalPortInDshRemote())
+                        }
+                      >
+                        {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
+                      </Button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           );
         })()}
       </section>
 
-      {/* 2B. Row Card B: Local Sandboxed Runtime */}
+      {/* 2B. Local Agents */}
       <section style={styles.card} data-testid="local-runtime-card">
         <div style={styles.rowBetween}>
-          <div style={styles.titleGroup}>
-            <h2 style={styles.title}>{t.local.runtimeTitle}</h2>
-            <p style={styles.description}>{t.local.runtimeDesc}</p>
-          </div>
+          <h2 style={styles.title}>{t.local.runtimeTitle}</h2>
           <span data-testid="local-expose-switch">
             <Switch
               checked={localCfg.exposeLocalRuntime}
@@ -1488,7 +1498,17 @@ export function AgentRemoteSettingsPage({
         {localCfg.exposeLocalRuntime && (
           <div style={styles.subPanel} data-testid="local-runtime-details">
             <div style={styles.rowBetween}>
-              <span style={styles.label}>{t.local.detectedAgents}</span>
+              {localServer.agents.length === 0 ? (
+                <span style={styles.tertiary}>{t.local.noAgents}</span>
+              ) : (
+                <div style={styles.row} data-testid="local-agent-badges">
+                  {localServer.agents.map((agent) => (
+                    <Tag key={agent.id} tone="outline">
+                      {agent.name}
+                    </Tag>
+                  ))}
+                </div>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -1500,124 +1520,78 @@ export function AgentRemoteSettingsPage({
                 {t.local.refreshAgents}
               </Button>
             </div>
-            {localServer.agents.length === 0 ? (
-              <span style={styles.tertiary}>{t.local.noAgents}</span>
-            ) : (
-              <div style={styles.row} data-testid="local-agent-badges">
-                {localServer.agents.map((agent) => (
-                  <Tag key={agent.id} tone="outline">
-                    {agent.name}
-                  </Tag>
-                ))}
-              </div>
-            )}
+          </div>
+        )}
+      </section>
 
-            <div style={styles.divider} />
-
-            <div style={styles.rowBetween}>
-              <span style={styles.label}>{t.local.preferSandboxPlacement}</span>
-              <span data-testid="local-sandbox-switch">
-                <Switch
-                  checked={localCfg.preferSandboxPlacement}
-                  disabled={busy}
-                  label={t.local.preferSandboxPlacement}
-                  onChange={(next) =>
-                    void runAction(() =>
-                      api.updateLocalServer({ preferSandboxPlacement: next }),
-                    )
-                  }
-                />
+      {/* 3. Binary Runtime footer ONLY when non-ready/error or custom binaryPath set */}
+      {showBinaryFooter && (
+        <section style={styles.compactCard} data-testid="binary-footer-section">
+          <div style={styles.rowBetween}>
+            <div style={styles.row} data-testid="binary-status-summary">
+              <StateDot state={getBinaryStateDot(binary.state)} />
+              <span style={styles.muted}>
+                {t.binary.title} · v{binary.version} {t.binary.status[binary.state]}
               </span>
             </div>
-
-            <div style={styles.rowBetween}>
-              <span style={styles.label}>{t.local.localTools}</span>
-              <SegmentedControl
-                id="ar-local-tools"
-                label={t.local.localTools}
-                value={localCfg.localTools}
-                disabled={busy}
-                options={[
-                  { value: "client", label: t.local.toolsClient },
-                  { value: "sandbox", label: t.local.localToolsSandbox },
-                ]}
-                onChange={(next) =>
-                  void runAction(() =>
-                    api.updateLocalServer({ localTools: next }),
-                  )
-                }
-              />
-            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="binary-expand-btn"
+              aria-expanded={binaryExpanded}
+              onClick={() => setBinaryExpanded((prev) => !prev)}
+            >
+              {binaryExpanded ? t.binary.collapse : t.binary.expand}
+            </Button>
           </div>
-        )}
-      </section>
 
-      {/* 3. Quiet collapsible Binary Runtime footer row */}
-      <section style={styles.compactCard} data-testid="binary-footer-section">
-        <div style={styles.rowBetween}>
-          <div style={styles.row} data-testid="binary-status-summary">
-            <StateDot state={getBinaryStateDot(binary.state)} />
-            <span style={styles.muted}>
-              {t.binary.title} · v{binary.version} {t.binary.status[binary.state]}
-            </span>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="binary-expand-btn"
-            aria-expanded={binaryExpanded}
-            onClick={() => setBinaryExpanded((prev) => !prev)}
-          >
-            {binaryExpanded ? t.binary.collapse : t.binary.expand}
-          </Button>
-        </div>
-
-        {binaryExpanded && (
-          <div style={styles.subPanel} data-testid="binary-details">
-            {binary.binaryPath && (
-              <div style={styles.rowBetween}>
-                <span style={styles.label}>{t.binary.resolvedPathLabel}</span>
-                <code style={styles.code} data-testid="binary-resolved-path">
-                  {binary.binaryPath}
-                </code>
+          {binaryExpanded && (
+            <div style={styles.subPanel} data-testid="binary-details">
+              {binary.binaryPath && (
+                <div style={styles.rowBetween}>
+                  <span style={styles.label}>{t.binary.resolvedPathLabel}</span>
+                  <code style={styles.code} data-testid="binary-resolved-path">
+                    {binary.binaryPath}
+                  </code>
+                </div>
+              )}
+              <div style={styles.row}>
+                <Input
+                  aria-label={t.binary.customPathLabel}
+                  data-testid="binary-path-input"
+                  style={{ flex: 1, minWidth: "180px" }}
+                  value={binaryPathDraft}
+                  onChange={(e) => setBinaryPathDraft(e.target.value)}
+                  placeholder={t.binary.customPathPlaceholder}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="binary-path-save"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(() => api.setBinaryPath(binaryPathDraft))
+                  }
+                >
+                  {t.binary.savePath}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="binary-recheck-btn"
+                  disabled={busy}
+                  onClick={() => void runAction(() => api.ensureBinary())}
+                >
+                  {t.binary.recheck}
+                </Button>
               </div>
-            )}
-            <div style={styles.row}>
-              <Input
-                aria-label={t.binary.customPathLabel}
-                data-testid="binary-path-input"
-                style={{ flex: 1, minWidth: "180px" }}
-                value={binaryPathDraft}
-                onChange={(e) => setBinaryPathDraft(e.target.value)}
-                placeholder={t.binary.customPathPlaceholder}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="binary-path-save"
-                disabled={busy}
-                onClick={() =>
-                  void runAction(() => api.setBinaryPath(binaryPathDraft))
-                }
-              >
-                {t.binary.savePath}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="binary-recheck-btn"
-                disabled={busy}
-                onClick={() => void runAction(() => api.ensureBinary())}
-              >
-                {t.binary.recheck}
-              </Button>
             </div>
-          </div>
-        )}
-      </section>
+          )}
+        </section>
+      )}
 
       {modalOpen && (
         <RemoteServerModal

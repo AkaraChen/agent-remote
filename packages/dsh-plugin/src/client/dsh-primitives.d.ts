@@ -156,4 +156,5 @@ declare module "@deepseek-ai/dsh-client-ui-primitives/client" {
   export const IconCopyOutlineRegular: ComponentType<DshIconProps>;
   export const IconLinkOutlineRegular: ComponentType<DshIconProps>;
   export const IconCheckOutlineRegular: ComponentType<DshIconProps>;
+  export const IconShieldOutlineRegular: ComponentType<DshIconProps>;
 }

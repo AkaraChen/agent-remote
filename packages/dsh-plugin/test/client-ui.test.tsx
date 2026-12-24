@@ -346,6 +346,7 @@ function createMockDshPrimitives() {
     IconCopyOutlineRegular: makeMockIcon("Copy"),
     IconLinkOutlineRegular: makeMockIcon("Link"),
     IconCheckOutlineRegular: makeMockIcon("Check"),
+    IconShieldOutlineRegular: makeMockIcon("Shield"),
   };
 }
 
@@ -1052,8 +1053,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(registeredSidebarTabs).toHaveLength(1);
       expect(registeredSidebarTabs[0]?.id).toBe("dsh-plugin-agent-remote#sandbox");
       expect(registeredSidebarTabs[0]?.kind).toBe("agent-remote-sandbox");
-      const guide = (registeredSidebarTabs[0]?.guide as Array<{ icon?: React.ComponentType<{ size?: number }> }>)?.[0];
+      const guide = (
+        registeredSidebarTabs[0]?.guide as Array<{
+          icon?: React.ComponentType<{ size?: number }>;
+          title?: () => string;
+          description?: () => string;
+        }>
+      )?.[0];
       expect(typeof guide?.icon).toBe("function");
+      expect(guide?.icon).toBe(mockDshPrimitives.IconShieldOutlineRegular);
+      expect(guide?.title?.()).toBe("沙盒");
+      expect(guide?.description?.()).toBe("隔离文件读写与命令执行");
       expect(React.createElement(guide!.icon!, { size: 26 })).toBeTruthy();
 
       const { createRoot } = await import("react-dom/client");
@@ -1085,7 +1095,12 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(calls).toContain("installAcpAdapter");
       expect(container!.querySelector('[data-testid="acp-adapter-missing-banner"]')).toBeNull();
 
-      // Binary is ready -> no top alert bar, and footer details collapsed by default
+      // Zero explanatory subtitle <p> elements inside settings cards
+      expect(
+        container!.querySelectorAll('[data-testid="agent-remote-settings"] section p').length,
+      ).toBe(0);
+
+      // Binary is ready with custom binaryPath -> no top alert bar, footer visible & collapsed by default
       expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
       expect(container!.querySelector('[data-testid="binary-details"]')).toBeNull();
       expect(
@@ -1104,18 +1119,34 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         "/opt/agent-remote",
       );
 
+      // Clearing custom binaryPath while binary is ready hides binary section completely (0 pixels)
+      const binaryPathInput = container!.querySelector(
+        '[data-testid="binary-path-input"]',
+      ) as HTMLInputElement;
+      await act(async () => {
+        setInputValue(binaryPathInput, "");
+      });
+      const binaryPathSave = container!.querySelector(
+        '[data-testid="binary-path-save"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        binaryPathSave.click();
+      });
+      expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
+
       // 3. Dynamic locale switch ("zh" -> "en")
       await act(async () => {
         activeLocale = "en";
         for (const fn of localeSubscribers) fn();
       });
       expect(
-        container!.querySelector('[data-testid="binary-status-summary"]')?.textContent,
-      ).toContain("Ready");
+        container!.querySelector('[data-testid="remote-servers-section"] h2')?.textContent,
+      ).toBe("Remote Servers");
 
-      // 4. Local Shared Gateway: collapsed when OFF, expands IP/ports/P2P when ON
+      // 4. Local Shared Gateway: collapsed when OFF; when ON running, ports editor collapsed by default
       expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="local-ip-input"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
 
       const localSwitch = container!.querySelector(
@@ -1129,15 +1160,13 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
       expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
-      // Bind interface selector includes Tailscale & LAN options
-      const ipSelect = container!.querySelector(
-        '[data-testid="local-ip-select"]',
-      ) as HTMLSelectElement;
-      expect(ipSelect).toBeTruthy();
-      expect(ipSelect.textContent).toContain("100.100.10.20");
-      expect(ipSelect.textContent).toContain("192.168.1.88");
+      expect(
+        container!.querySelector('[data-testid="local-ports-summary"]')?.textContent,
+      ).toContain("127.0.0.1 · SSH 2222 · Web 3000");
+      // Ports editor is collapsed by default when running
+      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
 
-      // Copy share link button works on running gateway
+      // Copy share link button works immediately on running gateway
       const copyShareBtn = container!.querySelector(
         '[data-testid="copy-share-link-btn"]',
       ) as HTMLButtonElement;
@@ -1149,8 +1178,20 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         "agent-remote://admin@127.0.0.1:2222?fp=SHA256%3Alocalgatewayfp",
       );
 
-      // Apply ports button hidden until draft differs
-      expect(container!.querySelector('[data-testid="local-apply-ports-btn"]')).toBeNull();
+      // Click Edit to expand ports editor -> reveals IP select (with Tailscale & LAN) and port inputs
+      const editPortsBtn = container!.querySelector(
+        '[data-testid="local-edit-ports-toggle"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        editPortsBtn.click();
+      });
+      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeTruthy();
+      const ipSelect = container!.querySelector(
+        '[data-testid="local-ip-select"]',
+      ) as HTMLSelectElement;
+      expect(ipSelect).toBeTruthy();
+      expect(ipSelect.textContent).toContain("100.100.10.20");
+      expect(ipSelect.textContent).toContain("192.168.1.88");
 
       const webPortInput = container!.querySelector(
         '[data-testid="local-web-port-input"]',
@@ -1168,6 +1209,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(calls).toContain(
         'updateLocalServer:{"baseIp":"127.0.0.1","sshPort":2222,"webPort":3100}',
       );
+      // Saving automatically collapses ports editor
+      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
 
       // Host one-click allowLocalPortInDshRemote button inside expanded gateway card
       const allowPortBtn = container!.querySelector(
@@ -1182,7 +1225,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
       ).toBeTruthy();
 
-      // 5. Local Sandboxed Runtime: collapsed when OFF, expands & auto-saves on change when ON
+      // 5. Local Agents: collapsed when OFF, expands ONLY detected agent badges + Refresh (no sandbox/tools controls)
       expect(container!.querySelector('[data-testid="local-runtime-details"]')).toBeNull();
       const exposeSwitch = container!.querySelector(
         '[data-testid="local-expose-switch"] button[role="switch"]',
@@ -1195,14 +1238,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         '[data-testid="local-agent-badges"] [data-dsh-primitive="Tag"]',
       );
       expect(localAgentTag?.getAttribute("data-tone")).toBe("outline");
-      const toolsSandboxTab = container!.querySelector(
-        "#ar-local-tools-sandbox",
-      ) as HTMLButtonElement;
-      expect(toolsSandboxTab).toBeTruthy();
-      await act(async () => {
-        toolsSandboxTab.click();
-      });
-      expect(calls).toContain('updateLocalServer:{"localTools":"sandbox"}');
+      expect(container!.querySelector('[data-testid="local-sandbox-switch"]')).toBeNull();
+      expect(container!.querySelector("#ar-local-tools-sandbox")).toBeNull();
 
       // 6. Fingerprint mismatch prompt & explicit Trust New Fingerprint
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
@@ -1215,7 +1252,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(calls).toContain("probeRemoteServer:gpu-1:true");
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeNull();
 
-      // 7. Add Remote Server native Modal: advanced options collapsed by default, P2P SegmentedControl & Escape close
+      // 7. Add Remote Server 3-field Modal: name/tools/placement collapsed, auth mode toggled inline, P2P SegmentedControl & Escape close
       const addBtn = container!.querySelector(
         '[data-testid="add-remote-server-btn"]',
       ) as HTMLButtonElement;
@@ -1225,8 +1262,25 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeNull();
+      expect(container!.querySelector("#ar-remote-auth-password")).toBeNull();
 
-      // Expand advanced options
+      // Inline auth mode toggle switches between password and SSH key in-place
+      expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeTruthy();
+      const authToggleBtn = container!.querySelector(
+        '[data-testid="remote-auth-mode-toggle"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        authToggleBtn.click();
+      });
+      expect(container!.querySelector('[data-testid="remote-input-identity"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeNull();
+      await act(async () => {
+        authToggleBtn.click();
+      });
+      expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeTruthy();
+
+      // Expand advanced options -> reveals optional Name + tools + placement
       const advToggle = container!.querySelector(
         '[data-testid="remote-advanced-toggle"]',
       ) as HTMLButtonElement;
@@ -1234,6 +1288,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         advToggle.click();
       });
       expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeTruthy();
 
       // Switch to P2P transport via SegmentedControl
       const p2pTab = container!.querySelector(
@@ -1323,11 +1378,19 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         );
       });
 
-      const pill = container!.querySelector('[data-testid="sandbox-pill"]')!;
+      const pill = container!.querySelector('[data-testid="sandbox-pill"]') as HTMLElement;
       expect(pill).toBeTruthy();
       expect(pill.getAttribute("data-enabled")).toBe("false");
+      expect(pill.style.borderRadius).toBe("var(--dsw-radius-sm, 6px)");
+      expect(pill.style.background).toBe("transparent");
+      expect(pill.style.color).toBe("var(--dsw-alias-label-secondary)");
+      expect(pill.querySelector('[data-dsh-icon="Shield"]')).toBeTruthy();
+      expect(pill.querySelector('[data-dsh-primitive="StateDot"]')).toBeNull();
+      expect(pill.textContent?.trim()).toBe("Sandbox");
+      // Progressive disclosure: OFF state hides chevron & Menu completely
+      expect(container!.querySelector('[data-testid="sandbox-pill-menu-trigger"]')).toBeNull();
 
-      // Click left half of capsule to toggle sandbox ON
+      // Click main button to toggle sandbox ON -> chevron appears, clean "Sandbox" with native business tokens
       const pillToggle = container!.querySelector(
         '[data-testid="sandbox-pill-toggle"]',
       ) as HTMLButtonElement;
@@ -1335,23 +1398,28 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         pillToggle.click();
       });
       expect(pill.getAttribute("data-enabled")).toBe("true");
-      expect(pill.textContent).toContain("Offline");
+      expect(pill.style.color).toBe("var(--dsw-alias-state-business-primary)");
+      expect(pill.style.background).toBe("var(--dsw-alias-state-business-tertiary)");
+      expect(pill.querySelector('[data-dsh-primitive="StateDot"]')).toBeNull();
+      expect(pill.textContent?.trim()).toBe("Sandbox");
 
-      // Open right-half menu and check disabled public-only (slirp4netns) + open sidebar panel
+      // Open pull-up menu when !canPublicOnly: ONLY "open-sandbox-panel" (no disabled toggle-network, no raw error stack)
       const menuTrigger = container!.querySelector(
         '[data-testid="sandbox-pill-menu-trigger"]',
       ) as HTMLButtonElement;
+      expect(menuTrigger).toBeTruthy();
       expect(menuTrigger.getAttribute("aria-haspopup")).toBe("menu");
       expect(menuTrigger.getAttribute("aria-expanded")).toBe("false");
       await act(async () => {
         menuTrigger.click();
       });
       expect(menuTrigger.getAttribute("aria-expanded")).toBe("true");
-      const publicOnlyItem = container!.querySelector(
-        '[data-menu-id="policy-public-only"]',
-      ) as HTMLButtonElement;
-      expect(publicOnlyItem.disabled).toBe(true);
-      expect(publicOnlyItem.textContent).toContain("slirp4netns");
+      const menuContent = container!.querySelector('[data-testid="mock-menu-content"]')!;
+      const menuItemIds = [...menuContent.querySelectorAll('[role="menuitem"]')].map((el) =>
+        el.getAttribute("data-menu-id"),
+      );
+      expect(menuItemIds).toEqual(["open-sandbox-panel"]);
+      expect(menuContent.textContent).not.toContain("slirp4netns");
 
       const openPanelItem = container!.querySelector(
         '[data-menu-id="open-sandbox-panel"]',
@@ -1363,26 +1431,47 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         { kind: "agent-remote-sandbox", target: { paneId: "right-pane-1" } },
       ]);
 
-      // Right sidebar panel displays Bubblewrap tag, workspace, protection summary, and activity feed
+      // Right sidebar panel: flat layout, no Bubblewrap tag, no workspace, no protection summary, no !canPublicOnly notice, no network row
       const sidebarPanel = container!.querySelector('[data-testid="sandbox-sidebar-panel"]')!;
       expect(sidebarPanel).toBeTruthy();
-      expect(sidebarPanel.textContent).toContain("Bubblewrap");
-      expect(
-        container!.querySelector('[data-testid="sandbox-workspace-path"]')?.textContent,
-      ).toBe("/workspace/demo");
-      expect(
-        container!.querySelector('[data-testid="sandbox-audit-item-sandbox_bash"]'),
-      ).toBeTruthy();
+      expect(sidebarPanel.textContent).not.toContain("Bubblewrap");
+      expect(sidebarPanel.textContent).not.toContain("slirp4netns");
+      expect(container!.querySelector('[data-testid="sandbox-backend-tag"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-protection-summary"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-workspace-path"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-public-only-hint"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-network-row"]')).toBeNull();
+      expect(sidebarPanel.querySelector('[data-dsh-primitive="Tag"]')).toBeNull();
 
-      // Clear audit log button
+      const auditItem = container!.querySelector(
+        '[data-testid="sandbox-audit-item-sandbox_bash"]',
+      )!;
+      expect(auditItem).toBeTruthy();
+      expect(auditItem.textContent).toContain("bash");
+      expect(auditItem.textContent).not.toContain("sandbox_bash");
+      expect(
+        auditItem.querySelector('[data-dsh-primitive="StateDot"]')?.getAttribute("data-size"),
+      ).toBe("6");
+
+      // Clear audit log -> shows empty state while enabled
       const clearAuditBtn = container!.querySelector(
         '[data-testid="sandbox-clear-audit-btn"]',
       ) as HTMLButtonElement;
+      expect(clearAuditBtn).toBeTruthy();
       await act(async () => {
         clearAuditBtn.click();
       });
       expect(calls).toContain("clearSessionSandboxAudit:sess-ui-1");
       expect(container!.querySelector('[data-testid="sandbox-activity-empty"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="sandbox-clear-audit-btn"]')).toBeNull();
+
+      // Turn sandbox OFF when auditEvents is empty -> chevron disappears AND sidebar renders nothing below row 1
+      await act(async () => {
+        pillToggle.click();
+      });
+      expect(pill.getAttribute("data-enabled")).toBe("false");
+      expect(container!.querySelector('[data-testid="sandbox-pill-menu-trigger"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-activity-section"]')).toBeNull();
 
       // 10. Unload via returned cleanup disposes slots + sidebar tab + Typert remote
       await applyCleanup();
@@ -1396,5 +1485,218 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     } finally {
       console.error = origError;
     }
+  });
+
+  it("shows Allow network toggle when canEnforcePublicOnlyNetwork=true, hides P2P transport when unavailable, and filters dsh from local ACP entries", async () => {
+    const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
+    const { SandboxSidebarPanel } = await import("../src/client/sandbox-sidebar.tsx");
+    const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
+    const { buildManagedAcpEntries } = await import("../src/host/acp-sync.ts");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+
+    expect(DEFAULT_LOCAL_SERVER_CONFIG.preferSandboxPlacement).toBe(true);
+
+    const entries = buildManagedAcpEntries({
+      binaryPath: "/opt/agent-remote",
+      localConfig: { ...DEFAULT_LOCAL_SERVER_CONFIG, exposeLocalRuntime: true },
+      localState: {
+        status: "stopped",
+        pid: null,
+        webUrl: null,
+        sshAddress: null,
+        sshFingerprint: null,
+        initialAdminPassword: null,
+        error: null,
+        sandboxAvailable: true,
+        agents: [
+          {
+            id: "dsh",
+            name: "DSH",
+            via: "executable",
+            version: "0.3.0",
+            agentPlacement: ["inside", "outside"],
+          },
+          {
+            id: "claude",
+            name: "Claude Code",
+            via: "executable",
+            version: "2.0.0",
+            agentPlacement: ["inside", "outside"],
+          },
+        ],
+      },
+      localDataDir: "/tmp/ar-data",
+      remoteCards: [],
+      getCardClientConfigPath: (id) => `/tmp/${id}.json`,
+    });
+    expect(Object.keys(entries)).toEqual(["ar-local-claude"]);
+
+    let sandboxState: SessionSandboxState = {
+      sessionId: "sess-net-1",
+      enabled: true,
+      networkMode: "public-only",
+      effectiveNetworkMode: "public-only",
+      workspacePath: "/workspace/demo",
+      workerStatus: "idle",
+      workerError: null,
+      backend: "bubblewrap",
+      canEnforceNoneNetwork: true,
+      canEnforcePublicOnlyNetwork: true,
+      publicOnlyUnavailableReason: null,
+      auditEvents: [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    const mockApi: AgentRemoteRpcApi = {
+      async getState() {
+        return {
+          settings: {
+            localServer: { ...DEFAULT_LOCAL_SERVER_CONFIG, enabled: false, exposeLocalRuntime: false },
+            remoteServers: [],
+          },
+          binary: {
+            state: "ready",
+            binaryPath: "/cache/agent-remote",
+            version: "0.1.0",
+            source: "cache",
+            downloadedBytes: 100,
+            totalBytes: 100,
+            percent: 100,
+            error: null,
+          },
+          localServer: {
+            status: "stopped",
+            pid: null,
+            webUrl: null,
+            sshAddress: null,
+            sshFingerprint: null,
+            initialAdminPassword: null,
+            error: null,
+            agents: [],
+            sandboxAvailable: true,
+          },
+          acpAdapterInstalled: true,
+          syncedEntryIds: [],
+          dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+          dshRemoteClient: { available: false },
+          networkInterfaces: [],
+          sandboxCapabilities: {
+            canEnforceNoneNetwork: true,
+            canEnforcePublicOnlyNetwork: true,
+          },
+        };
+      },
+      async setBinaryPath() {
+        return this.getState();
+      },
+      async ensureBinary() {
+        return this.getState();
+      },
+      async updateLocalServer() {
+        return this.getState();
+      },
+      async probeLocalAgents() {
+        return this.getState();
+      },
+      async saveRemoteServer() {
+        return this.getState();
+      },
+      async deleteRemoteServer() {
+        return this.getState();
+      },
+      async toggleRemoteServer() {
+        return this.getState();
+      },
+      async probeRemoteServer() {
+        return this.getState();
+      },
+      async allowLocalPortInDshRemote() {
+        return this.getState();
+      },
+      async listDshRemoteDevices() {
+        return [];
+      },
+      async installAcpAdapter() {
+        return this.getState();
+      },
+      async getSessionSandbox() {
+        return structuredClone(sandboxState);
+      },
+      async setSessionSandbox(_sessionId, patch) {
+        const nextMode = patch.networkMode ?? sandboxState.networkMode;
+        sandboxState = {
+          ...sandboxState,
+          enabled: patch.enabled ?? sandboxState.enabled,
+          networkMode: nextMode,
+          effectiveNetworkMode: nextMode,
+        };
+        return structuredClone(sandboxState);
+      },
+      async clearSessionSandboxAudit() {
+        return structuredClone(sandboxState);
+      },
+    };
+
+    const { createRoot } = await import("react-dom/client");
+    root = createRoot(container!);
+
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          "div",
+          null,
+          React.createElement(SandboxPill, {
+            api: mockApi,
+            sessionId: "sess-net-1",
+            locale: "zh",
+          }),
+          React.createElement(SandboxSidebarPanel, {
+            api: mockApi,
+            sessionId: "sess-net-1",
+            locale: "zh",
+          }),
+          React.createElement(AgentRemoteSettingsPage, {
+            api: mockApi,
+            locale: "zh",
+          }),
+        ),
+      );
+    });
+
+    // Binary ready + no custom binaryPath -> completely hidden
+    expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeNull();
+
+    // Open add server modal with dshRemoteClient.available=false -> no transport SegmentedControl
+    const addBtn = container!.querySelector(
+      '[data-testid="add-remote-server-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      addBtn.click();
+    });
+    expect(container!.querySelector('[data-testid="remote-transport-section"]')).toBeNull();
+
+    // SandboxPill menu includes toggle-network + open-sandbox-panel when canPublicOnly=true
+    const menuTrigger = container!.querySelector(
+      '[data-testid="sandbox-pill-menu-trigger"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      menuTrigger.click();
+    });
+    const menuItemIds = [
+      ...container!.querySelectorAll('[data-testid="mock-menu-content"] [role="menuitem"]'),
+    ].map((el) => el.getAttribute("data-menu-id"));
+    expect(menuItemIds).toEqual(["toggle-network", "open-sandbox-panel"]);
+
+    // Sidebar renders Allow network switch when enabled && canPublicOnly
+    const netSwitch = container!.querySelector(
+      '[data-testid="sandbox-network-switch"] button[role="switch"]',
+    ) as HTMLButtonElement;
+    expect(netSwitch).toBeTruthy();
+    expect(netSwitch.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      netSwitch.click();
+    });
+    expect(netSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(sandboxState.effectiveNetworkMode).toBe("none");
   });
 });
