@@ -696,6 +696,34 @@ const probeCommand = defineCommand({
   },
 });
 
+const netInterfacesCommand = defineCommand({
+  meta: {
+    name: "net-interfaces",
+    description: "Probe host network interfaces and Tailscale IPv4 addresses",
+  },
+  args: {
+    json: {
+      type: "boolean",
+      description: "Output a single clean JSON line on stdout",
+      default: false,
+    },
+  },
+  async run({ args }) {
+    const { probeNetworkInterfaces } = await import("../network/interfaces.ts");
+    const result = await probeNetworkInterfaces();
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      return;
+    }
+    for (const iface of result.interfaces) {
+      const dnsSuffix = iface.magicDnsName ? ` [${iface.magicDnsName}]` : "";
+      process.stdout.write(
+        `  - [${iface.kind}] ${iface.address} (${iface.interfaceName})${dnsSuffix} — ${iface.label}\n`,
+      );
+    }
+  },
+});
+
 export const mainCommand = defineCommand({
   meta: {
     name: "agent-remote",
@@ -711,6 +739,7 @@ export const mainCommand = defineCommand({
     agents: agentsCommand,
     "remote-agents": remoteAgentsCommand,
     probe: probeCommand,
+    "net-interfaces": netInterfacesCommand,
   },
   async run({ args }) {
     // 1:1 compatibility with `acpc add ... agent-remote --host ... --user ... --agent ...`
@@ -727,6 +756,14 @@ if (import.meta.main) {
     await ensureKoffiAddonExtracted();
     const { runHiddenSandboxExec } = await import("../engine/sandbox-exec-runner.ts");
     const exitCode = await runHiddenSandboxExec(process.argv.slice(3));
+    process.exit(exitCode);
+  }
+
+  if (internalCmd === "__sandbox-worker") {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
+    const { runHiddenSandboxWorker } = await import("./sandbox-worker.ts");
+    const exitCode = await runHiddenSandboxWorker(process.argv.slice(3));
     process.exit(exitCode);
   }
 
