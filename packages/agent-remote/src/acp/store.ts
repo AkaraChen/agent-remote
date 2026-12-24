@@ -11,6 +11,8 @@ export interface StoredAcpSessionRow {
   title: string | null;
   placement: string;
   nativeSessionId: string | null;
+  model: string | null;
+  effort: string | null;
   status: string;
   createdAt: Date;
   updatedAt: Date;
@@ -26,6 +28,8 @@ export function createAcpSession(
     placement: AgentPlacement;
     title?: string | null;
     nativeSessionId?: string | null;
+    model?: string | null;
+    effort?: string | null;
   },
 ): StoredAcpSessionRow {
   const now = new Date();
@@ -38,6 +42,8 @@ export function createAcpSession(
       placement: input.placement,
       title: input.title ?? null,
       nativeSessionId: input.nativeSessionId ?? null,
+      model: input.model ?? null,
+      effort: input.effort ?? null,
       status: "active",
       createdAt: now,
       updatedAt: now,
@@ -52,6 +58,8 @@ export function createAcpSession(
     title: input.title ?? null,
     placement: input.placement,
     nativeSessionId: input.nativeSessionId ?? null,
+    model: input.model ?? null,
+    effort: input.effort ?? null,
     status: "active",
     createdAt: now,
     updatedAt: now,
@@ -63,6 +71,8 @@ export function updateAcpSession(
   sessionId: string,
   patch: {
     nativeSessionId?: string | null;
+    model?: string | null;
+    effort?: string | null;
     title?: string | null;
     status?: string;
   },
@@ -70,6 +80,8 @@ export function updateAcpSession(
   db.update(acpSessions)
     .set({
       ...(patch.nativeSessionId !== undefined ? { nativeSessionId: patch.nativeSessionId } : {}),
+      ...(patch.model !== undefined ? { model: patch.model } : {}),
+      ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       updatedAt: new Date(),

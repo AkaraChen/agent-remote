@@ -117,10 +117,13 @@ export function buildOarSessionOptions(params: {
   mcpEndpoint?: { url: string; token: string };
   tokenFileDir?: string;
   resumeNativeSessionId?: string;
+  model?: string;
+  effort?: string;
   env?: Record<string, string | null>;
 }): SessionOptions {
   const caps = installedSessionCapabilities(params.runtime, params.installation);
   const refused = caps.refusedSessionOptions ?? {};
+  const refusedAny = refused as Readonly<Record<string, string | undefined>>;
 
   let mcpServers: McpServer[] | undefined;
   if (params.mcpEndpoint) {
@@ -137,9 +140,14 @@ export function buildOarSessionOptions(params: {
     }
   }
 
+  const hasEffort = !refusedAny.effort && Boolean(params.effort);
+
   return {
     cwd: params.cwd,
     ...(params.resumeNativeSessionId ? { resume: params.resumeNativeSessionId } : {}),
+    ...(!refusedAny.model && params.model ? { model: params.model } : {}),
+    ...(hasEffort ? { effort: params.effort } : {}),
+    ...(hasEffort && !refused.effortFallback ? { effortFallback: "any" as const } : {}),
     ...(mcpServers ? { mcpServers } : {}),
     ...(!refused.disallowedTools && mcpServers
       ? { disallowedTools: [...CONFLICTING_BUILTIN_TOOLS] }

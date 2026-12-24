@@ -12,6 +12,7 @@ import {
   type AgentContext,
   type ContentBlock,
   type PermissionOption,
+  type SessionConfigSelectOptions,
   type SessionUpdate,
   type StopReason,
   type ToolKind,
@@ -19,6 +20,7 @@ import {
 import {
   defaultRuntimes,
   type AvailableInstallation,
+  type ModelEntry,
   type Runtime,
   type Session as OarSession,
 } from "@botiverse/oar";
@@ -59,6 +61,13 @@ import {
 import { assertPlacementAllowed } from "../sandbox/index.ts";
 import { serveWorkspaceMcp, type AuthorizeToolCallFn } from "../tools/index.ts";
 import { assertSafeClientWorkspaceCwd } from "../tools/workspace-path.ts";
+import {
+  MODEL_CONFIG_ID,
+  REASONING_EFFORT_CONFIG_ID,
+  buildSessionConfigOptions,
+  discoverRuntimeModels,
+  resolveEffectiveOarModelAndEffort,
+} from "./model-catalog.ts";
 import {
   appendAcpSessionEvent,
   createAcpSession,
@@ -109,7 +118,13 @@ export interface AcpGatewayOptions {
 interface ActiveManagedSession {
   readonly sessionId: string;
   readonly cwd: string;
-  oarSession: OarSession;
+  readonly workspaceRoot: string;
+  readonly effectiveInstallation: AvailableInstallation;
+  readonly mcpEndpoint?: { url: string; token: string };
+  readonly extraEnv?: Record<string, string | null>;
+  oarSession: OarSession | null;
+  oarDirty: boolean;
+  pendingResumeNativeSessionId?: string;
   unsubscribeEvents: () => void;
   unsubscribeRawEvents: () => void;
   clientMcpBridge?: ClientMcpBridge;
@@ -118,11 +133,31 @@ interface ActiveManagedSession {
   proxyToken?: string;
   sessionTempDir?: string;
   clientStubDir?: string;
+  usableModels: readonly ModelEntry[];
+  selectedModel?: string;
+  selectedEffort?: string;
+  hasCompletedTurn: boolean;
   nextSeq: number;
   allowedAlwaysTools: Set<string>;
   activeTurnAbort: AbortController | null;
   pendingUpdates: Promise<void>;
   disposed: boolean;
+}
+
+function isValidSelectOptionValue(
+  options: SessionConfigSelectOptions,
+  value: string,
+): boolean {
+  for (const item of options) {
+    if ("options" in item && Array.isArray(item.options)) {
+      if (item.options.some((opt) => opt.value === value)) {
+        return true;
+      }
+    } else if ("value" in item && item.value === value) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function extractPromptText(blocks: readonly ContentBlock[]): string {
@@ -287,11 +322,15 @@ export async function serveAcpOverChannel(
 
     managed.clientMcpBridge?.abortInFlight();
 
-    try {
-      await managed.oarSession.abort().catch(() => {});
-      await managed.oarSession.dispose().catch(() => {});
-    } catch {
-      // Best-effort OAR disposal
+    const activeOar = managed.oarSession;
+    managed.oarSession = null;
+    if (activeOar) {
+      try {
+        await activeOar.abort().catch(() => {});
+        await activeOar.dispose().catch(() => {});
+      } catch {
+        // Best-effort OAR disposal
+      }
     }
 
     if (managed.clientMcpBridge) {
@@ -403,11 +442,254 @@ export async function serveAcpOverChannel(
     };
   };
 
-  const openManagedOarSession = async (params: {
+  const attachOarSessionListeners = (
+    managed: ActiveManagedSession,
+    oarSession: OarSession,
+    client: AgentContext,
+  ): void => {
+    managed.unsubscribeEvents = oarSession.events((event) => {
+      const updates = translateOarEventToAcpUpdates(event);
+      for (const update of updates) {
+        persistAndSendUpdate(managed, client, update);
+      }
+    });
+
+    // Route native OAR `approvals: "host"` toApp requests to ACP `session/request_permission`.
+    managed.unsubscribeRawEvents = oarSession.rawEvents((record) => {
+      if (
+        record.kind === "request" &&
+        record.direction === "toApp" &&
+        record.body.kind === "native" &&
+        oarSession.answerApproval
+      ) {
+        const prompt = approvalOf(record.body.type, record.body.native);
+        if (!prompt) return;
+
+        void (async () => {
+          try {
+            const acpOptions: PermissionOption[] =
+              prompt.options.length > 0
+                ? prompt.options.map((opt) => ({
+                    optionId: opt.optionId,
+                    name: opt.label ?? opt.optionId,
+                    kind:
+                      opt.kind === "allow_once" ||
+                      opt.kind === "allow_always" ||
+                      opt.kind === "reject_once" ||
+                      opt.kind === "reject_always"
+                        ? opt.kind
+                        : "allow_once",
+                  }))
+                : buildDefaultPermissionOptions();
+
+            const res = await client.request("session/request_permission", {
+              sessionId: managed.sessionId,
+              toolCall: {
+                toolCallId: prompt.action.toolCallId ?? record.id,
+                title: prompt.action.title ?? prompt.action.toolName ?? "Approval required",
+                name: prompt.action.toolName ?? null,
+                kind: toolKindForName(prompt.action.toolName ?? ""),
+                status: "pending",
+                rawInput: prompt.action.input,
+              },
+              options: acpOptions,
+            });
+
+            if (res.outcome.outcome === "cancelled") {
+              await oarSession.answerApproval?.(record.id, { kind: "cancel" });
+            } else {
+              const chosen = res.outcome.optionId;
+              const matched = prompt.options.find((o) => o.optionId === chosen);
+              if (matched) {
+                await oarSession.answerApproval?.(record.id, {
+                  kind: "option",
+                  optionId: matched.optionId,
+                });
+              } else if (chosen === "allow_once" || chosen === "allow_always") {
+                await oarSession.answerApproval?.(record.id, { kind: "allow_once" });
+              } else {
+                await oarSession.answerApproval?.(record.id, {
+                  kind: "reject",
+                  reason: "Rejected by user",
+                });
+              }
+            }
+          } catch {
+            await oarSession.answerApproval?.(record.id, { kind: "cancel" }).catch(() => {});
+          }
+        })();
+      }
+    });
+  };
+
+  const validateLocalClientCwd = (sessionCwd: string): string => {
+    const targetCwd = path.resolve(sessionCwd);
+    if (!options.localMode || options.execCommand.tools !== "client") {
+      return targetCwd;
+    }
+    try {
+      assertSafeClientWorkspaceCwd(targetCwd, options.localMode.allowHome);
+    } catch (err) {
+      throw RequestError.invalidParams(
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(targetCwd);
+    } catch {
+      throw RequestError.invalidParams(
+        `Workspace directory does not exist: "${targetCwd}"`,
+      );
+    }
+    if (!stat.isDirectory()) {
+      throw RequestError.invalidParams(
+        `Workspace path is not a directory: "${targetCwd}"`,
+      );
+    }
+    return targetCwd;
+  };
+
+  const discoverModelsForCwd = async (sessionCwd: string): Promise<readonly ModelEntry[]> => {
+    let listingCwd: string;
+    if (options.localMode && options.execCommand.tools === "client") {
+      listingCwd = validateLocalClientCwd(sessionCwd);
+    } else {
+      listingCwd = options.dataDir;
+    }
+    return discoverRuntimeModels({
+      runtime: admission.runtime,
+      installation: admission.installation,
+      agentId: options.execCommand.agentId,
+      placement: options.execCommand.placement,
+      cwd: listingCwd,
+      dataDir: options.dataDir,
+      useDiskCache: Boolean(options.localMode),
+    });
+  };
+
+  const isEffortOpenError = (err: unknown): boolean => {
+    if (err && typeof err === "object" && "option" in err && err.option === "effort") {
+      return true;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return /\beffort\b/i.test(msg);
+  };
+
+  const openOarSessionWithFallbacks = async (params: {
+    managed: ActiveManagedSession;
+    model?: string;
+    effort?: string;
+    resumeNativeSessionId?: string;
+  }): Promise<OarSession> => {
+    const { managed, model, effort, resumeNativeSessionId } = params;
+    const baseOpts = {
+      cwd: managed.workspaceRoot,
+      runtime: admission.runtime,
+      installation: managed.effectiveInstallation,
+      mcpEndpoint: managed.mcpEndpoint,
+      tokenFileDir: managed.sessionTempDir,
+      env: managed.extraEnv,
+      model,
+    };
+
+    const tryOpen = (opts: { resume?: string; effort?: string }) =>
+      admission.runtime.session(
+        managed.effectiveInstallation,
+        buildOarSessionOptions({
+          ...baseOpts,
+          ...(opts.resume ? { resumeNativeSessionId: opts.resume } : {}),
+          ...(opts.effort ? { effort: opts.effort } : {}),
+        }),
+      );
+
+    try {
+      return await tryOpen({ resume: resumeNativeSessionId, effort });
+    } catch (firstErr) {
+      if (resumeNativeSessionId) {
+        // If failure looks like an effort refusal on a valid resume, preserve resume
+        // and drop effort first; otherwise try a fresh session preserving effort first.
+        if (effort && isEffortOpenError(firstErr)) {
+          try {
+            return await tryOpen({ resume: resumeNativeSessionId });
+          } catch {
+            return await tryOpen({});
+          }
+        }
+        try {
+          return await tryOpen({ effort });
+        } catch (freshErr) {
+          if (effort) {
+            return await tryOpen({});
+          }
+          throw freshErr;
+        }
+      }
+      if (effort) {
+        return await tryOpen({});
+      }
+      throw firstErr;
+    }
+  };
+
+  const ensureLiveOarSession = async (
+    managed: ActiveManagedSession,
+    client: AgentContext,
+  ): Promise<OarSession> => {
+    if (managed.oarSession !== null && !managed.oarDirty) {
+      return managed.oarSession;
+    }
+
+    const oldSession = managed.oarSession;
+    const oldNativeId = oldSession?.id;
+    if (oldSession) {
+      managed.unsubscribeEvents();
+      managed.unsubscribeRawEvents();
+      managed.unsubscribeEvents = () => {};
+      managed.unsubscribeRawEvents = () => {};
+      managed.oarSession = null;
+      await oldSession.dispose().catch(() => {});
+    }
+
+    const effective = resolveEffectiveOarModelAndEffort({
+      usableModels: managed.usableModels,
+      selectedModel: managed.selectedModel,
+      selectedEffort: managed.selectedEffort,
+    });
+
+    const resumeNativeSessionId = managed.hasCompletedTurn
+      ? (oldNativeId ?? managed.pendingResumeNativeSessionId)
+      : managed.pendingResumeNativeSessionId;
+
+    const nextOarSession = await openOarSessionWithFallbacks({
+      managed,
+      model: effective.model,
+      effort: effective.effort,
+      resumeNativeSessionId,
+    });
+
+    managed.oarSession = nextOarSession;
+    managed.oarDirty = false;
+    managed.pendingResumeNativeSessionId = undefined;
+    attachOarSessionListeners(managed, nextOarSession, client);
+
+    updateAcpSession(options.db, managed.sessionId, {
+      nativeSessionId: nextOarSession.id,
+    });
+
+    return nextOarSession;
+  };
+
+  const prepareManagedSession = async (params: {
     sessionId: string;
     sessionCwd: string;
     client: AgentContext;
     resumeNativeSessionId?: string;
+    usableModels: readonly ModelEntry[];
+    selectedModel?: string;
+    selectedEffort?: string;
+    hasCompletedTurn: boolean;
     initialNextSeq: number;
   }): Promise<ActiveManagedSession> => {
     const allowedAlwaysTools = new Set<string>();
@@ -632,40 +914,16 @@ export async function serveAcpOverChannel(
         }
       }
 
-      const oarOptions = buildOarSessionOptions({
-        cwd: workspaceRoot,
-        runtime: admission.runtime,
-        installation: effectiveInstallation,
-        mcpEndpoint,
-        tokenFileDir: sessionTempDir,
-        resumeNativeSessionId: params.resumeNativeSessionId,
-        env: extraEnv,
-      });
-
-      let oarSession: OarSession;
-      try {
-        oarSession = await admission.runtime.session(effectiveInstallation, oarOptions);
-      } catch (err) {
-        if (params.resumeNativeSessionId) {
-          // Fallback: if runtime cannot resume nativeSessionId, open a fresh runtime session
-          const freshOptions = buildOarSessionOptions({
-            cwd: workspaceRoot,
-            runtime: admission.runtime,
-            installation: effectiveInstallation,
-            mcpEndpoint,
-            tokenFileDir: sessionTempDir,
-            env: extraEnv,
-          });
-          oarSession = await admission.runtime.session(effectiveInstallation, freshOptions);
-        } else {
-          throw err;
-        }
-      }
-
       const managed: ActiveManagedSession = {
         sessionId: params.sessionId,
         cwd: params.sessionCwd,
-        oarSession,
+        workspaceRoot,
+        effectiveInstallation,
+        mcpEndpoint,
+        extraEnv,
+        oarSession: null,
+        oarDirty: true,
+        pendingResumeNativeSessionId: params.resumeNativeSessionId,
         unsubscribeEvents: () => {},
         unsubscribeRawEvents: () => {},
         clientMcpBridge,
@@ -674,86 +932,16 @@ export async function serveAcpOverChannel(
         proxyToken,
         sessionTempDir,
         clientStubDir,
+        usableModels: params.usableModels,
+        selectedModel: params.selectedModel,
+        selectedEffort: params.selectedEffort,
+        hasCompletedTurn: params.hasCompletedTurn,
         nextSeq: params.initialNextSeq,
         allowedAlwaysTools,
         activeTurnAbort: null,
         pendingUpdates: Promise.resolve(),
         disposed: false,
       };
-
-      managed.unsubscribeEvents = oarSession.events((event) => {
-        const updates = translateOarEventToAcpUpdates(event);
-        for (const update of updates) {
-          persistAndSendUpdate(managed, params.client, update);
-        }
-      });
-
-      // Route native OAR `approvals: "host"` toApp requests to ACP `session/request_permission`.
-      managed.unsubscribeRawEvents = oarSession.rawEvents((record) => {
-        if (
-          record.kind === "request" &&
-          record.direction === "toApp" &&
-          record.body.kind === "native" &&
-          oarSession.answerApproval
-        ) {
-          const prompt = approvalOf(record.body.type, record.body.native);
-          if (!prompt) return;
-
-          void (async () => {
-            try {
-              const acpOptions: PermissionOption[] =
-                prompt.options.length > 0
-                  ? prompt.options.map((opt) => ({
-                      optionId: opt.optionId,
-                      name: opt.label ?? opt.optionId,
-                      kind:
-                        opt.kind === "allow_once" ||
-                        opt.kind === "allow_always" ||
-                        opt.kind === "reject_once" ||
-                        opt.kind === "reject_always"
-                          ? opt.kind
-                          : "allow_once",
-                    }))
-                  : buildDefaultPermissionOptions();
-
-              const res = await params.client.request("session/request_permission", {
-                sessionId: params.sessionId,
-                toolCall: {
-                  toolCallId: prompt.action.toolCallId ?? record.id,
-                  title: prompt.action.title ?? prompt.action.toolName ?? "Approval required",
-                  name: prompt.action.toolName ?? null,
-                  kind: toolKindForName(prompt.action.toolName ?? ""),
-                  status: "pending",
-                  rawInput: prompt.action.input,
-                },
-                options: acpOptions,
-              });
-
-              if (res.outcome.outcome === "cancelled") {
-                await oarSession.answerApproval?.(record.id, { kind: "cancel" });
-              } else {
-                const chosen = res.outcome.optionId;
-                const matched = prompt.options.find((o) => o.optionId === chosen);
-                if (matched) {
-                  await oarSession.answerApproval?.(record.id, {
-                    kind: "option",
-                    optionId: matched.optionId,
-                  });
-                } else if (chosen === "allow_once" || chosen === "allow_always") {
-                  await oarSession.answerApproval?.(record.id, { kind: "allow_once" });
-                } else {
-                  await oarSession.answerApproval?.(record.id, {
-                    kind: "reject",
-                    reason: "Rejected by user",
-                  });
-                }
-              }
-            } catch {
-              await oarSession.answerApproval?.(record.id, { kind: "cancel" }).catch(() => {});
-            }
-          })();
-        }
-      });
 
       managedSessions.set(params.sessionId, managed);
       return managed;
@@ -791,33 +979,138 @@ export async function serveAcpOverChannel(
       const sessionId = crypto.randomUUID();
       const sessionCwd = params.cwd || options.execCommand.cwd || process.cwd();
 
+      // Validate local workspace cwd BEFORE listModels or DB writes so unsafe
+      // paths ($HOME, /) never invoke runtime.listModels or leave dirty rows.
+      if (options.localMode && options.execCommand.tools === "client") {
+        validateLocalClientCwd(sessionCwd);
+      }
+
+      const usableModels = await discoverModelsForCwd(sessionCwd);
+      const builtConfig = buildSessionConfigOptions({ usableModels });
+
       createAcpSession(options.db, {
         id: sessionId,
         userId: options.user.id,
         agentId: options.execCommand.agentId,
         cwd: sessionCwd,
         placement: options.execCommand.placement,
+        model: builtConfig.selectedModel ?? null,
+        effort: builtConfig.selectedEffort ?? null,
       });
 
       try {
-        const managed = await openManagedOarSession({
+        await prepareManagedSession({
           sessionId,
           sessionCwd,
           client,
+          usableModels,
+          selectedModel: builtConfig.selectedModel,
+          selectedEffort: builtConfig.selectedEffort,
+          hasCompletedTurn: false,
           initialNextSeq: 0,
         });
 
-        updateAcpSession(options.db, sessionId, {
-          nativeSessionId: managed.oarSession.id,
-        });
-
-        return { sessionId };
+        return {
+          sessionId,
+          ...(builtConfig.configOptions ? { configOptions: builtConfig.configOptions } : {}),
+        };
       } catch (err) {
         updateAcpSession(options.db, sessionId, { status: "error" });
         throw err;
       }
     })
-    .onRequest("session/prompt", async ({ params, signal }) => {
+    .onRequest("session/set_config_option", async ({ params }) => {
+      const managed = managedSessions.get(params.sessionId);
+      if (!managed || managed.disposed) {
+        throw RequestError.invalidParams(
+          `Unknown or inactive session "${params.sessionId}".`,
+        );
+      }
+      if (managed.activeTurnAbort !== null) {
+        throw RequestError.invalidParams(
+          "Cannot change session configuration while a turn is running.",
+        );
+      }
+
+      const currentBuilt = buildSessionConfigOptions({
+        usableModels: managed.usableModels,
+        preferredModel: managed.selectedModel,
+        preferredEffort: managed.selectedEffort,
+      });
+      const targetOption = currentBuilt.configOptions?.find(
+        (opt) => opt.id === params.configId,
+      );
+      if (!targetOption || targetOption.type !== "select") {
+        throw RequestError.invalidParams(
+          `Unknown configId "${params.configId}".`,
+        );
+      }
+      if (
+        typeof params.value !== "string" ||
+        !isValidSelectOptionValue(targetOption.options, params.value)
+      ) {
+        throw RequestError.invalidParams(
+          `Invalid value "${String(params.value)}" for configId "${params.configId}".`,
+        );
+      }
+
+      const nextModel =
+        params.configId === MODEL_CONFIG_ID ? params.value : managed.selectedModel;
+      const nextEffort =
+        params.configId === REASONING_EFFORT_CONFIG_ID
+          ? params.value
+          : managed.selectedEffort;
+
+      const prevEffective = resolveEffectiveOarModelAndEffort({
+        usableModels: managed.usableModels,
+        selectedModel: managed.selectedModel,
+        selectedEffort: managed.selectedEffort,
+      });
+      const nextEffective = resolveEffectiveOarModelAndEffort({
+        usableModels: managed.usableModels,
+        selectedModel: nextModel,
+        selectedEffort: nextEffort,
+      });
+
+      managed.selectedModel = nextModel;
+      managed.selectedEffort = nextEffort;
+
+      if (managed.oarSession === null) {
+        managed.oarDirty = true;
+      } else if (
+        prevEffective.model !== nextEffective.model ||
+        prevEffective.effort !== nextEffective.effort
+      ) {
+        if (typeof managed.oarSession.configure === "function") {
+          const outcome = await managed.oarSession.configure({
+            ...(nextEffective.model !== undefined ? { model: nextEffective.model } : {}),
+            effort: nextEffective.effort ?? null,
+          });
+          managed.oarDirty = outcome.kind !== "accepted";
+        } else {
+          // Defer subprocess reopen until next session/prompt so consecutive
+          // model + reasoning_effort changes coalesce into a single reopen.
+          managed.oarDirty = true;
+        }
+      }
+
+      updateAcpSession(options.db, managed.sessionId, {
+        model: nextModel ?? null,
+        effort: nextEffort ?? null,
+        ...(managed.oarSession ? { nativeSessionId: managed.oarSession.id } : {}),
+      });
+
+      const updatedBuilt = buildSessionConfigOptions({
+        usableModels: managed.usableModels,
+        preferredModel: managed.selectedModel,
+        preferredEffort: managed.selectedEffort,
+      });
+
+      return {
+        configOptions: updatedBuilt.configOptions ?? [],
+      };
+    })
+    .onRequest("session/prompt", async ({ params, signal, client }) => {
       const managed = managedSessions.get(params.sessionId);
       if (!managed || managed.disposed) {
         const row = getUserAcpSession(options.db, {
@@ -859,11 +1152,13 @@ export async function serveAcpOverChannel(
       signal.addEventListener("abort", onReqAbort, { once: true });
 
       try {
-        const run = await promptAndWait(managed.oarSession, promptText, {
+        const liveOarSession = await ensureLiveOarSession(managed, client);
+        const run = await promptAndWait(liveOarSession, promptText, {
           signal: turnAbort.signal,
         });
 
         await managed.pendingUpdates;
+        managed.hasCompletedTurn = true;
 
         const existingRow = getUserAcpSession(options.db, {
           sessionId: managed.sessionId,
@@ -871,7 +1166,7 @@ export async function serveAcpOverChannel(
           agentId: options.execCommand.agentId,
         });
         updateAcpSession(options.db, managed.sessionId, {
-          nativeSessionId: managed.oarSession.id,
+          nativeSessionId: liveOarSession.id,
           ...(!existingRow?.title ? { title: deriveSessionTitle(promptText) } : {}),
         });
 
@@ -901,7 +1196,7 @@ export async function serveAcpOverChannel(
       if (!managed || managed.disposed) return;
       managed.activeTurnAbort?.abort();
       managed.clientMcpBridge?.abortInFlight();
-      await managed.oarSession.abort().catch(() => {});
+      await managed.oarSession?.abort().catch(() => {});
     })
     .onRequest("session/list", async ({ params }) => {
       const sessions = listUserAcpSessions(options.db, {
@@ -929,18 +1224,42 @@ export async function serveAcpOverChannel(
         });
       }
 
-      if (!managedSessions.has(row.id)) {
+      let managed = managedSessions.get(row.id);
+      let configOptions = managed
+        ? buildSessionConfigOptions({
+            usableModels: managed.usableModels,
+            preferredModel: managed.selectedModel,
+            preferredEffort: managed.selectedEffort,
+          }).configOptions
+        : undefined;
+
+      if (!managed) {
+        const sessionCwd = params.cwd || row.cwd;
+        if (options.localMode && options.execCommand.tools === "client") {
+          validateLocalClientCwd(sessionCwd);
+        }
+        const usableModels = await discoverModelsForCwd(sessionCwd);
+        const builtConfig = buildSessionConfigOptions({
+          usableModels,
+          preferredModel: row.model,
+          preferredEffort: row.effort,
+        });
         const nextSeq = getNextSessionEventSeq(options.db, row.id);
-        await openManagedOarSession({
+        managed = await prepareManagedSession({
           sessionId: row.id,
-          sessionCwd: params.cwd || row.cwd,
+          sessionCwd,
           client,
           resumeNativeSessionId: row.nativeSessionId ?? undefined,
+          usableModels,
+          selectedModel: builtConfig.selectedModel,
+          selectedEffort: builtConfig.selectedEffort,
+          hasCompletedTurn: historyUpdates.length > 0,
           initialNextSeq: nextSeq,
         });
+        configOptions = builtConfig.configOptions;
       }
 
-      return {};
+      return configOptions ? { configOptions } : {};
     });
 
   const isSplitTransport =

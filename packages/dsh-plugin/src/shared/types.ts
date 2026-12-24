@@ -137,6 +137,7 @@ export interface AcpAdapterAgentEntry {
   command: string;
   args: string[];
   env: Record<string, string>;
+  catalogId?: string;
 }
 
 export interface PluginSettingsState {
