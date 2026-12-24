@@ -264,9 +264,7 @@ export async function apply(
 
   // Real Cordis `ctx.effect(setup)` runs `setup()` immediately and invokes returned cleanup on unload!
   if (typeof ctx.effect === "function") {
-    ctx.effect(() => () => {
-      void cleanup();
-    });
+    ctx.effect(() => () => cleanup());
   }
 
   return cleanup;

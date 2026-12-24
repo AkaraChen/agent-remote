@@ -190,11 +190,17 @@ const serveCommand = defineCommand({
       `[agent-remote] SSH ACP gateway listening on ${sshServer.host}:${sshServer.port} (fingerprint: ${sshServer.hostKeyFingerprint})`,
     );
 
+    let shuttingDown = false;
     const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       void (async () => {
-        await sshServer.close().catch(() => {});
-        webServer.stop();
-        proxyServer.stop();
+        await Promise.race([
+          sshServer.close().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 1_500)),
+        ]);
+        webServer.stop(true);
+        proxyServer.stop(true);
         dbCtx.close();
         process.exit(0);
       })();
