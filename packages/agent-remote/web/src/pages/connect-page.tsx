@@ -59,6 +59,14 @@ function detectDefaultOs(): "unix" | "windows" {
   return ua.includes("win") ? "windows" : "unix";
 }
 
+function formatPublicSshHost(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^wss?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return trimmed;
+}
+
 function shellQuoteIfNeeded(value: string): string {
   if (/^[a-zA-Z0-9._:/@-]+$/.test(value)) {
     return value;
@@ -352,9 +360,10 @@ export function ConnectPage() {
   }
 
   const { snippets } = snippetsData;
+  const formattedPublicSshHost = formatPublicSshHost(snippets.publicSshHost);
   const effectiveAgents = meData?.effectiveAgents ?? [];
   const slugByAgentId = new Map(snippets.agents.map((a) => [a.agentId, a.slug]));
-  const loginCommand = `agent-remote login --host ${shellQuoteIfNeeded(snippets.publicSshHost)} --user ${shellQuoteIfNeeded(snippets.username)}`;
+  const loginCommand = `agent-remote login --host ${shellQuoteIfNeeded(formattedPublicSshHost)} --user ${shellQuoteIfNeeded(snippets.username)}`;
 
   const activeSlug = activeAgent
     ? (slugByAgentId.get(activeAgent.id) ??
@@ -479,7 +488,7 @@ export function ConnectPage() {
             <CopyBlock label="1. 安装插件（Web）" command={DSH_INSTALL_WEB} />
             <CopyBlock label="或安装插件（Desktop）" command={DSH_INSTALL_DESKTOP} />
             <div className="grid gap-3 sm:grid-cols-2">
-              <CopyBlock label="服务器地址" command={snippets.publicSshHost} />
+              <CopyBlock label="服务器地址" command={formattedPublicSshHost} />
               <CopyBlock label="用户名" command={snippets.username} />
             </div>
           </div>
@@ -596,7 +605,7 @@ export function ConnectPage() {
         clientTab={clientTab}
         agent={activeAgent}
         slug={activeSlug}
-        publicSshHost={snippets.publicSshHost}
+        publicSshHost={formattedPublicSshHost}
         username={snippets.username}
         onClose={() => setActiveAgent(null)}
       />

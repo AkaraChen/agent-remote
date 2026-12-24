@@ -2,10 +2,12 @@ import * as React from "react";
 import type {
   AgentPlacement,
   AgentRemoteRpcApi,
+  DshRemoteDeviceInfo,
   PluginStateSnapshot,
   RemoteAuthMode,
   RemoteServerCard,
   RemoteServerInput,
+  RemoteTransportMode,
   ToolsLocation,
 } from "../shared/types.ts";
 import { getLocaleBundle, type LocaleBundle } from "./i18n.ts";
@@ -270,17 +272,32 @@ function RemoteServerModal({
   initial,
   t,
   busy,
+  dshRemoteClientAvailable,
+  onListDevices,
   onClose,
   onSave,
 }: {
   initial: RemoteServerCard | null;
   t: LocaleBundle;
   busy: boolean;
+  dshRemoteClientAvailable: boolean;
+  onListDevices: () => Promise<DshRemoteDeviceInfo[]>;
   onClose: () => void;
   onSave: (input: RemoteServerInput) => Promise<void>;
 }) {
+  const [transport, setTransport] = React.useState<RemoteTransportMode>(
+    initial?.transport ?? "direct",
+  );
   const [name, setName] = React.useState(initial?.name ?? "");
   const [host, setHost] = React.useState(initial?.host ?? "");
+  const [dshRemoteDeviceId, setDshRemoteDeviceId] = React.useState(
+    initial?.dshRemoteDeviceId ?? "",
+  );
+  const [dshRemoteWebPort, setDshRemoteWebPort] = React.useState(
+    String(initial?.dshRemoteWebPort ?? 3000),
+  );
+  const [devices, setDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
+  const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [username, setUsername] = React.useState(initial?.username ?? "");
   const [authMode, setAuthMode] = React.useState<RemoteAuthMode>(
     initial?.authMode ?? "password",
@@ -293,6 +310,30 @@ function RemoteServerModal({
   );
   const [error, setError] = React.useState<string | null>(null);
 
+  const loadDevices = React.useCallback(async () => {
+    if (!dshRemoteClientAvailable) return;
+    setLoadingDevices(true);
+    try {
+      const list = await onListDevices();
+      setDevices(list);
+      setDshRemoteDeviceId((prev) => {
+        if (prev) return prev;
+        const firstOnline = list.find((d) => d.online) ?? list[0];
+        return firstOnline ? firstOnline.id : "";
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingDevices(false);
+    }
+  }, [dshRemoteClientAvailable, onListDevices]);
+
+  React.useEffect(() => {
+    if (transport === "dsh-remote-p2p" && dshRemoteClientAvailable) {
+      void loadDevices();
+    }
+  }, [transport, dshRemoteClientAvailable, loadDevices]);
+
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -304,15 +345,33 @@ function RemoteServerModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
+  const selectedDevice = devices.find((d) => d.id === dshRemoteDeviceId);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const parsedWebPort = Number(dshRemoteWebPort) || 3000;
+    const isP2p = transport === "dsh-remote-p2p";
+    const effectiveHost = isP2p
+      ? `dsh-remote://${dshRemoteDeviceId.trim()}:${parsedWebPort}`
+      : host.trim();
+    const effectiveName =
+      name.trim() ||
+      (isP2p ? selectedDevice?.name || dshRemoteDeviceId.trim() : host.trim());
+
     try {
       await onSave({
         ...(initial?.id ? { id: initial.id } : {}),
-        name: name.trim() || host.trim(),
+        name: effectiveName,
         enabled: initial?.enabled ?? true,
-        host: host.trim(),
+        transport,
+        host: effectiveHost,
+        ...(isP2p
+          ? {
+              dshRemoteDeviceId: dshRemoteDeviceId.trim(),
+              dshRemoteWebPort: parsedWebPort,
+            }
+          : {}),
         username: username.trim(),
         authMode,
         ...(authMode === "password" && password ? { password } : {}),
@@ -342,6 +401,32 @@ function RemoteServerModal({
         </h3>
 
         <div style={styles.field}>
+          <span style={styles.label}>{t.remote.modal.transport}</span>
+          <div style={styles.row}>
+            <button
+              type="button"
+              data-testid="remote-transport-direct"
+              aria-pressed={transport === "direct"}
+              style={transport === "direct" ? styles.primaryButton : styles.button}
+              onClick={() => setTransport("direct")}
+            >
+              {t.remote.modal.transportDirect}
+            </button>
+            <button
+              type="button"
+              data-testid="remote-transport-p2p"
+              aria-pressed={transport === "dsh-remote-p2p"}
+              style={
+                transport === "dsh-remote-p2p" ? styles.primaryButton : styles.button
+              }
+              onClick={() => setTransport("dsh-remote-p2p")}
+            >
+              {t.remote.modal.transportP2p}
+            </button>
+          </div>
+        </div>
+
+        <div style={styles.field}>
           <label style={styles.label} htmlFor="ar-remote-name">
             {t.remote.modal.name}
           </label>
@@ -355,36 +440,151 @@ function RemoteServerModal({
           />
         </div>
 
-        <div style={styles.grid3}>
-          <div style={styles.field}>
-            <label style={styles.label} htmlFor="ar-remote-host">
-              {t.remote.modal.host}
-            </label>
-            <input
-              id="ar-remote-host"
-              data-testid="remote-input-host"
-              style={styles.input}
-              required
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-              placeholder="127.0.0.1:2222"
-            />
+        {transport === "dsh-remote-p2p" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            {!dshRemoteClientAvailable && (
+              <div style={styles.muted} data-testid="dsh-remote-client-unavailable">
+                {t.remote.modal.dshClientUnavailable}
+              </div>
+            )}
+
+            <div style={styles.field}>
+              <div style={styles.rowBetween}>
+                <label style={styles.label} htmlFor="ar-remote-dsh-device">
+                  {t.remote.modal.dshDevice}
+                </label>
+                <button
+                  type="button"
+                  style={styles.button}
+                  data-testid="remote-refresh-devices-btn"
+                  disabled={loadingDevices || !dshRemoteClientAvailable}
+                  onClick={() => void loadDevices()}
+                >
+                  {loadingDevices
+                    ? t.remote.modal.loadingDevices
+                    : t.remote.modal.refreshDevices}
+                </button>
+              </div>
+              <select
+                id="ar-remote-dsh-device"
+                data-testid="remote-select-dsh-device"
+                style={styles.input}
+                required
+                value={dshRemoteDeviceId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setDshRemoteDeviceId(nextId);
+                  const dev = devices.find((d) => d.id === nextId);
+                  if (dev?.allowedPorts && dev.allowedPorts.length > 0) {
+                    setDshRemoteWebPort(String(dev.allowedPorts[0]));
+                  }
+                }}
+              >
+                <option value="">
+                  {devices.length === 0
+                    ? t.remote.modal.noDevices
+                    : t.remote.modal.dshDevicePlaceholder}
+                </option>
+                {dshRemoteDeviceId &&
+                  !devices.some((d) => d.id === dshRemoteDeviceId) && (
+                    <option value={dshRemoteDeviceId}>{dshRemoteDeviceId}</option>
+                  )}
+                {devices.map((dev) => (
+                  <option key={dev.id} value={dev.id}>
+                    {dev.name} ({dev.online ? t.remote.modal.deviceOnline : t.remote.modal.deviceOffline})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div style={styles.grid3}>
+              <div style={styles.field}>
+                <label style={styles.label} htmlFor="ar-remote-dsh-port">
+                  {t.remote.modal.dshWebPort}
+                </label>
+                <input
+                  id="ar-remote-dsh-port"
+                  data-testid="remote-input-dsh-web-port"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  required
+                  style={styles.input}
+                  value={dshRemoteWebPort}
+                  onChange={(e) => setDshRemoteWebPort(e.target.value)}
+                />
+              </div>
+              <div style={styles.field}>
+                <label style={styles.label} htmlFor="ar-remote-user">
+                  {t.remote.modal.username}
+                </label>
+                <input
+                  id="ar-remote-user"
+                  data-testid="remote-input-username"
+                  style={styles.input}
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="alice"
+                />
+              </div>
+            </div>
+
+            {selectedDevice?.allowedPorts && selectedDevice.allowedPorts.length > 0 && (
+              <div style={styles.field}>
+                <span style={styles.label}>{t.remote.modal.allowedPorts}</span>
+                <div style={styles.row}>
+                  {selectedDevice.allowedPorts.map((port) => (
+                    <button
+                      key={port}
+                      type="button"
+                      data-testid={`remote-port-chip-${port}`}
+                      style={
+                        Number(dshRemoteWebPort) === port
+                          ? styles.primaryButton
+                          : styles.button
+                      }
+                      onClick={() => setDshRemoteWebPort(String(port))}
+                    >
+                      :{port}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
-          <div style={styles.field}>
-            <label style={styles.label} htmlFor="ar-remote-user">
-              {t.remote.modal.username}
-            </label>
-            <input
-              id="ar-remote-user"
-              data-testid="remote-input-username"
-              style={styles.input}
-              required
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="alice"
-            />
+        ) : (
+          <div style={styles.grid3}>
+            <div style={styles.field}>
+              <label style={styles.label} htmlFor="ar-remote-host">
+                {t.remote.modal.host}
+              </label>
+              <input
+                id="ar-remote-host"
+                data-testid="remote-input-host"
+                style={styles.input}
+                required
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="127.0.0.1:2222"
+              />
+            </div>
+            <div style={styles.field}>
+              <label style={styles.label} htmlFor="ar-remote-user">
+                {t.remote.modal.username}
+              </label>
+              <input
+                id="ar-remote-user"
+                data-testid="remote-input-username"
+                style={styles.input}
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="alice"
+              />
+            </div>
           </div>
-        </div>
+        )}
 
         <div style={styles.field}>
           <label style={styles.label} htmlFor="ar-remote-auth">
@@ -825,6 +1025,29 @@ export function AgentRemoteSettingsPage({
           </button>
         </div>
 
+        {snapshot.dshRemoteHost?.installed && (
+          <div style={styles.rowBetween} data-testid="dsh-remote-host-bar">
+            <span style={styles.label}>{t.local.dshRemoteTitle}</span>
+            {snapshot.dshRemoteHost.loopbackPortAllowed ? (
+              <span style={styles.badge} data-testid="dsh-remote-port-allowed-badge">
+                {t.local.dshRemotePortAllowed} (:{localCfg.webPort})
+              </span>
+            ) : (
+              <button
+                type="button"
+                style={styles.button}
+                data-testid="dsh-remote-allow-port-btn"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(() => api.allowLocalPortInDshRemote())
+                }
+              >
+                {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
+              </button>
+            )}
+          </div>
+        )}
+
         {localServer.initialAdminPassword && (
           <div style={styles.rowBetween} data-testid="local-initial-password-box">
             <span style={styles.muted}>{t.local.initialPasswordLabel}</span>
@@ -900,8 +1123,13 @@ export function AgentRemoteSettingsPage({
                   <div style={styles.row}>
                     <strong>{card.name}</strong>
                     <span style={styles.muted}>
-                      {card.username}@{card.host}
+                      {card.transport === "dsh-remote-p2p"
+                        ? `${card.username}@${card.dshRemoteDeviceId ?? card.host}:${card.dshRemoteWebPort ?? 3000}`
+                        : `${card.username}@${card.host}`}
                     </span>
+                    {card.transport === "dsh-remote-p2p" && (
+                      <span style={styles.badge}>P2P</span>
+                    )}
                     <span style={styles.badge}>{card.authMode}</span>
                   </div>
                   <AccessibleSwitch
@@ -1013,6 +1241,8 @@ export function AgentRemoteSettingsPage({
           initial={editingCard}
           t={t}
           busy={busy}
+          dshRemoteClientAvailable={Boolean(snapshot.dshRemoteClient?.available)}
+          onListDevices={() => api.listDshRemoteDevices()}
           onClose={() => setModalOpen(false)}
           onSave={async (input) => {
             await runAction(() => api.saveRemoteServer(input));

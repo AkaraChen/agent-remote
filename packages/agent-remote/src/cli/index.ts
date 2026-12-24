@@ -121,7 +121,7 @@ const serveCommand = defineCommand({
       // Ignore malformed baseURL
     }
 
-    let webServer: ReturnType<typeof Bun.serve> | undefined;
+    let webServer: Bun.Server<import("../ssh/ws-bridge.ts").WsSshSocketData> | undefined;
     const isLoopbackRequest = (req: Request): boolean =>
       isLoopbackIp(webServer?.requestIP(req)?.address);
 
@@ -161,19 +161,11 @@ const serveCommand = defineCommand({
       fetch: proxyApp.fetch,
     });
 
-    webServer = Bun.serve({
-      hostname: webHost,
-      port: webPort,
-      fetch(req, server) {
-        return webApp.fetch(req, server);
-      },
-    });
-
     const resolvedDb = args.db !== ":memory:" ? path.resolve(args.db) : undefined;
     const dbDeniedPaths = resolvedDb
       ? [resolvedDb, `${resolvedDb}-wal`, `${resolvedDb}-shm`, `${resolvedDb}-journal`]
       : undefined;
-    const { startSshGatewayServer } = await import("../ssh/index.ts");
+    const { createBunWsSshBridge, startSshGatewayServer } = await import("../ssh/index.ts");
     const sshServer = await startSshGatewayServer({
       db: dbCtx.db,
       host: sshHost,
@@ -181,6 +173,24 @@ const serveCommand = defineCommand({
       dataDir,
       extraDeniedPaths: dbDeniedPaths,
       proxyServerPort: proxyServer.port,
+    });
+
+    const wsBridge = createBunWsSshBridge({
+      sshServer,
+      trustProxy,
+    });
+
+    webServer = Bun.serve({
+      hostname: webHost,
+      port: webPort,
+      fetch(req, server) {
+        const wsRes = wsBridge.tryUpgrade(req, server);
+        if (wsRes !== false) {
+          return wsRes;
+        }
+        return webApp.fetch(req, server);
+      },
+      websocket: wsBridge.websocket,
     });
 
     console.info(

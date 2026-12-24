@@ -1,6 +1,24 @@
 export type AgentPlacement = "outside" | "inside";
 export type ToolsLocation = "client" | "sandbox";
 export type RemoteAuthMode = "password" | "identity";
+export type RemoteTransportMode = "direct" | "dsh-remote-p2p";
+
+export interface DshRemoteHostStatus {
+  installed: boolean;
+  loopbackPortAllowed: boolean;
+}
+
+export interface DshRemoteClientStatus {
+  available: boolean;
+}
+
+export interface DshRemoteDeviceInfo {
+  id: string;
+  name: string;
+  online: boolean;
+  platform?: string;
+  allowedPorts?: number[];
+}
 
 export type BinaryStatusState =
   | "idle"
@@ -79,8 +97,11 @@ export interface RemoteServerCard {
   id: string;
   name: string;
   enabled: boolean;
+  transport?: RemoteTransportMode;
   host: string;
   port?: number;
+  dshRemoteDeviceId?: string;
+  dshRemoteWebPort?: number;
   username: string;
   authMode: RemoteAuthMode;
   identityPath?: string;
@@ -97,8 +118,11 @@ export interface RemoteServerInput {
   id?: string;
   name: string;
   enabled: boolean;
+  transport?: RemoteTransportMode;
   host: string;
   port?: number;
+  dshRemoteDeviceId?: string;
+  dshRemoteWebPort?: number;
   username: string;
   authMode: RemoteAuthMode;
   password?: string;
@@ -129,6 +153,8 @@ export interface PluginStateSnapshot {
   localServer: LocalServerState;
   acpAdapterInstalled: boolean;
   syncedEntryIds: string[];
+  dshRemoteHost: DshRemoteHostStatus;
+  dshRemoteClient: DshRemoteClientStatus;
 }
 
 export interface AgentRemoteRpcApi {
@@ -144,6 +170,8 @@ export interface AgentRemoteRpcApi {
     id: string,
     options?: { trustNewFingerprint?: boolean },
   ): Promise<PluginStateSnapshot>;
+  allowLocalPortInDshRemote(): Promise<PluginStateSnapshot>;
+  listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]>;
 }
 
 export interface DshSettingsScope {
@@ -353,6 +381,8 @@ export const TYPERT_NAMESPACE = "agentRemote";
 export const PLUGIN_SETTINGS_NAMESPACE = "dsh-plugin-agent-remote";
 export const ACP_ADAPTER_NAMESPACE = "dsh-acp-adapter";
 export const ACP_ADAPTER_PACKAGE = "@zaimokuza/dsh-acp-adapter";
+export const DSH_REMOTE_PACKAGE = "ds-harness-remote";
+export const DEFAULT_DSH_REMOTE_WEB_PORT = 3000;
 export const ACP_ENTRY_PREFIX = "ar-";
 export const ACP_AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const DEFAULT_RELEASE_BASE_URL =

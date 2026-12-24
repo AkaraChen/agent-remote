@@ -38,6 +38,7 @@ export interface BuildManagedEntriesInput {
   localDataDir: string;
   remoteCards: RemoteServerCard[];
   getCardClientConfigPath: (serverId: string) => string;
+  resolveCardHost?: (card: RemoteServerCard) => string | undefined;
 }
 
 export function formatAcpEntryId(...parts: string[]): string {
@@ -63,6 +64,7 @@ export function buildManagedAcpEntries(
     localDataDir,
     remoteCards,
     getCardClientConfigPath,
+    resolveCardHost,
   } = input;
 
   if (!binaryPath) {
@@ -101,7 +103,9 @@ export function buildManagedAcpEntries(
   // 2. Remote server entries: ar-<serverId>-<agentId>
   for (const card of remoteCards) {
     if (!card.enabled) continue;
-    const hostAddr = formatRemoteHostAddress(card.host, card.port);
+    const resolvedHost = resolveCardHost?.(card);
+    if (card.transport === "dsh-remote-p2p" && !resolvedHost) continue;
+    const hostAddr = resolvedHost ?? formatRemoteHostAddress(card.host, card.port);
     const clientConfigPath = getCardClientConfigPath(card.id);
     for (const agent of card.agents) {
       const placement = resolveRemoteEffectivePlacement(card, agent);

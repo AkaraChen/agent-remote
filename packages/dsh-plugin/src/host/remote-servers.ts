@@ -1,12 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type {
-  AgentPlacement,
-  DshCredentialsService,
-  FingerprintMismatchInfo,
-  ProbedAgentInfo,
-  RemoteServerCard,
-  RemoteServerInput,
+import {
+  DEFAULT_DSH_REMOTE_WEB_PORT,
+  type AgentPlacement,
+  type DshCredentialsService,
+  type FingerprintMismatchInfo,
+  type ProbedAgentInfo,
+  type RemoteServerCard,
+  type RemoteServerInput,
+  type RemoteTransportMode,
 } from "../shared/types.ts";
 import { execBinaryJson } from "./local-server.ts";
 
@@ -22,6 +24,7 @@ export interface RemoteServersManagerOptions {
   ensureBinary: () => Promise<string>;
   credentials?: DshCredentialsService;
   initialCards?: RemoteServerCard[];
+  resolveCardHost?: (card: RemoteServerCard) => Promise<string> | string;
   onChange?: (cards: RemoteServerCard[]) => void | Promise<void>;
 }
 
@@ -52,6 +55,9 @@ export function formatRemoteHostAddress(host: string, port?: number): string {
   if (!trimmed) {
     throw new Error("Remote host must not be empty");
   }
+  if (/^wss?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
   if (trimmed.startsWith("[")) {
     const closeIdx = trimmed.indexOf("]");
     if (closeIdx !== -1 && trimmed.slice(closeIdx + 1).startsWith(":")) {
@@ -66,6 +72,23 @@ export function formatRemoteHostAddress(host: string, port?: number): string {
   return `${trimmed}:${port ?? 2222}`;
 }
 
+function canonicalizeClientConfigHostKey(rawHost: string): string {
+  const trimmed = rawHost.trim();
+  if (/^wss?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.pathname || parsed.pathname === "/") {
+        parsed.pathname = "/api/ws-ssh";
+      }
+      parsed.hash = "";
+      return parsed.toString();
+    } catch {
+      return trimmed.toLowerCase();
+    }
+  }
+  return trimmed.toLowerCase();
+}
+
 export function parseFingerprintMismatch(message: string): FingerprintMismatchInfo | null {
   const match = HOST_KEY_MISMATCH_RE.exec(message);
   if (!match || !match[1] || !match[2]) {
@@ -78,12 +101,21 @@ export function parseFingerprintMismatch(message: string): FingerprintMismatchIn
 }
 
 export function sanitizeCardForStorage(card: RemoteServerCard): RemoteServerCard {
+  const transport: RemoteTransportMode | undefined =
+    card.transport === "dsh-remote-p2p" || card.transport === "direct"
+      ? card.transport
+      : undefined;
   return {
     id: card.id,
     name: card.name,
     enabled: Boolean(card.enabled),
+    ...(transport ? { transport } : {}),
     host: card.host,
     ...(card.port !== undefined ? { port: card.port } : {}),
+    ...(card.dshRemoteDeviceId ? { dshRemoteDeviceId: card.dshRemoteDeviceId } : {}),
+    ...(card.dshRemoteWebPort !== undefined
+      ? { dshRemoteWebPort: card.dshRemoteWebPort }
+      : {}),
     username: card.username,
     authMode: card.authMode,
     ...(card.authMode === "identity" && card.identityPath
@@ -158,7 +190,7 @@ function writePrivateClientConfigFile(
     identityPath?: string;
   },
 ): void {
-  const canonical = entry.host.trim().toLowerCase();
+  const canonical = canonicalizeClientConfigHostKey(entry.host);
   const dir = path.dirname(configPath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
@@ -198,6 +230,7 @@ export class RemoteServersManager {
   private readonly dshHome: string;
   private readonly ensureBinary: () => Promise<string>;
   private readonly credentials?: DshCredentialsService;
+  private readonly resolveCardHost?: (card: RemoteServerCard) => Promise<string> | string;
   private readonly onChange?: (cards: RemoteServerCard[]) => void | Promise<void>;
   private cards: RemoteServerCard[];
 
@@ -205,6 +238,7 @@ export class RemoteServersManager {
     this.dshHome = options.dshHome;
     this.ensureBinary = options.ensureBinary;
     this.credentials = options.credentials;
+    this.resolveCardHost = options.resolveCardHost;
     this.onChange = options.onChange;
     this.cards = (options.initialCards ?? []).map(sanitizeCardForStorage);
   }
@@ -227,6 +261,13 @@ export class RemoteServersManager {
     return card ? sanitizeCardForStorage(card) : undefined;
   }
 
+  private async getEffectiveHostAddress(card: RemoteServerCard): Promise<string> {
+    if (this.resolveCardHost) {
+      return await this.resolveCardHost(card);
+    }
+    return formatRemoteHostAddress(card.host, card.port);
+  }
+
   /**
    * Materializes a per-card `0600` runtime client config file under
    * `$DSH_HOME/agent-remote/clients/<card.id>.json` so `agent-remote connect`
@@ -235,7 +276,7 @@ export class RemoteServersManager {
    */
   async materializeCardClientConfig(card: RemoteServerCard): Promise<string> {
     const configPath = this.getCardClientConfigPath(card.id);
-    const hostAddr = formatRemoteHostAddress(card.host, card.port);
+    const hostAddr = await this.getEffectiveHostAddress(card);
     let password: string | undefined;
     if (card.authMode === "password") {
       const credKey = getRemotePasswordCredentialKey(card.id);
@@ -291,9 +332,32 @@ export class RemoteServersManager {
         ? sanitizeIdSlug(input.id)
         : this.generateUniqueId(input.name || input.host);
 
-    const host = input.host.trim();
+    const transport: RemoteTransportMode = input.transport ?? "direct";
+    const dshRemoteDeviceId = input.dshRemoteDeviceId?.trim() || undefined;
+    const dshRemoteWebPort =
+      transport === "dsh-remote-p2p"
+        ? (input.dshRemoteWebPort ?? DEFAULT_DSH_REMOTE_WEB_PORT)
+        : undefined;
+
+    let host = input.host.trim();
     const username = input.username.trim();
-    if (!host) {
+    if (transport === "dsh-remote-p2p") {
+      if (!dshRemoteDeviceId) {
+        throw new Error("DSH Remote P2P device ID is required");
+      }
+      if (
+        !Number.isInteger(dshRemoteWebPort) ||
+        dshRemoteWebPort! < 1024 ||
+        dshRemoteWebPort! > 65535
+      ) {
+        throw new Error(
+          `DSH Remote web port must be an integer between 1024 and 65535 (got ${dshRemoteWebPort})`,
+        );
+      }
+      if (!host) {
+        host = `dsh-remote://${dshRemoteDeviceId}:${dshRemoteWebPort}`;
+      }
+    } else if (!host) {
       throw new Error("Remote server host is required");
     }
     if (!username) {
@@ -315,14 +379,24 @@ export class RemoteServersManager {
       await unsetCredentialSecret(this.credentials, credKey);
     }
 
-    const hostChanged = existing && (existing.host !== host || existing.port !== input.port);
+    const hostChanged =
+      existing &&
+      ((existing.transport ?? "direct") !== transport ||
+        existing.host !== host ||
+        existing.port !== input.port ||
+        existing.dshRemoteDeviceId !== dshRemoteDeviceId ||
+        existing.dshRemoteWebPort !== dshRemoteWebPort);
 
     const card: RemoteServerCard = sanitizeCardForStorage({
       id,
       name: input.name.trim() || host,
       enabled: Boolean(input.enabled),
+      ...(input.transport ? { transport } : {}),
       host,
       ...(input.port !== undefined ? { port: input.port } : {}),
+      ...(transport === "dsh-remote-p2p" && dshRemoteDeviceId
+        ? { dshRemoteDeviceId, dshRemoteWebPort }
+        : {}),
       username,
       authMode: input.authMode,
       ...(input.authMode === "identity" && input.identityPath?.trim()
@@ -389,7 +463,7 @@ export class RemoteServersManager {
     }
     const card = this.cards[idx]!;
     const binaryPath = await this.ensureBinary();
-    const hostAddr = formatRemoteHostAddress(card.host, card.port);
+    const hostAddr = await this.getEffectiveHostAddress(card);
     const clientConfigPath = this.getCardClientConfigPath(card.id);
 
     const args = [

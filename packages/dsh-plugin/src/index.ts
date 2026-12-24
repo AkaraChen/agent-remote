@@ -16,6 +16,14 @@ import {
 } from "./host/binary-manager.ts";
 import { LocalServerManager } from "./host/local-server.ts";
 import {
+  DshRemoteP2pBridgeManager,
+  allowLocalPortInDshRemoteConfig,
+  findDshRemoteConfigEntry,
+  getDshRemoteClientStatus,
+  getDshRemoteHostStatus,
+  listDshRemoteDevices,
+} from "./host/p2p-loopback-bridge.ts";
+import {
   RemoteServersManager,
   formatRemoteHostAddress,
   getRemotePasswordCredentialKey,
@@ -53,19 +61,25 @@ export * from "./shared/types.ts";
 export {
   AcpAdapterSynchronizer,
   BinaryManager,
+  DshRemoteP2pBridgeManager,
   LocalServerManager,
   PluginSettingsStateSchema,
   RemoteServersManager,
   TYPERT,
   TYPERT_INVOCATIONS,
   TYPERT_REMOTE,
+  allowLocalPortInDshRemoteConfig,
   buildManagedAcpEntries,
   detectAcpAdapterInstalled,
   findAcpAdapterConfigEntry,
+  findDshRemoteConfigEntry,
   formatAcpEntryId,
   formatRemoteHostAddress,
   getCachedBinaryPath,
+  getDshRemoteClientStatus,
+  getDshRemoteHostStatus,
   getRemotePasswordCredentialKey,
+  listDshRemoteDevices,
   mapPlatformAssetName,
   parseFingerprintMismatch,
   parseSha256Sums,
@@ -101,6 +115,7 @@ export interface AgentRemotePluginController {
   readonly binaryManager: BinaryManager;
   readonly localServerManager: LocalServerManager;
   readonly remoteServersManager: RemoteServersManager;
+  readonly p2pBridgeManager: DshRemoteP2pBridgeManager;
   readonly acpSync: AcpAdapterSynchronizer;
   readonly settingsFilePath: string;
   init(): Promise<PluginStateSnapshot>;
@@ -223,6 +238,7 @@ export async function createAgentRemotePlugin(
   });
 
   const acpSync = new AcpAdapterSynchronizer(ctx);
+  const p2pBridgeManager = new DshRemoteP2pBridgeManager(ctx);
 
   const persistSettings = async () => {
     settings = {
@@ -242,6 +258,10 @@ export async function createAgentRemotePlugin(
       remoteCards: remoteServersManager.listCards(),
       getCardClientConfigPath: (id) =>
         remoteServersManager.getCardClientConfigPath(id),
+      resolveCardHost: (card) =>
+        card.transport === "dsh-remote-p2p"
+          ? p2pBridgeManager.getBridgeAddress(card.id)
+          : formatRemoteHostAddress(card.host, card.port),
     });
     await acpSync.sync(entries);
   };
@@ -251,7 +271,15 @@ export async function createAgentRemotePlugin(
     ensureBinary: () => binaryManager.ensureBinary(),
     credentials: credentialsSvc,
     initialCards: settings.remoteServers,
-    onChange: async () => {
+    resolveCardHost: async (card) => {
+      if (card.transport === "dsh-remote-p2p") {
+        return await p2pBridgeManager.ensureBridge(card);
+      }
+      return formatRemoteHostAddress(card.host, card.port);
+    },
+    onChange: async (cards) => {
+      await p2pBridgeManager.syncCards(cards);
+      await remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
       await persistSettings();
       await syncAcp();
     },
@@ -267,6 +295,8 @@ export async function createAgentRemotePlugin(
     localServer: localServerManager.getState(),
     acpAdapterInstalled: detectAcpAdapterInstalled(ctx),
     syncedEntryIds: acpSync.getSyncedEntryIds(),
+    dshRemoteHost: getDshRemoteHostStatus(ctx, localServerManager.getConfig().webPort),
+    dshRemoteClient: getDshRemoteClientStatus(ctx),
   });
 
   const rpc: AgentRemoteRpcApi = {
@@ -324,6 +354,16 @@ export async function createAgentRemotePlugin(
     async probeRemoteServer(id: string, probeOpts?: { trustNewFingerprint?: boolean }) {
       await remoteServersManager.probeCard(id, probeOpts);
       return getSnapshot();
+    },
+
+    async allowLocalPortInDshRemote() {
+      const webPort = localServerManager.getConfig().webPort;
+      await allowLocalPortInDshRemoteConfig(ctx, webPort);
+      return getSnapshot();
+    },
+
+    async listDshRemoteDevices() {
+      return await listDshRemoteDevices(ctx);
     },
   };
 
@@ -409,6 +449,7 @@ export async function createAgentRemotePlugin(
       }
     }
     acpSync.dispose();
+    await p2pBridgeManager.dispose();
     await localServerManager.dispose();
   };
 
@@ -422,6 +463,7 @@ export async function createAgentRemotePlugin(
   }
 
   const init = async (): Promise<PluginStateSnapshot> => {
+    await p2pBridgeManager.syncCards(remoteServersManager.listCards()).catch(() => {});
     await remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
 
     const needsBinary =
@@ -458,6 +500,7 @@ export async function createAgentRemotePlugin(
     binaryManager,
     localServerManager,
     remoteServersManager,
+    p2pBridgeManager,
     acpSync,
     settingsFilePath,
     init,
