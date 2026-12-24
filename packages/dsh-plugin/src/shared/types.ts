@@ -113,7 +113,6 @@ export interface AcpAdapterAgentEntry {
   command: string;
   args: string[];
   env: Record<string, string>;
-  catalogId: string;
 }
 
 export interface PluginSettingsState {
@@ -147,49 +146,129 @@ export interface AgentRemoteRpcApi {
   ): Promise<PluginStateSnapshot>;
 }
 
+export interface DshSettingsScope {
+  get?<T = Record<string, unknown>>(): T | undefined | Promise<T | undefined>;
+  replace?<T = Record<string, unknown>>(value: T): void | Promise<void>;
+  update?<T = Record<string, unknown>>(patch: Partial<T>): void | Promise<void>;
+}
+
 export interface DshSettingsService {
+  register?(
+    namespace: string,
+    options?: Record<string, unknown>,
+  ): DshSettingsScope | void;
+  describe?(namespace: string): unknown;
   get<T = Record<string, unknown>>(namespace: string): T | undefined | Promise<T | undefined>;
-  set<T = Record<string, unknown>>(namespace: string, value: T): void | Promise<void>;
+  replace?<T = Record<string, unknown>>(namespace: string, value: T): void | Promise<void>;
+  update?<T = Record<string, unknown>>(namespace: string, patch: Partial<T>): void | Promise<void>;
+  mutate?<T = Record<string, unknown>>(
+    namespace: string,
+    updater: (current: T | undefined) => T,
+  ): void | Promise<void>;
+  /** Legacy/test mock fallback */
+  set?<T = Record<string, unknown>>(namespace: string, value: T): void | Promise<void>;
+}
+
+export interface DshCredentialResolution {
+  value: string;
+  source?: string;
 }
 
 export interface DshCredentialsService {
-  get(key: string): string | undefined | null | Promise<string | undefined | null>;
-  set(key: string, value: string): void | Promise<void>;
+  resolve?(ref: string): Promise<DshCredentialResolution | undefined> | DshCredentialResolution | undefined;
+  describe?(ref: string): unknown;
+  set(ref: string, value: string): void | Promise<void>;
+  unset?(ref: string): void | Promise<void>;
+  /** Legacy/test mock fallbacks */
+  get?(key: string): string | undefined | null | Promise<string | undefined | null>;
   delete?(key: string): void | Promise<void>;
   remove?(key: string): void | Promise<void>;
 }
 
-export interface DshSubagentDescriptor {
-  id: string;
-  name: string;
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-  catalogId: string;
+export interface SubagentStartRequest {
+  prompt: string;
+  cwd?: string;
+  signal?: AbortSignal;
+  parent?: {
+    session?: {
+      header?: {
+        cwd?: string;
+      };
+    };
+  };
 }
 
-export interface DshSubagentProvider {
+export interface SubagentRunResult {
+  stopReason: "completed" | "aborted" | "error";
+  output: string;
+  error?: string;
+}
+
+export interface SubagentRun {
   id: string;
-  listAgents(): DshSubagentDescriptor[] | Promise<DshSubagentDescriptor[]>;
-  resolveLaunch?(
-    agentId: string,
-  ): Promise<{ command: string; args: string[]; env: Record<string, string> } | null>;
+  localAgent: undefined;
+  result: Promise<SubagentRunResult>;
+  dispose(): Promise<void> | void;
+}
+
+export interface SubagentProvider {
+  name: string;
+  capabilities: {
+    outputSchema: false;
+    depthLimit: false;
+    toolFilter: false;
+    persona: false;
+  };
+  inheritsParentContext: false;
+  start(request: SubagentStartRequest): Promise<SubagentRun>;
 }
 
 export interface DshSubagentsService {
-  registerProvider(provider: DshSubagentProvider): (() => void) | void;
-  unregisterProvider?(providerId: string): void;
+  registerProvider(provider: SubagentProvider): (() => void) | void;
+  unregisterProvider?(providerName: string): void;
+}
+
+export interface CordisEntryLike {
+  id?: string;
+  options: {
+    id?: string;
+    name?: string;
+    disabled?: boolean;
+    config?: Record<string, unknown>;
+  };
 }
 
 export interface DshConfigEditorService {
-  get?<T = Record<string, unknown>>(key: string): T | undefined | Promise<T | undefined>;
-  set?<T = Record<string, unknown>>(key: string, value: T): void | Promise<void>;
+  entries(): Iterable<CordisEntryLike> | CordisEntryLike[];
+  edit<T = Record<string, unknown>>(
+    entry: CordisEntryLike,
+    updater: (current: T) => T,
+  ): void | Promise<void>;
 }
 
-export interface DshRemoteService {
-  $mount?(namespace: string, api: Record<string, unknown>): (() => void) | void;
-  mount?(namespace: string, api: Record<string, unknown>): (() => void) | void;
-  provide?(namespace: string, api: Record<string, unknown>): (() => void) | void;
+export interface DshSubprocessHandle {
+  stdin: NodeJS.WritableStream | null;
+  stdout: NodeJS.ReadableStream | null;
+  stderr: NodeJS.ReadableStream | null;
+  kill(signal?: NodeJS.Signals | number): boolean | void;
+  once(event: "exit" | "close" | "error", listener: (...args: unknown[]) => void): unknown;
+}
+
+export interface DshSubprocessService {
+  spawn(
+    command: string,
+    args: string[],
+    options?: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      stdio?: ["pipe", "pipe", "pipe"];
+    },
+  ): DshSubprocessHandle;
+}
+
+export interface DshTypertService {
+  has?(pkg: string): boolean;
+  register?(manifest: unknown): (() => void) | void;
 }
 
 export interface DshPluginContext {
@@ -197,23 +276,54 @@ export interface DshPluginContext {
   configEditor?: DshConfigEditorService;
   credentials?: DshCredentialsService;
   subagents?: DshSubagentsService;
-  remote?: DshRemoteService;
+  subprocess?: DshSubprocessService;
+  typert?: DshTypertService;
+  agentRemote?: AgentRemoteRpcApi & {
+    typertRemote?: Readonly<{
+      service: AgentRemoteRpcApi;
+      serviceKey: string;
+      namespace: string;
+    }>;
+  };
+  fiber?: {
+    entry?: CordisEntryLike;
+  };
+  loader?: {
+    entries?(): Iterable<CordisEntryLike> | CordisEntryLike[];
+  };
+  root?: {
+    loader?: {
+      entries?(): Iterable<CordisEntryLike> | CordisEntryLike[];
+    };
+  };
+  profileContext?: {
+    home?: string;
+  };
+  dshHomePath?(): string;
+  /** Test convenience fallback */
   dshHome?: string;
+  provide?(name: string): void;
+  get?(name: string): unknown;
   plugins?: {
     has?(name: string): boolean;
     list?(): string[] | Array<{ name: string }>;
   };
   on?(event: string, listener: (...args: unknown[]) => void): (() => void) | void;
-  effect?(disposer: () => void | Promise<void>): void;
+  /**
+   * Real Cordis `ctx.effect(setup)`: invokes `setup()` IMMEDIATELY and registers
+   * its returned cleanup function to run on plugin dispose.
+   */
+  effect?(setup: () => (() => void | Promise<void>) | void): void;
   logger?: Pick<Console, "info" | "warn" | "error">;
 }
 
 export const PLUGIN_ID = "dsh-plugin-agent-remote";
-export const REMOTE_RPC_NAMESPACE = "agent-remote";
+export const TYPERT_NAMESPACE = "agentRemote";
 export const PLUGIN_SETTINGS_NAMESPACE = "dsh-plugin-agent-remote";
 export const ACP_ADAPTER_NAMESPACE = "dsh-acp-adapter";
 export const ACP_ADAPTER_PACKAGE = "@zaimokuza/dsh-acp-adapter";
 export const ACP_ENTRY_PREFIX = "ar-";
+export const ACP_AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const DEFAULT_RELEASE_BASE_URL =
   "https://github.com/AkaraChen/agent-remote/releases/latest/download";
 export const DEFAULT_BINARY_VERSION = "latest";

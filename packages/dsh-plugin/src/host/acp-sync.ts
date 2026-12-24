@@ -1,19 +1,25 @@
+import { spawn as nodeSpawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import * as readline from "node:readline";
 import {
   ACP_ADAPTER_NAMESPACE,
   ACP_ADAPTER_PACKAGE,
+  ACP_AGENT_ID_PATTERN,
   ACP_ENTRY_PREFIX,
-  PLUGIN_ID,
   type AcpAdapterAgentEntry,
-  type DshCredentialsService,
+  type CordisEntryLike,
   type DshPluginContext,
-  type DshSubagentDescriptor,
+  type DshSubprocessHandle,
   type LocalServerConfig,
   type LocalServerState,
   type RemoteServerCard,
+  type SubagentProvider,
+  type SubagentRun,
+  type SubagentRunResult,
+  type SubagentStartRequest,
 } from "../shared/types.ts";
 import {
   formatRemoteHostAddress,
-  getRemotePasswordCredentialKey,
   resolveRemoteEffectivePlacement,
   sanitizeIdSlug,
 } from "./remote-servers.ts";
@@ -24,17 +30,33 @@ export interface BuildManagedEntriesInput {
   localState: LocalServerState;
   localDataDir: string;
   remoteCards: RemoteServerCard[];
-  clientConfigPath: string;
+  getCardClientConfigPath: (serverId: string) => string;
 }
 
-const ENV_PLACEHOLDER_RE = /^\$\{([A-Z0-9_]+)\}$/;
+export function formatAcpEntryId(...parts: string[]): string {
+  const joined = [ACP_ENTRY_PREFIX.replace(/-+$/, ""), ...parts.map(sanitizeIdSlug)]
+    .filter((p) => p.length > 0)
+    .join("-")
+    .replace(/-+/g, "-")
+    .replace(/-+$/g, "");
+  if (!ACP_AGENT_ID_PATTERN.test(joined)) {
+    throw new Error(`Invalid ACP entry ID "${joined}"`);
+  }
+  return joined;
+}
 
 export function buildManagedAcpEntries(
   input: BuildManagedEntriesInput,
 ): Record<string, AcpAdapterAgentEntry> {
   const entries: Record<string, AcpAdapterAgentEntry> = {};
-  const { binaryPath, localConfig, localState, localDataDir, remoteCards, clientConfigPath } =
-    input;
+  const {
+    binaryPath,
+    localConfig,
+    localState,
+    localDataDir,
+    remoteCards,
+    getCardClientConfigPath,
+  } = input;
 
   if (!binaryPath) {
     return entries;
@@ -48,7 +70,8 @@ export function buildManagedAcpEntries(
         localState.sandboxAvailable && agent.agentPlacement.includes("inside");
       const placement =
         localConfig.preferSandboxPlacement && supportsInside ? "inside" : "outside";
-      const entryId = `${ACP_ENTRY_PREFIX}local-${sanitizeIdSlug(agent.id)}`;
+      const entryId = formatAcpEntryId("local", agent.id);
+      // Omit `catalogId` (defaults to `id` in @zaimokuza/dsh-acp-adapter) and omit `runtime`.
       entries[entryId] = {
         name: `${agent.name} (Local)`,
         command: binaryPath,
@@ -64,7 +87,6 @@ export function buildManagedAcpEntries(
           localDataDir,
         ],
         env: {},
-        catalogId: `agent-remote:local:${agent.id}`,
       };
     }
   }
@@ -73,10 +95,10 @@ export function buildManagedAcpEntries(
   for (const card of remoteCards) {
     if (!card.enabled) continue;
     const hostAddr = formatRemoteHostAddress(card.host, card.port);
-    const serverSlug = sanitizeIdSlug(card.id);
+    const clientConfigPath = getCardClientConfigPath(card.id);
     for (const agent of card.agents) {
       const placement = resolveRemoteEffectivePlacement(card, agent);
-      const entryId = `${ACP_ENTRY_PREFIX}${serverSlug}-${sanitizeIdSlug(agent.id)}`;
+      const entryId = formatAcpEntryId(card.id, agent.id);
       const args = [
         "connect",
         "--host",
@@ -91,23 +113,19 @@ export function buildManagedAcpEntries(
         placement,
       ];
 
-      const env: Record<string, string> = {
-        AGENT_REMOTE_CONFIG: clientConfigPath,
-      };
-
       if (card.authMode === "identity" && card.identityPath) {
         args.push("--identity", card.identityPath);
-      } else if (card.authMode === "password") {
-        // Store only credential placeholder in settings — NEVER plaintext password!
-        env.AGENT_REMOTE_PASSWORD = `\${${getRemotePasswordCredentialKey(card.id)}}`;
       }
 
+      // Per-card 0600 client config holds resolved credentials & locked TOFU fingerprint.
+      // Zero plaintext passwords and zero unexpanded placeholders in settings/YAML/argv.
       entries[entryId] = {
         name: `${agent.name} (${card.name})`,
         command: binaryPath,
         args,
-        env,
-        catalogId: `agent-remote:remote:${card.id}:${agent.id}`,
+        env: {
+          AGENT_REMOTE_CONFIG: clientConfigPath,
+        },
       };
     }
   }
@@ -115,26 +133,43 @@ export function buildManagedAcpEntries(
   return entries;
 }
 
-export async function resolveEntryEnv(
-  entry: Pick<AcpAdapterAgentEntry, "env">,
-  credentials?: DshCredentialsService,
-): Promise<Record<string, string>> {
-  const resolved: Record<string, string> = {};
-  for (const [k, rawVal] of Object.entries(entry.env)) {
-    const match = ENV_PLACEHOLDER_RE.exec(rawVal);
-    if (match && match[1] && credentials) {
-      const secret = await credentials.get(match[1]);
-      if (secret !== undefined && secret !== null) {
-        resolved[k] = secret;
-        continue;
-      }
+function isAcpAdapterEntry(entry: CordisEntryLike): boolean {
+  if (entry.options?.disabled) return false;
+  return (
+    entry.options?.name === ACP_ADAPTER_PACKAGE ||
+    entry.options?.id === ACP_ADAPTER_NAMESPACE ||
+    entry.id === ACP_ADAPTER_NAMESPACE
+  );
+}
+
+export function findAcpAdapterConfigEntry(ctx: DshPluginContext): CordisEntryLike | undefined {
+  const fromConfigEditor = ctx.configEditor?.entries?.();
+  if (fromConfigEditor) {
+    for (const entry of fromConfigEditor) {
+      if (isAcpAdapterEntry(entry)) return entry;
     }
-    resolved[k] = rawVal;
   }
-  return resolved;
+  return undefined;
 }
 
 export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
+  if (findAcpAdapterConfigEntry(ctx)) {
+    return true;
+  }
+
+  const loaderEntries =
+    ctx.loader?.entries?.() ?? ctx.root?.loader?.entries?.();
+  if (loaderEntries) {
+    for (const entry of loaderEntries) {
+      if (isAcpAdapterEntry(entry)) return true;
+    }
+  }
+
+  if (ctx.get?.("dshAcp") !== undefined) {
+    return true;
+  }
+
+  // Unit-test convenience fallback
   if (ctx.plugins?.has) {
     if (
       ctx.plugins.has(ACP_ADAPTER_PACKAGE) ||
@@ -144,8 +179,7 @@ export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
     }
   }
   if (ctx.plugins?.list) {
-    const list = ctx.plugins.list();
-    for (const item of list) {
+    for (const item of ctx.plugins.list()) {
       const name = typeof item === "string" ? item : item?.name;
       if (name === ACP_ADAPTER_PACKAGE || name === ACP_ADAPTER_NAMESPACE) {
         return true;
@@ -153,6 +187,269 @@ export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
     }
   }
   return false;
+}
+
+function mergeManagedAgents(
+  existingAgentsRaw: unknown,
+  entries: Record<string, AcpAdapterAgentEntry>,
+): Record<string, unknown> {
+  const existingAgents: Record<string, unknown> =
+    existingAgentsRaw &&
+    typeof existingAgentsRaw === "object" &&
+    !Array.isArray(existingAgentsRaw)
+      ? (existingAgentsRaw as Record<string, unknown>)
+      : {};
+
+  const nextAgents: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(existingAgents)) {
+    if (!key.startsWith(ACP_ENTRY_PREFIX)) {
+      nextAgents[key] = value;
+    }
+  }
+  for (const [key, entry] of Object.entries(entries)) {
+    if (!key.startsWith(ACP_ENTRY_PREFIX) || !ACP_AGENT_ID_PATTERN.test(key)) {
+      continue;
+    }
+    nextAgents[key] = {
+      name: entry.name,
+      command: entry.command,
+      args: [...entry.args],
+      env: { ...entry.env },
+    };
+  }
+  return nextAgents;
+}
+
+interface JsonRpcMessage {
+  jsonrpc: "2.0";
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string };
+}
+
+function createAcpSubagentProvider(
+  ctx: DshPluginContext,
+  entryId: string,
+  entry: AcpAdapterAgentEntry,
+): SubagentProvider {
+  return {
+    name: entryId,
+    capabilities: {
+      outputSchema: false,
+      depthLimit: false,
+      toolFilter: false,
+      persona: false,
+    },
+    inheritsParentContext: false,
+    async start(request: SubagentStartRequest): Promise<SubagentRun> {
+      const runId = `ar-run-${randomUUID()}`;
+      const cwd =
+        request.cwd ??
+        request.parent?.session?.header?.cwd ??
+        process.cwd();
+
+      const spawnEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...entry.env,
+      };
+
+      const child: DshSubprocessHandle = ctx.subprocess?.spawn
+        ? ctx.subprocess.spawn(entry.command, [...entry.args], {
+            cwd,
+            env: spawnEnv,
+            stdio: ["pipe", "pipe", "pipe"],
+          })
+        : nodeSpawn(entry.command, [...entry.args], {
+            cwd,
+            env: spawnEnv,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+
+      let disposed = false;
+      let aborted = Boolean(request.signal?.aborted);
+      let nextId = 1;
+      const chunks: string[] = [];
+      const stderrChunks: string[] = [];
+      const pending = new Map<
+        number,
+        { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
+      >();
+
+      const killChild = async (): Promise<void> => {
+        if (disposed) return;
+        disposed = true;
+        try {
+          child.stdin?.end();
+        } catch {
+          // Ignore
+        }
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore
+        }
+      };
+
+      const onAbort = () => {
+        aborted = true;
+        void killChild();
+        for (const [, waiter] of pending) {
+          waiter.reject(new Error("Subagent run aborted"));
+        }
+        pending.clear();
+      };
+
+      if (request.signal) {
+        if (request.signal.aborted) {
+          onAbort();
+        } else {
+          request.signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }
+
+      const sendRaw = (msg: JsonRpcMessage) => {
+        child.stdin?.write(`${JSON.stringify(msg)}\n`);
+      };
+
+      if (child.stdout) {
+        const rl = readline.createInterface({
+          input: child.stdout,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          let msg: JsonRpcMessage;
+          try {
+            msg = JSON.parse(trimmed) as JsonRpcMessage;
+          } catch {
+            return;
+          }
+
+          if (msg.method && msg.id !== undefined) {
+            if (msg.method === "session/request_permission") {
+              sendRaw({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+              });
+            }
+            return;
+          }
+
+          if (msg.method === "session/update" && msg.params) {
+            const update = msg.params.update as
+              | { sessionUpdate?: string; content?: { type?: string; text?: string } }
+              | undefined;
+            if (
+              update?.sessionUpdate === "agent_message_chunk" &&
+              update.content?.type === "text" &&
+              typeof update.content.text === "string"
+            ) {
+              chunks.push(update.content.text);
+            }
+            return;
+          }
+
+          if (typeof msg.id === "number") {
+            const waiter = pending.get(msg.id);
+            if (waiter) {
+              pending.delete(msg.id);
+              if (msg.error) {
+                waiter.reject(new Error(`ACP error ${msg.error.code}: ${msg.error.message}`));
+              } else {
+                waiter.resolve(msg.result ?? {});
+              }
+            }
+          }
+        });
+      }
+
+      child.stderr?.on("data", (chunk: Buffer | string) => {
+        stderrChunks.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+      });
+
+      child.once("error", (err) => {
+        const error = err instanceof Error ? err : new Error(String(err));
+        for (const [, waiter] of pending) {
+          waiter.reject(error);
+        }
+        pending.clear();
+      });
+
+      const rpcRequest = (
+        method: string,
+        params: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        if (aborted) {
+          return Promise.reject(new Error("Subagent run aborted"));
+        }
+        const id = nextId++;
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          sendRaw({ jsonrpc: "2.0", id, method, params });
+        });
+      };
+
+      const result: Promise<SubagentRunResult> = (async () => {
+        try {
+          await rpcRequest("initialize", {
+            protocolVersion: 1,
+            clientInfo: { name: "dsh-plugin-agent-remote", version: "0.1.0" },
+            clientCapabilities: {},
+          });
+          const newSessionRes = await rpcRequest("session/new", {
+            cwd,
+            mcpServers: [],
+          });
+          const sessionId = String(newSessionRes.sessionId ?? "");
+          const promptRes = await rpcRequest("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text: request.prompt }],
+          });
+
+          const rawStop = String(promptRes.stopReason ?? "end_turn");
+          const stopReason: SubagentRunResult["stopReason"] =
+            aborted || rawStop === "cancelled"
+              ? "aborted"
+              : rawStop === "end_turn"
+                ? "completed"
+                : "error";
+
+          return {
+            stopReason,
+            output: chunks.join(""),
+          };
+        } catch (err) {
+          if (aborted) {
+            return {
+              stopReason: "aborted",
+              output: chunks.join(""),
+            };
+          }
+          const detail = stderrChunks.join("").trim();
+          const baseMsg = err instanceof Error ? err.message : String(err);
+          return {
+            stopReason: "error",
+            output: chunks.join(""),
+            error: detail ? `${baseMsg} (${detail})` : baseMsg,
+          };
+        } finally {
+          request.signal?.removeEventListener("abort", onAbort);
+          await killChild();
+        }
+      })();
+
+      return {
+        id: runId,
+        localAgent: undefined,
+        result,
+        dispose: killChild,
+      };
+    },
+  };
 }
 
 export interface AcpSyncResult {
@@ -163,7 +460,7 @@ export interface AcpSyncResult {
 export class AcpAdapterSynchronizer {
   private readonly ctx: DshPluginContext;
   private currentEntries: Record<string, AcpAdapterAgentEntry> = {};
-  private unregisterSubagents: (() => void) | null = null;
+  private subagentDisposers: Array<() => void> = [];
 
   constructor(ctx: DshPluginContext) {
     this.ctx = ctx;
@@ -180,46 +477,39 @@ export class AcpAdapterSynchronizer {
   async sync(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
     this.currentEntries = { ...entries };
 
-    // 1. Hot-sync into ctx.settings["dsh-acp-adapter"], managing ONLY ar-* keys
-    if (this.ctx.settings) {
+    // 1. Primary path: hot-sync via ctx.configEditor.edit(acpEntry, ...)
+    const acpEntry = findAcpAdapterConfigEntry(this.ctx);
+    if (acpEntry && this.ctx.configEditor) {
+      await this.ctx.configEditor.edit<Record<string, unknown>>(acpEntry, (current) => {
+        const base = current && typeof current === "object" ? { ...current } : {};
+        return {
+          ...base,
+          agents: mergeManagedAgents(base.agents, entries),
+        };
+      });
+    } else if (this.ctx.settings) {
+      // Fallback when configEditor entry is absent
       const existingRaw = await this.ctx.settings.get<Record<string, unknown>>(
         ACP_ADAPTER_NAMESPACE,
       );
       const existing: Record<string, unknown> =
         existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
-      const existingAgentsRaw = existing.agents;
-      const existingAgents: Record<string, unknown> =
-        existingAgentsRaw && typeof existingAgentsRaw === "object" && !Array.isArray(existingAgentsRaw)
-          ? (existingAgentsRaw as Record<string, unknown>)
-          : {};
-
-      const nextAgents: Record<string, unknown> = {};
-      // Preserve every non-"ar-" entry untouched
-      for (const [key, value] of Object.entries(existingAgents)) {
-        if (!key.startsWith(ACP_ENTRY_PREFIX)) {
-          nextAgents[key] = value;
-        }
-      }
-      // Write current ar-* entries (strictly { name, command, args, env, catalogId }, no `runtime`)
-      for (const [key, entry] of Object.entries(entries)) {
-        if (!key.startsWith(ACP_ENTRY_PREFIX)) continue;
-        nextAgents[key] = {
-          name: entry.name,
-          command: entry.command,
-          args: [...entry.args],
-          env: { ...entry.env },
-          catalogId: entry.catalogId,
-        };
-      }
-
-      await this.ctx.settings.set(ACP_ADAPTER_NAMESPACE, {
+      const nextValue = {
         ...existing,
-        agents: nextAgents,
-      });
+        agents: mergeManagedAgents(existing.agents, entries),
+      };
+
+      if (typeof this.ctx.settings.replace === "function") {
+        await this.ctx.settings.replace(ACP_ADAPTER_NAMESPACE, nextValue);
+      } else if (typeof this.ctx.settings.update === "function") {
+        await this.ctx.settings.update(ACP_ADAPTER_NAMESPACE, nextValue);
+      } else if (typeof this.ctx.settings.set === "function") {
+        await this.ctx.settings.set(ACP_ADAPTER_NAMESPACE, nextValue);
+      }
     }
 
-    // 2. Fallback path B: register SubagentProvider when ctx.subagents is available
-    this.syncSubagentProvider();
+    // 2. Fallback path B: register one real SubagentProvider per ar-* entry
+    this.syncSubagentProviders();
 
     return {
       syncedEntryIds: Object.keys(this.currentEntries),
@@ -227,53 +517,32 @@ export class AcpAdapterSynchronizer {
     };
   }
 
-  private syncSubagentProvider(): void {
+  private syncSubagentProviders(): void {
     if (!this.ctx.subagents) {
       return;
     }
 
     this.disposeSubagents();
 
-    const entriesSnapshot = { ...this.currentEntries };
-    const credentials = this.ctx.credentials;
-
-    const disposer = this.ctx.subagents.registerProvider({
-      id: PLUGIN_ID,
-      listAgents(): DshSubagentDescriptor[] {
-        return Object.entries(entriesSnapshot).map(([id, entry]) => ({
-          id,
-          name: entry.name,
-          command: entry.command,
-          args: [...entry.args],
-          env: { ...entry.env },
-          catalogId: entry.catalogId,
-        }));
-      },
-      async resolveLaunch(agentId: string) {
-        const entry = entriesSnapshot[agentId];
-        if (!entry) return null;
-        return {
-          command: entry.command,
-          args: [...entry.args],
-          env: await resolveEntryEnv(entry, credentials),
-        };
-      },
-    });
-
-    if (typeof disposer === "function") {
-      this.unregisterSubagents = disposer;
-    } else if (typeof this.ctx.subagents.unregisterProvider === "function") {
-      const subagents = this.ctx.subagents;
-      this.unregisterSubagents = () => subagents.unregisterProvider?.(PLUGIN_ID);
+    for (const [entryId, entry] of Object.entries(this.currentEntries)) {
+      const provider = createAcpSubagentProvider(this.ctx, entryId, entry);
+      const disposer = this.ctx.subagents.registerProvider(provider);
+      if (typeof disposer === "function") {
+        this.subagentDisposers.push(disposer);
+      } else if (typeof this.ctx.subagents.unregisterProvider === "function") {
+        const subagents = this.ctx.subagents;
+        this.subagentDisposers.push(() => subagents.unregisterProvider?.(entryId));
+      }
     }
   }
 
   private disposeSubagents(): void {
-    if (this.unregisterSubagents) {
+    while (this.subagentDisposers.length > 0) {
+      const dispose = this.subagentDisposers.pop()!;
       try {
-        this.unregisterSubagents();
-      } finally {
-        this.unregisterSubagents = null;
+        dispose();
+      } catch {
+        // Ignore
       }
     }
   }

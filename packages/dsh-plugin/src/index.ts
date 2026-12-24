@@ -2,7 +2,8 @@ import {
   AcpAdapterSynchronizer,
   buildManagedAcpEntries,
   detectAcpAdapterInstalled,
-  resolveEntryEnv,
+  findAcpAdapterConfigEntry,
+  formatAcpEntryId,
 } from "./host/acp-sync.ts";
 import {
   BinaryManager,
@@ -17,8 +18,10 @@ import {
   formatRemoteHostAddress,
   getRemotePasswordCredentialKey,
   parseFingerprintMismatch,
+  resolveCredentialSecret,
   resolveRemoteEffectivePlacement,
   sanitizeCardForStorage,
+  unsetCredentialSecret,
 } from "./host/remote-servers.ts";
 import {
   DEFAULT_BINARY_VERSION,
@@ -26,8 +29,9 @@ import {
   DEFAULT_RELEASE_BASE_URL,
   PLUGIN_ID,
   PLUGIN_SETTINGS_NAMESPACE,
-  REMOTE_RPC_NAMESPACE,
+  TYPERT_NAMESPACE,
   type AgentRemoteRpcApi,
+  type CordisEntryLike,
   type DshPluginContext,
   type LocalServerConfig,
   type PluginSettingsState,
@@ -35,31 +39,54 @@ import {
   type RemoteServerCard,
   type RemoteServerInput,
 } from "./shared/types.ts";
+import {
+  PluginSettingsStateSchema,
+  TYPERT,
+  TYPERT_INVOCATIONS,
+  TYPERT_REMOTE,
+} from "./typert/contract.ts";
 
 export * from "./shared/types.ts";
 export {
   AcpAdapterSynchronizer,
   BinaryManager,
   LocalServerManager,
+  PluginSettingsStateSchema,
   RemoteServersManager,
+  TYPERT,
+  TYPERT_INVOCATIONS,
+  TYPERT_REMOTE,
   buildManagedAcpEntries,
   detectAcpAdapterInstalled,
+  findAcpAdapterConfigEntry,
+  formatAcpEntryId,
   formatRemoteHostAddress,
   getCachedBinaryPath,
   getRemotePasswordCredentialKey,
   mapPlatformAssetName,
   parseFingerprintMismatch,
   parseSha256Sums,
+  resolveCredentialSecret,
   resolveDshHome,
-  resolveEntryEnv,
   resolveRemoteEffectivePlacement,
   sanitizeCardForStorage,
+  unsetCredentialSecret,
 };
 
 export const DSH_PLUGIN_PACKAGE = PLUGIN_ID;
 export const name = PLUGIN_ID;
+export const Config = PluginSettingsStateSchema.partial();
 export const inject = {
-  optional: ["settings", "configEditor", "credentials", "subagents", "remote", "plugins"],
+  optional: [
+    "settings",
+    "configEditor",
+    "credentials",
+    "subagents",
+    "subprocess",
+    "typert",
+    "loader",
+    "profileContext",
+  ],
 };
 
 export interface AgentRemotePluginOptions {
@@ -83,19 +110,43 @@ export interface AgentRemotePluginController {
   dispose(): Promise<void>;
 }
 
+function findOwnConfigEntry(ctx: DshPluginContext): CordisEntryLike | undefined {
+  if (ctx.fiber?.entry) {
+    return ctx.fiber.entry;
+  }
+  const entries = ctx.configEditor?.entries?.();
+  if (entries) {
+    for (const entry of entries) {
+      if (
+        entry.options?.name === PLUGIN_ID ||
+        entry.options?.id === PLUGIN_ID ||
+        entry.id === PLUGIN_ID
+      ) {
+        return entry;
+      }
+    }
+  }
+  return undefined;
+}
+
 async function readPluginSettings(
   ctx: DshPluginContext,
   fallback?: Partial<PluginSettingsState>,
 ): Promise<PluginSettingsState> {
-  const fromSettings = ctx.settings
-    ? await ctx.settings.get<Partial<PluginSettingsState>>(PLUGIN_SETTINGS_NAMESPACE)
-    : ctx.configEditor?.get
-      ? await ctx.configEditor.get<Partial<PluginSettingsState>>(PLUGIN_SETTINGS_NAMESPACE)
+  const ownEntry = findOwnConfigEntry(ctx);
+  const fromConfigEditor = ownEntry?.options?.config as
+    | Partial<PluginSettingsState>
+    | undefined;
+
+  const fromSettings =
+    !fromConfigEditor && ctx.settings
+      ? await ctx.settings.get<Partial<PluginSettingsState>>(PLUGIN_SETTINGS_NAMESPACE)
       : undefined;
 
+  const persisted = fromConfigEditor ?? fromSettings;
   const merged = {
     ...fallback,
-    ...fromSettings,
+    ...persisted,
   };
 
   return {
@@ -105,7 +156,7 @@ async function readPluginSettings(
     localServer: {
       ...DEFAULT_LOCAL_SERVER_CONFIG,
       ...fallback?.localServer,
-      ...fromSettings?.localServer,
+      ...persisted?.localServer,
     },
     remoteServers: (merged.remoteServers ?? []).map(sanitizeCardForStorage),
   };
@@ -123,10 +174,23 @@ async function writePluginSettings(
     remoteServers: settings.remoteServers.map(sanitizeCardForStorage),
   };
 
+  const ownEntry = findOwnConfigEntry(ctx);
+  if (ownEntry && ctx.configEditor) {
+    await ctx.configEditor.edit<Record<string, unknown>>(ownEntry, (current) => ({
+      ...(current && typeof current === "object" ? current : {}),
+      ...clean,
+    }));
+    return;
+  }
+
   if (ctx.settings) {
-    await ctx.settings.set(PLUGIN_SETTINGS_NAMESPACE, clean);
-  } else if (ctx.configEditor?.set) {
-    await ctx.configEditor.set(PLUGIN_SETTINGS_NAMESPACE, clean);
+    if (typeof ctx.settings.replace === "function") {
+      await ctx.settings.replace(PLUGIN_SETTINGS_NAMESPACE, clean);
+    } else if (typeof ctx.settings.update === "function") {
+      await ctx.settings.update(PLUGIN_SETTINGS_NAMESPACE, clean);
+    } else if (typeof ctx.settings.set === "function") {
+      await ctx.settings.set(PLUGIN_SETTINGS_NAMESPACE, clean);
+    }
   }
 }
 
@@ -134,7 +198,15 @@ export async function createAgentRemotePlugin(
   ctx: DshPluginContext,
   options: AgentRemotePluginOptions = {},
 ): Promise<AgentRemotePluginController> {
-  const dshHome = resolveDshHome(options.dshHome ?? ctx.dshHome, options.env);
+  const resolvedHomeHint =
+    options.dshHome ??
+    ctx.dshHomePath?.() ??
+    ctx.profileContext?.home ??
+    ctx.dshHome;
+  const dshHome = resolveDshHome(resolvedHomeHint, options.env);
+
+  ctx.settings?.register?.(PLUGIN_SETTINGS_NAMESPACE, { auto: false });
+
   let settings = await readPluginSettings(ctx, options.initialConfig);
 
   const binaryManager = new BinaryManager({
@@ -172,7 +244,8 @@ export async function createAgentRemotePlugin(
       localState: localServerManager.getState(),
       localDataDir: localServerManager.getDataDir(),
       remoteCards: remoteServersManager.listCards(),
-      clientConfigPath: remoteServersManager.getClientConfigPath(),
+      getCardClientConfigPath: (id) =>
+        remoteServersManager.getCardClientConfigPath(id),
     });
     await acpSync.sync(entries);
   };
@@ -258,36 +331,58 @@ export async function createAgentRemotePlugin(
     },
   };
 
-  let unmountRemote: (() => void) | undefined;
-  const remoteMount =
-    ctx.remote?.$mount?.bind(ctx.remote) ??
-    ctx.remote?.mount?.bind(ctx.remote) ??
-    ctx.remote?.provide?.bind(ctx.remote);
-  if (remoteMount) {
-    const maybeCleanup = remoteMount(
-      REMOTE_RPC_NAMESPACE,
-      rpc as unknown as Record<string, unknown>,
-    );
-    if (typeof maybeCleanup === "function") {
-      unmountRemote = maybeCleanup;
+  // Expose Cordis service `agentRemote` for `@deepseek-ai/dsh-typert-loader`
+  ctx.provide?.(TYPERT_NAMESPACE);
+  const serviceWithTypert = Object.assign(rpc, {
+    typertRemote: Object.freeze({
+      service: rpc,
+      serviceKey: TYPERT_NAMESPACE,
+      namespace: TYPERT_NAMESPACE,
+    }),
+  });
+  ctx.agentRemote = serviceWithTypert;
+
+  let unregisterTypert: (() => void) | undefined;
+  if (ctx.typert?.register && !ctx.typert.has?.(PLUGIN_ID)) {
+    const maybeUnregister = ctx.typert.register(TYPERT);
+    if (typeof maybeUnregister === "function") {
+      unregisterTypert = maybeUnregister;
     }
   }
+
+  // Re-materialize 0600 per-card client configs whenever credentials are updated
+  const offCredentialsUpdated = ctx.on?.("credentials/updated", () => {
+    void remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
+  });
 
   let disposed = false;
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
     try {
-      unmountRemote?.();
+      if (typeof offCredentialsUpdated === "function") {
+        offCredentialsUpdated();
+      }
     } catch {
       // Ignore
+    }
+    try {
+      unregisterTypert?.();
+    } catch {
+      // Ignore
+    }
+    if (ctx.agentRemote === serviceWithTypert) {
+      delete ctx.agentRemote;
     }
     acpSync.dispose();
     await localServerManager.dispose();
   };
 
+  // Real Cordis `ctx.effect(setup)` runs `setup()` immediately and calls the returned cleanup on dispose!
   if (typeof ctx.effect === "function") {
-    ctx.effect(() => dispose());
+    ctx.effect(() => () => {
+      void dispose();
+    });
   } else if (typeof ctx.on === "function") {
     ctx.on("dispose", () => {
       void dispose();
@@ -295,6 +390,8 @@ export async function createAgentRemotePlugin(
   }
 
   const init = async (): Promise<PluginStateSnapshot> => {
+    await remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
+
     const needsBinary =
       settings.localServer.enabled ||
       settings.localServer.exposeLocalRuntime ||
@@ -340,7 +437,8 @@ export async function createAgentRemotePlugin(
 }
 
 /**
- * Standard Cordis plugin entrypoint.
+ * Standard Cordis plugin entrypoint (named exports ONLY — no `export default`
+ * so Cordis Loader preserves top-level `inject` metadata).
  */
 export function apply(
   ctx: DshPluginContext,
@@ -351,9 +449,3 @@ export function apply(
     autoStart: true,
   });
 }
-
-export default {
-  name,
-  inject,
-  apply,
-};

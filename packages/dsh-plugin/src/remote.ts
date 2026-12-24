@@ -1,6 +1,15 @@
 export {
-  REMOTE_RPC_NAMESPACE,
+  TYPERT_REMOTE,
+  TYPERT_INVOCATIONS,
+  unwrapRemoteResult,
+  type RemoteResult,
+  type TypertInvocationDescriptor,
+  type TypertParamDescriptor,
+} from "./typert/contract.ts";
+
+export {
   PLUGIN_ID,
+  TYPERT_NAMESPACE,
   type AgentRemoteRpcApi,
   type BinaryStatus,
   type LocalServerConfig,

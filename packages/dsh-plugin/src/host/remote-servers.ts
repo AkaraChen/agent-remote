@@ -33,6 +33,7 @@ export function sanitizeIdSlug(raw: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "");
   return slug || "server";
 }
@@ -117,46 +118,78 @@ export function resolveRemoteEffectivePlacement(
   return "outside";
 }
 
-function updateIsolatedClientConfigFingerprint(
-  configPath: string,
-  hostAddress: string,
-  username: string,
-  fingerprint: string,
-  identityPath?: string,
-): void {
-  const canonical = hostAddress.trim().toLowerCase();
-  let config: { version: 1; hosts: Record<string, Record<string, unknown>> } = {
-    version: 1,
-    hosts: {},
-  };
-  try {
-    const raw = fs.readFileSync(configPath, "utf8");
-    const parsed = JSON.parse(raw) as typeof config;
-    if (parsed && typeof parsed === "object" && parsed.hosts && typeof parsed.hosts === "object") {
-      config = parsed;
-    }
-  } catch {
-    // Fresh file
+export async function resolveCredentialSecret(
+  credentials: DshCredentialsService | undefined,
+  ref: string,
+): Promise<string | undefined> {
+  if (!credentials) return undefined;
+  if (typeof credentials.resolve === "function") {
+    const resolved = await credentials.resolve(ref);
+    return resolved?.value;
   }
-  config.hosts[canonical] = {
-    host: canonical,
-    username,
-    hostKeyFingerprint: fingerprint,
-    ...(identityPath ? { identityPath } : {}),
-    updatedAt: new Date().toISOString(),
+  if (typeof credentials.get === "function") {
+    const val = await credentials.get(ref);
+    return val ?? undefined;
+  }
+  return undefined;
+}
+
+export async function unsetCredentialSecret(
+  credentials: DshCredentialsService | undefined,
+  ref: string,
+): Promise<void> {
+  if (!credentials) return;
+  if (typeof credentials.unset === "function") {
+    await credentials.unset(ref);
+  } else if (typeof credentials.delete === "function") {
+    await credentials.delete(ref);
+  } else if (typeof credentials.remove === "function") {
+    await credentials.remove(ref);
+  }
+}
+
+function writePrivateClientConfigFile(
+  configPath: string,
+  entry: {
+    host: string;
+    username: string;
+    hostKeyFingerprint?: string;
+    password?: string;
+    identityPath?: string;
+  },
+): void {
+  const canonical = entry.host.trim().toLowerCase();
+  const dir = path.dirname(configPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // Best effort
+    }
+  }
+
+  const payload = {
+    version: 1,
+    hosts: {
+      [canonical]: {
+        host: canonical,
+        username: entry.username,
+        hostKeyFingerprint: entry.hostKeyFingerprint ?? "",
+        ...(entry.password ? { password: entry.password } : {}),
+        ...(entry.identityPath ? { identityPath: entry.identityPath } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+    },
   };
-  fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
+
   const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(config, null, 2)}\n`, {
+  fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
   if (process.platform !== "win32") {
-    try {
-      fs.chmodSync(tmpPath, 0o600);
-    } catch {
-      // Best effort
-    }
+    fs.chmodSync(tmpPath, 0o600);
   }
   fs.renameSync(tmpPath, configPath);
 }
@@ -176,8 +209,13 @@ export class RemoteServersManager {
     this.cards = (options.initialCards ?? []).map(sanitizeCardForStorage);
   }
 
-  getClientConfigPath(): string {
-    return path.join(this.dshHome, "agent-remote", "client-config.json");
+  getClientsDir(): string {
+    return path.join(this.dshHome, "agent-remote", "clients");
+  }
+
+  getCardClientConfigPath(serverId: string): string {
+    const safeId = sanitizeIdSlug(serverId);
+    return path.join(this.getClientsDir(), `${safeId}.json`);
   }
 
   listCards(): RemoteServerCard[] {
@@ -189,13 +227,46 @@ export class RemoteServersManager {
     return card ? sanitizeCardForStorage(card) : undefined;
   }
 
-  private async deleteCredential(serverId: string): Promise<void> {
-    if (!this.credentials) return;
-    const key = getRemotePasswordCredentialKey(serverId);
-    if (typeof this.credentials.delete === "function") {
-      await this.credentials.delete(key);
-    } else if (typeof this.credentials.remove === "function") {
-      await this.credentials.remove(key);
+  /**
+   * Materializes a per-card `0600` runtime client config file under
+   * `$DSH_HOME/agent-remote/clients/<card.id>.json` so `agent-remote connect`
+   * spawned directly by `@zaimokuza/dsh-acp-adapter` can authenticate and verify
+   * the locked TOFU fingerprint without putting plaintext passwords in YAML/settings/argv.
+   */
+  async materializeCardClientConfig(card: RemoteServerCard): Promise<string> {
+    const configPath = this.getCardClientConfigPath(card.id);
+    const hostAddr = formatRemoteHostAddress(card.host, card.port);
+    let password: string | undefined;
+    if (card.authMode === "password") {
+      const credKey = getRemotePasswordCredentialKey(card.id);
+      password = await resolveCredentialSecret(this.credentials, credKey);
+    }
+    writePrivateClientConfigFile(configPath, {
+      host: hostAddr,
+      username: card.username,
+      hostKeyFingerprint: card.fingerprint,
+      ...(card.authMode === "password" && password ? { password } : {}),
+      ...(card.authMode === "identity" && card.identityPath
+        ? { identityPath: card.identityPath }
+        : {}),
+    });
+    return configPath;
+  }
+
+  async materializeAllCardClientConfigs(): Promise<void> {
+    for (const card of this.cards) {
+      await this.materializeCardClientConfig(card);
+    }
+  }
+
+  private removeCardClientConfig(serverId: string): void {
+    const configPath = this.getCardClientConfigPath(serverId);
+    try {
+      if (fs.existsSync(configPath)) {
+        fs.unlinkSync(configPath);
+      }
+    } catch {
+      // Best-effort cleanup
     }
   }
 
@@ -214,7 +285,11 @@ export class RemoteServersManager {
   async saveCard(input: RemoteServerInput): Promise<RemoteServerCard> {
     const existingIdx = input.id ? this.cards.findIndex((c) => c.id === input.id) : -1;
     const existing = existingIdx >= 0 ? this.cards[existingIdx]! : undefined;
-    const id = existing ? existing.id : input.id?.trim() ? sanitizeIdSlug(input.id) : this.generateUniqueId(input.name || input.host);
+    const id = existing
+      ? existing.id
+      : input.id?.trim()
+        ? sanitizeIdSlug(input.id)
+        : this.generateUniqueId(input.name || input.host);
 
     const host = input.host.trim();
     const username = input.username.trim();
@@ -225,17 +300,19 @@ export class RemoteServersManager {
       throw new Error("Remote server username is required");
     }
 
-    // Security iron rule: passwords ONLY live in ctx.credentials, never on card/settings
+    const credKey = getRemotePasswordCredentialKey(id);
+
+    // Security iron rule: passwords ONLY live in ctx.credentials (and 0600 runtime client file),
+    // never on card metadata, YAML, settings, or argv.
     if (input.authMode === "password") {
       if (input.password && input.password.length > 0) {
         if (!this.credentials) {
           throw new Error("ctx.credentials service is unavailable; cannot store remote password");
         }
-        const key = getRemotePasswordCredentialKey(id);
-        await this.credentials.set(key, input.password);
+        await this.credentials.set(credKey, input.password);
       }
     } else if (existing?.authMode === "password" || input.authMode === "identity") {
-      await this.deleteCredential(id);
+      await unsetCredentialSecret(this.credentials, credKey);
     }
 
     const hostChanged = existing && (existing.host !== host || existing.port !== input.port);
@@ -270,6 +347,7 @@ export class RemoteServersManager {
       this.cards.push(card);
     }
 
+    await this.materializeCardClientConfig(card);
     await this.onChange?.(this.listCards());
     return card;
   }
@@ -294,7 +372,9 @@ export class RemoteServersManager {
       return false;
     }
     this.cards.splice(idx, 1);
-    await this.deleteCredential(id);
+    const credKey = getRemotePasswordCredentialKey(id);
+    await unsetCredentialSecret(this.credentials, credKey);
+    this.removeCardClientConfig(id);
     await this.onChange?.(this.listCards());
     return true;
   }
@@ -310,7 +390,7 @@ export class RemoteServersManager {
     const card = this.cards[idx]!;
     const binaryPath = await this.ensureBinary();
     const hostAddr = formatRemoteHostAddress(card.host, card.port);
-    const clientConfigPath = this.getClientConfigPath();
+    const clientConfigPath = this.getCardClientConfigPath(card.id);
 
     const args = [
       "remote-agents",
@@ -324,7 +404,7 @@ export class RemoteServersManager {
     let stdinData: string | undefined;
     if (card.authMode === "password") {
       const credKey = getRemotePasswordCredentialKey(card.id);
-      const pw = this.credentials ? await this.credentials.get(credKey) : undefined;
+      const pw = await resolveCredentialSecret(this.credentials, credKey);
       if (!pw) {
         const msg = `Missing stored password credential (${credKey}) for remote server "${card.name}"`;
         this.cards[idx] = sanitizeCardForStorage({ ...card, lastError: msg });
@@ -354,16 +434,6 @@ export class RemoteServersManager {
         timeoutMs: 20_000,
       });
 
-      if (result.hostKeyFingerprint) {
-        updateIsolatedClientConfigFingerprint(
-          clientConfigPath,
-          hostAddr,
-          card.username,
-          result.hostKeyFingerprint,
-          card.authMode === "identity" ? card.identityPath : undefined,
-        );
-      }
-
       const updated = sanitizeCardForStorage({
         ...card,
         fingerprint: result.hostKeyFingerprint || card.fingerprint,
@@ -373,6 +443,7 @@ export class RemoteServersManager {
         fingerprintMismatch: null,
       });
       this.cards[idx] = updated;
+      await this.materializeCardClientConfig(updated);
       await this.onChange?.(this.listCards());
       return updated;
     } catch (err) {

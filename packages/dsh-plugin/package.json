@@ -15,6 +15,7 @@
     ".": "./dist/index.js",
     "./client": "./dist/client.js",
     "./remote": "./dist/remote.js",
+    "./typert": "./dist/typert.host.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -53,6 +54,7 @@
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "zod": "^4.6.7"
   }
 }

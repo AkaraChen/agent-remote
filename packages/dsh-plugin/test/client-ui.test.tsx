@@ -10,6 +10,7 @@ import type {
   PluginStateSnapshot,
   RemoteServerInput,
 } from "../src/shared/types.ts";
+import type { RemoteResult } from "../src/typert/contract.ts";
 
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
 const CLIENT_BUNDLE_PATH = path.join(PKG_DIR, "dist/client.js");
@@ -18,33 +19,39 @@ let domWindow: Window | null = null;
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-function createMockRpcApi(initial: PluginStateSnapshot) {
+function ok<T>(value: T): RemoteResult<T> {
+  return { ok: true, value };
+}
+
+function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
   let state: PluginStateSnapshot = structuredClone(initial);
   const calls: string[] = [];
 
-  const api: AgentRemoteRpcApi = {
-    async getState() {
+  const namespace = {
+    async getState(): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push("getState");
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async setBinaryPath(binaryPath: string) {
+    async setBinaryPath(binaryPath: string): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`setBinaryPath:${binaryPath}`);
       state = {
         ...state,
         settings: { ...state.settings, binaryPath },
         binary: { ...state.binary, binaryPath, state: "ready", source: "custom" },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async ensureBinary() {
+    async ensureBinary(): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push("ensureBinary");
       state = {
         ...state,
         binary: { ...state.binary, state: "ready", percent: 100 },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async updateLocalServer(patch) {
+    async updateLocalServer(
+      patch: Parameters<AgentRemoteRpcApi["updateLocalServer"]>[0],
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`updateLocalServer:${JSON.stringify(patch)}`);
       state = {
         ...state,
@@ -62,13 +69,15 @@ function createMockRpcApi(initial: PluginStateSnapshot) {
             : null,
         },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async probeLocalAgents() {
+    async probeLocalAgents(): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push("probeLocalAgents");
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async saveRemoteServer(input: RemoteServerInput) {
+    async saveRemoteServer(
+      input: RemoteServerInput,
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`saveRemoteServer:${input.name}`);
       const id = input.id ?? input.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
       const nextCard = {
@@ -90,9 +99,9 @@ function createMockRpcApi(initial: PluginStateSnapshot) {
           remoteServers: [...existing, nextCard],
         },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async deleteRemoteServer(id: string) {
+    async deleteRemoteServer(id: string): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`deleteRemoteServer:${id}`);
       state = {
         ...state,
@@ -101,9 +110,12 @@ function createMockRpcApi(initial: PluginStateSnapshot) {
           remoteServers: state.settings.remoteServers.filter((c) => c.id !== id),
         },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async toggleRemoteServer(id: string, enabled: boolean) {
+    async toggleRemoteServer(
+      id: string,
+      enabled: boolean,
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`toggleRemoteServer:${id}:${enabled}`);
       state = {
         ...state,
@@ -114,9 +126,12 @@ function createMockRpcApi(initial: PluginStateSnapshot) {
           ),
         },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
-    async probeRemoteServer(id: string, opts) {
+    async probeRemoteServer(
+      id: string,
+      opts?: { trustNewFingerprint?: boolean },
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`probeRemoteServer:${id}:${Boolean(opts?.trustNewFingerprint)}`);
       state = {
         ...state,
@@ -134,11 +149,11 @@ function createMockRpcApi(initial: PluginStateSnapshot) {
           ),
         },
       };
-      return structuredClone(state);
+      return ok(structuredClone(state));
     },
   };
 
-  return { api, calls };
+  return { namespace, calls };
 }
 
 const PATCHED_GLOBAL_KEYS = [
@@ -202,8 +217,8 @@ afterEach(async () => {
   savedGlobals.clear();
 });
 
-describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
-  it("loads dist/client.js via window.__ModuleLoader__.load with ONLY require('react') and supports all settings interactions without act() warnings", async () => {
+describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () => {
+  it("loads dist/client.js with ONLY require('react'), mounts Typert remote + ctx.slots + ctx.locale + Cordis ctx.effect, distinguishes summary vs page view, and handles interactions without act() warnings", async () => {
     expect(fs.existsSync(CLIENT_BUNDLE_PATH)).toBe(true);
     const bundleSource = fs.readFileSync(CLIENT_BUNDLE_PATH, "utf8");
 
@@ -216,7 +231,6 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
       expect(spec).toBe("react");
     }
 
-    // Track console.error to ensure zero act(...) warnings
     const consoleErrors: string[] = [];
     const origError = console.error;
     console.error = (...args: unknown[]) => {
@@ -224,11 +238,11 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
     };
 
     try {
-      // Simulate DSH browser ModuleLoader
       let registeredId = "";
       let loadedModule: {
         name: string;
-        apply: (ctx: Record<string, unknown>) => void;
+        inject: string[];
+        apply: (ctx: Record<string, unknown>) => Promise<() => Promise<void>>;
       } | null = null;
 
       (domWindow as unknown as Record<string, unknown>).__ModuleLoader__ = {
@@ -241,14 +255,15 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
         },
       };
 
-      // Evaluate dist/client.js in the simulated window context
       const runner = new Function("window", bundleSource);
       runner(domWindow);
 
       expect(registeredId).toBe("dsh-plugin-agent-remote");
       expect(loadedModule).toBeTruthy();
+      // Cordis service names, NOT npm package names
+      expect(loadedModule!.inject).toEqual(["remote", "slots", "locale"]);
 
-      const { api, calls } = createMockRpcApi({
+      const { namespace, calls } = createMockTypertRemoteNamespace({
         settings: {
           binaryPath: "/opt/agent-remote",
           binaryVersion: "0.1.0",
@@ -321,59 +336,123 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
         syncedEntryIds: ["ar-local-claude", "ar-gpu-1-claude"],
       });
 
-      // Register plugin into mock DSH client context and capture `plugins.item` slot
-      let slotEntry: {
-        id: string;
-        component: React.ComponentType<Record<string, unknown>>;
-      } | null = null;
+      // Mock REAL DSH Client services: ctx.remote ($mount), ctx.slots (inject + register), ctx.locale (register/getLocale/subscribe), ctx.effect (immediate setup!)
+      let remoteMounted = false;
+      let remoteDisposed = false;
+      const registeredLocaleDicts: Array<{ ns: string; locale: string; dict: Record<string, string> }> = [];
+      let activeLocale = "zh";
+      const localeSubscribers = new Set<() => void>();
+      const activeSlots = new Map<
+        string,
+        { options: Record<string, unknown>; component: React.ComponentType<Record<string, unknown>> }
+      >();
+      const effectCleanups: Array<() => void | Promise<void>> = [];
 
-      loadedModule!.apply({
+      const remoteObj: Record<string, unknown> = {
+        async $mount(descriptor: { package: string; descriptors: unknown[] }) {
+          expect(descriptor.package).toBe("dsh-plugin-agent-remote");
+          expect(descriptor.descriptors.length).toBe(9);
+          remoteMounted = true;
+          remoteObj.agentRemote = namespace;
+          return async () => {
+            remoteDisposed = true;
+            delete remoteObj.agentRemote;
+          };
+        },
+      };
+
+      const applyCleanup = await loadedModule!.apply({
         locale: {
-          current: "zh",
-          define() {},
-        },
-        remote: {
-          get(ns: string) {
-            return ns === "agent-remote" ? api : undefined;
-          },
-        },
-        settingsUi: {
-          slot(slotName: string, entry: typeof slotEntry) {
-            if (slotName === "plugins.item") {
-              slotEntry = entry;
+          register(ns: string, locale: string, dict: Record<string, string>) {
+            registeredLocaleDicts.push({ ns, locale, dict });
+            // Verify flat dictionary (all values are strings)
+            for (const val of Object.values(dict)) {
+              expect(typeof val).toBe("string");
             }
+            return () => {};
           },
+          getLocale() {
+            return { active: activeLocale, locales: ["en", "zh"], revision: 1 };
+          },
+          subscribe(listener: () => void) {
+            localeSubscribers.add(listener);
+            return () => localeSubscribers.delete(listener);
+          },
+        },
+        remote: remoteObj,
+        slots: {
+          inject(slotName: string, factory: () => (() => void) | void) {
+            const dispose = factory();
+            return () => {
+              dispose?.();
+              activeSlots.delete(slotName);
+            };
+          },
+          register(
+            options: Record<string, unknown>,
+            component: React.ComponentType<Record<string, unknown>>,
+          ) {
+            const name = String(options.name);
+            activeSlots.set(name, { options, component });
+            return () => {
+              activeSlots.delete(name);
+            };
+          },
+        },
+        effect(setup: () => (() => void | Promise<void>) | void) {
+          // Real Cordis semantics: execute setup immediately, save returned cleanup for unload!
+          const cleanup = setup();
+          if (typeof cleanup === "function") {
+            effectCleanups.push(cleanup);
+          }
         },
       });
 
-      expect(slotEntry).toBeTruthy();
-      expect(slotEntry!.id).toBe("dsh-plugin-agent-remote");
+      expect(remoteMounted).toBe(true);
+      expect(remoteDisposed).toBe(false);
+      expect(registeredLocaleDicts.map((d) => d.locale).sort()).toEqual(["en", "zh"]);
+
+      // Both slots MUST remain active after ctx.effect (not self-destructed!)
+      expect(activeSlots.has("plugins.bundle.config")).toBe(true);
+      expect(activeSlots.has("plugins.item")).toBe(true);
+      expect(activeSlots.get("plugins.bundle.config")!.options.key).toBe(
+        "dsh-plugin-agent-remote",
+      );
+      expect(activeSlots.get("plugins.item")!.options.order).toBe(90);
 
       const { createRoot } = await import("react-dom/client");
-      const SettingsComponent = slotEntry!.component;
+      const SlotComponent = activeSlots.get("plugins.item")!.component;
       root = createRoot(container!);
 
+      // 1. `view: "summary"` renders ONLY single-line description — NOT full settings form!
       await act(async () => {
-        root!.render(React.createElement(SettingsComponent, {}));
+        root!.render(React.createElement(SlotComponent, { view: "summary" }));
+      });
+      expect(container!.querySelector('[data-testid="agent-remote-summary"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="agent-remote-settings"]')).toBeNull();
+
+      // 2. `view: "page"` renders full settings page & unwraps RemoteResult<T>
+      await act(async () => {
+        root!.render(React.createElement(SlotComponent, { view: "page" }));
       });
 
-      // 1. Verify gentle @zaimokuza/dsh-acp-adapter banner renders
       const banner = container!.querySelector('[data-testid="acp-adapter-missing-banner"]');
       expect(banner).toBeTruthy();
       expect(banner!.textContent).toContain("dsh plugin add @zaimokuza/dsh-acp-adapter");
-
-      // 2. Verify binary status bar & local initial admin password & agent badge
       expect(
         container!.querySelector('[data-testid="binary-status-badge"]')?.textContent,
       ).toContain("就绪");
-      expect(
-        container!.querySelector('[data-testid="local-initial-password-box"]')?.textContent,
-      ).toContain("secret-first-password");
-      expect(
-        container!.querySelector('[data-testid="local-agent-badges"]')?.textContent,
-      ).toContain("Claude Code");
 
-      // 3. Toggle local server accessible switch (role="switch", aria-checked)
+      // 3. Dynamic locale switch via ctx.locale.subscribe ("zh" -> "en")
+      await act(async () => {
+        activeLocale = "en";
+        for (const fn of localeSubscribers) fn();
+      });
+      expect(
+        container!.querySelector('[data-testid="binary-status-badge"]')?.textContent,
+      ).toContain("Ready");
+
+      // 4. Toggle local server accessible switch
       const localSwitch = container!.querySelector(
         '[data-testid="local-enabled-switch"]',
       ) as HTMLButtonElement;
@@ -388,7 +467,7 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
         "http://127.0.0.1:3000",
       );
 
-      // 4. Fingerprint mismatch prompt & explicit "Trust New Fingerprint" button
+      // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
       const trustBtn = container!.querySelector(
         '[data-testid="remote-trust-btn-gpu-1"]',
@@ -399,7 +478,7 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
       expect(calls).toContain("probeRemoteServer:gpu-1:true");
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeNull();
 
-      // 5. Open Add Remote Server modal and close it via Escape key
+      // 6. Open Add Remote Server modal and close via Escape
       const addBtn = container!.querySelector(
         '[data-testid="add-remote-server-btn"]',
       ) as HTMLButtonElement;
@@ -413,7 +492,7 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
       });
       expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeNull();
 
-      // 6. Delete remote card
+      // 7. Delete remote card
       const deleteBtn = container!.querySelector(
         '[data-testid="remote-delete-gpu-1"]',
       ) as HTMLButtonElement;
@@ -422,6 +501,11 @@ describe("dist/client.js ModuleLoader bundle & Settings UI", () => {
       });
       expect(calls).toContain("deleteRemoteServer:gpu-1");
       expect(container!.querySelector('[data-testid="remote-card-gpu-1"]')).toBeNull();
+
+      // 8. Unload via returned cleanup disposes slots + Typert remote
+      await applyCleanup();
+      expect(activeSlots.size).toBe(0);
+      expect(remoteDisposed).toBe(true);
 
       // Zero act(...) warnings!
       const actWarnings = consoleErrors.filter((msg) => msg.includes("act("));

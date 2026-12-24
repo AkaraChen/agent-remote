@@ -1,16 +1,4 @@
-# Cordis bundle patch for dsh-plugin-agent-remote.
-# Managed statically by the package; runtime configuration is stored via ctx.settings / ctx.configEditor.
-plugins:
-  dsh-plugin-agent-remote:
-    binary:
-      version: latest
-      releaseBaseUrl: https://github.com/AkaraChen/agent-remote/releases/latest/download
-    localServer:
-      enabled: false
-      baseIp: 127.0.0.1
-      sshPort: 2222
-      webPort: 3000
-      exposeLocalRuntime: true
-      localTools: client
-      preferSandboxPlacement: true
-    remoteServers: []
+- insert:
+    - id: dsh-plugin-agent-remote
+      name: 'dsh-plugin-agent-remote'
+      config: {}

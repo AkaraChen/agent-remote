@@ -9,11 +9,12 @@ async function main(): Promise<void> {
   fs.rmSync(DIST_DIR, { recursive: true, force: true });
   fs.mkdirSync(DIST_DIR, { recursive: true });
 
-  // 1. Build Node/ESM host entry & remote contract
+  // 1. Build Node/ESM host entry, remote contract, and typert host manifest
   const hostResult = await Bun.build({
     entrypoints: [
       path.join(PKG_DIR, "src/index.ts"),
       path.join(PKG_DIR, "src/remote.ts"),
+      path.join(PKG_DIR, "src/typert.host.ts"),
     ],
     outdir: DIST_DIR,
     target: "node",
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
   }
 
   // 2. Build browser client bundle as CJS body, then wrap with window.__ModuleLoader__.load
+  //    Pure-JS `zod` is bundled inline; ONLY `react` remains external.
   const clientResult = await Bun.build({
     entrypoints: [path.join(PKG_DIR, "src/client/index.tsx")],
     target: "browser",
@@ -47,7 +49,7 @@ async function main(): Promise<void> {
 
   const rawClientCjs = await clientResult.outputs[0]!.text();
 
-  // Verify ONLY require("react") is used — never dsh-client-ui-primitives or react/jsx-runtime
+  // Verify ONLY require("react") is used — never dsh-client-ui-primitives, zod, or react/jsx-runtime
   const requireMatches = [...rawClientCjs.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g)];
   const disallowed = requireMatches
     .map((m) => m[1]!)
@@ -74,7 +76,7 @@ async function main(): Promise<void> {
 
   fs.writeFileSync(path.join(DIST_DIR, "client.js"), wrappedClient, "utf8");
   console.log(
-    `[dsh-plugin] Built dist/index.js, dist/remote.js, dist/client.js (requires: ${[
+    `[dsh-plugin] Built dist/index.js, dist/remote.js, dist/typert.host.js, dist/client.js (requires: ${[
       ...new Set(requireMatches.map((m) => m[1]!)),
     ].join(", ") || "none"})`,
   );
