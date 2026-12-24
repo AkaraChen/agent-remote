@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  ArrowSquareOutIcon,
   CaretDownIcon as ChevronDownIcon,
   CaretRightIcon as ChevronRightIcon,
   CircleNotchIcon as Loader2Icon,
@@ -15,6 +16,7 @@ import { extractErrorMessage, getApiClient, queryKeys } from "@/api";
 import { AgentIcon } from "@/components/agent-icon";
 import { CopyBlock } from "@/components/copy-block";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -31,6 +33,25 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useCurrentUser } from "@/hooks/use-current-user";
+
+type ClientTab = "acpc" | "dsh" | "lody";
+
+const DSH_INSTALL_WEB =
+  "dsh plugin --profile web add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote";
+const DSH_INSTALL_DESKTOP =
+  "dsh plugin --profile desktop add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote";
+
+const LODY_INSTALL_UNIX =
+  "curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable'";
+const LODY_INSTALL_WINDOWS =
+  "& ([scriptblock]::Create((irm 'https://api.lody.ai/install.ps1'))) -Channel 'stable'";
+const LODY_CUSTOM_ACP_URL = "lody://settings/agents?create=custom";
+
+const CLIENT_TABS: ReadonlyArray<{ id: ClientTab; label: string; hint: string }> = [
+  { id: "acpc", label: "acpc", hint: "终端 CLI" },
+  { id: "dsh", label: "dsh", hint: "DeepSeek Harness" },
+  { id: "lody", label: "lody", hint: "LodyAI" },
+];
 
 function detectDefaultOs(): "unix" | "windows" {
   if (typeof navigator === "undefined") return "unix";
@@ -54,12 +75,14 @@ interface EffectiveAgent {
 }
 
 function AgentConnectSheet({
+  clientTab,
   agent,
   slug,
   publicSshHost,
   username,
   onClose,
 }: {
+  clientTab: ClientTab;
   agent: EffectiveAgent | null;
   slug: string;
   publicSshHost: string;
@@ -75,7 +98,7 @@ function AgentConnectSheet({
     setTools("client");
     setPlacement("outside");
     setAdvancedOpen(false);
-  }, [agent?.id]);
+  }, [agent?.id, clientTab]);
 
   React.useEffect(() => {
     if (!supportsInside && placement === "inside") {
@@ -89,6 +112,7 @@ function AgentConnectSheet({
 
   const hostArg = shellQuoteIfNeeded(publicSshHost);
   const userArg = shellQuoteIfNeeded(username);
+  const agentArg = shellQuoteIfNeeded(agent.id);
   const displayName = `${agent.name} (Remote)`;
   const extraFlags: string[] = [];
   if (tools !== "client") {
@@ -99,9 +123,18 @@ function AgentConnectSheet({
   }
   const flagSuffix = extraFlags.length > 0 ? ` ${extraFlags.join(" ")}` : "";
 
-  const addCommand = `acpc add --slug ${slug} --name ${shellQuoteIfNeeded(displayName)} agent-remote --host ${hostArg} --user ${userArg} --agent ${shellQuoteIfNeeded(agent.id)}${flagSuffix}`;
+  const addCommand = `acpc add --slug ${slug} --name ${shellQuoteIfNeeded(displayName)} agent-remote --host ${hostArg} --user ${userArg} --agent ${agentArg}${flagSuffix}`;
   const runCommand = `acpc -a ${slug}`;
   const resumeCommand = `acpc resume -a ${slug}`;
+  const dshStdioCommand = `agent-remote connect --host ${hostArg} --user ${userArg} --agent ${agentArg}${flagSuffix}`;
+  const lodyCustomCommand = `agent-remote --host ${hostArg} --user ${userArg} --agent ${agentArg}${flagSuffix}`;
+
+  const sheetDescription =
+    clientTab === "acpc"
+      ? "复制以下命令到本机终端即可开始使用。"
+      : clientTab === "dsh"
+        ? "在 DeepSeek Harness 插件或任意 ACP 适配器中接入此 Agent。"
+        : "在 Lody Custom ACP 设置中填入以下名称与启动命令。";
 
   return (
     <Sheet
@@ -119,21 +152,59 @@ function AgentConnectSheet({
             <AgentIcon agentId={agent.id} name={agent.name} className="size-5" />
             <span>连接 {agent.name}</span>
           </SheetTitle>
-          <SheetDescription>
-            复制以下命令到本机终端即可开始使用。
-          </SheetDescription>
+          <SheetDescription>{sheetDescription}</SheetDescription>
         </SheetHeader>
 
         <div className="flex-1 space-y-5 overflow-y-auto px-4 pb-6">
-          <div className="space-y-4">
-            <CopyBlock
-              label="1. 添加到 acpc"
-              hint="仅首次需要"
-              command={addCommand}
-            />
-            <CopyBlock label="2. 启动新会话" command={runCommand} />
-            <CopyBlock label="继续上次会话" command={resumeCommand} />
-          </div>
+          {clientTab === "acpc" && (
+            <div className="space-y-4">
+              <CopyBlock
+                label="1. 添加到 acpc"
+                hint="仅首次需要"
+                command={addCommand}
+              />
+              <CopyBlock label="2. 启动新会话" command={runCommand} />
+              <CopyBlock label="继续上次会话" command={resumeCommand} />
+            </div>
+          )}
+
+          {clientTab === "dsh" && (
+            <div className="space-y-4">
+              <div className="space-y-2 rounded-lg border bg-muted/25 p-3.5 text-xs">
+                <p className="font-medium text-foreground">DSH 插件连接参数</p>
+                <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 font-mono">
+                  <span className="text-muted-foreground">服务器地址</span>
+                  <span className="truncate text-foreground">{publicSshHost}</span>
+                  <span className="text-muted-foreground">用户名</span>
+                  <span className="truncate text-foreground">{username}</span>
+                  <span className="text-muted-foreground">Agent ID</span>
+                  <span className="truncate text-foreground">{agent.id}</span>
+                </div>
+              </div>
+              <CopyBlock
+                label="通用 DSH ACP 适配器 stdio 命令"
+                hint="随高级选项联动"
+                command={dshStdioCommand}
+              />
+            </div>
+          )}
+
+          {clientTab === "lody" && (
+            <div className="space-y-4">
+              <Button asChild className="w-full" variant="default">
+                <a href={LODY_CUSTOM_ACP_URL}>
+                  <ArrowSquareOutIcon className="size-4" />
+                  在 Lody 中打开 Custom ACP 配置
+                </a>
+              </Button>
+              <CopyBlock label="1. 名称" command={displayName} />
+              <CopyBlock
+                label="2. Custom ACP 启动命令"
+                hint="随高级选项联动"
+                command={lodyCustomCommand}
+              />
+            </div>
+          )}
 
           <div className="space-y-3 pt-2">
             <button
@@ -237,6 +308,7 @@ function AgentConnectSheet({
 
 export function ConnectPage() {
   const defaultOs = React.useMemo(() => detectDefaultOs(), []);
+  const [clientTab, setClientTab] = React.useState<ClientTab>("acpc");
   const [selectedOs, setSelectedOs] = React.useState<"unix" | "windows">(defaultOs);
   const [setupOpen, setSetupOpen] = React.useState(false);
   const [activeAgent, setActiveAgent] = React.useState<EffectiveAgent | null>(null);
@@ -289,10 +361,46 @@ export function ConnectPage() {
       `remote-${activeAgent.id.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`)
     : "";
 
+  const setupBarTitle =
+    clientTab === "acpc"
+      ? "首次使用？先在本机安装 acpc 并登录"
+      : clientTab === "dsh"
+        ? "首次使用？在 DeepSeek Harness 中安装插件并连接服务器"
+        : "首次使用？先安装 Lody 并登录远程网关";
+
   return (
     <div className="space-y-6">
+      {/* Client Switcher Tabs: acpc / dsh / lody */}
+      <div
+        role="tablist"
+        aria-label="选择客户端接入方式"
+        className="inline-flex border bg-muted/40 p-0.5"
+      >
+        {CLIENT_TABS.map((tab) => {
+          const active = clientTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`client-tab-${tab.id}`}
+              onClick={() => setClientTab(tab.id)}
+              className={`inline-flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors ${
+                active
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <span className="font-mono">{tab.label}</span>
+              <span className="hidden text-[11px] opacity-70 sm:inline">{tab.hint}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Progressive Disclosure: First-time setup bar */}
-      <div className="rounded-xl border bg-card">
+      <div className="rounded-xl border bg-card" data-testid={`setup-bar-${clientTab}`}>
         <button
           type="button"
           onClick={() => setSetupOpen((prev) => !prev)}
@@ -300,7 +408,7 @@ export function ConnectPage() {
         >
           <div className="flex items-center gap-2.5 text-sm">
             <TerminalIcon className="size-4 shrink-0 text-muted-foreground" />
-            <span className="font-medium">首次使用？先在本机安装 acpc 并登录</span>
+            <span className="font-medium">{setupBarTitle}</span>
           </div>
           <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
             {setupOpen ? "收起" : "查看步骤"}
@@ -310,7 +418,7 @@ export function ConnectPage() {
           </span>
         </button>
 
-        {setupOpen && (
+        {setupOpen && clientTab === "acpc" && (
           <div className="space-y-4 px-4 pb-4 pt-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
@@ -353,6 +461,73 @@ export function ConnectPage() {
               label="1. 安装 acpc"
               command={
                 selectedOs === "windows" ? snippets.install.windows : snippets.install.unix
+              }
+            />
+            <CopyBlock label="2. 登录远程网关" command={loginCommand} />
+          </div>
+        )}
+
+        {setupOpen && clientTab === "dsh" && (
+          <div className="space-y-4 px-4 pb-4 pt-1">
+            <p className="text-xs text-muted-foreground">
+              安装插件后，在 DSH 打开{" "}
+              <span className="font-medium text-foreground">
+                插件 → Agent Remote → 连接服务器
+              </span>
+              ，填入以下连接信息即可同步可用 Agent。
+            </p>
+            <CopyBlock label="1. 安装插件（Web）" command={DSH_INSTALL_WEB} />
+            <CopyBlock label="或安装插件（Desktop）" command={DSH_INSTALL_DESKTOP} />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <CopyBlock label="服务器地址" command={snippets.publicSshHost} />
+              <CopyBlock label="用户名" command={snippets.username} />
+            </div>
+          </div>
+        )}
+
+        {setupOpen && clientTab === "lody" && (
+          <div className="space-y-4 px-4 pb-4 pt-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                安装 Lody 后执行一次登录，再点击下方 Agent 卡片添加 Custom ACP；也可在{" "}
+                <Link
+                  to="/security"
+                  className="font-medium text-foreground underline underline-offset-4"
+                >
+                  账号安全
+                </Link>{" "}
+                绑定 SSH 公钥。
+              </span>
+              <div className="inline-flex shrink-0 rounded-md border bg-muted/50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSelectedOs("unix")}
+                  className={`rounded-sm px-2 py-1 font-medium transition-colors ${
+                    selectedOs === "unix"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  macOS / Linux
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOs("windows")}
+                  className={`rounded-sm px-2 py-1 font-medium transition-colors ${
+                    selectedOs === "windows"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Windows
+                </button>
+              </div>
+            </div>
+
+            <CopyBlock
+              label="1. 安装 Lody"
+              command={
+                selectedOs === "windows" ? LODY_INSTALL_WINDOWS : LODY_INSTALL_UNIX
               }
             />
             <CopyBlock label="2. 登录远程网关" command={loginCommand} />
@@ -418,6 +593,7 @@ export function ConnectPage() {
       )}
 
       <AgentConnectSheet
+        clientTab={clientTab}
         agent={activeAgent}
         slug={activeSlug}
         publicSshHost={snippets.publicSshHost}

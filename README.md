@@ -79,7 +79,7 @@
 bun install
 bun run compile
 
-./dist/agent-remote serve \
+./packages/agent-remote/dist/agent-remote serve \
   --web-host 127.0.0.1 --web-port 3000 \
   --ssh-host 0.0.0.0 --ssh-port 2222
 ```

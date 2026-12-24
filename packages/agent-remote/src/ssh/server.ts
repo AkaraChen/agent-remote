@@ -9,16 +9,27 @@ import {
   validateAcpExecAdmission,
   type AuthenticatedSshUser,
 } from "../acp/gateway.ts";
-import type { AgentProbeFn } from "../agents/index.ts";
+import {
+  computeEffectiveAgents,
+  probeHostAgents,
+  type AgentProbeFn,
+} from "../agents/index.ts";
 import { verifyUserPassword } from "../auth/password.ts";
-import type { HostApiKeyResolverFn } from "../credentials/index.ts";
+import {
+  resolveHostStaticApiKeyForAgent,
+  type HostApiKeyResolverFn,
+} from "../credentials/index.ts";
 import { user, userSshKeys, type AppDatabase } from "../db/index.ts";
 import {
   getOrCreateSshHostPrivateKeyPem,
+  getServerSettingsRaw,
   getSshHostKeyFingerprint,
   parseJsonStringArray,
 } from "../db/settings.ts";
-import { parseAcpExecCommand } from "../engine/command.ts";
+import {
+  ACP_AGENTS_EXEC_COMMAND_NAME,
+  parseAcpExecCommand,
+} from "../engine/command.ts";
 import type { SessionProxyTokenStore } from "../proxy/index.ts";
 
 export interface SshRateLimitOptions {
@@ -397,6 +408,57 @@ export async function startSshGatewayServer(
           void (async () => {
             if (!authenticatedUser) {
               rejectExec();
+              return;
+            }
+
+            if (execInfo.command.trim() === ACP_AGENTS_EXEC_COMMAND_NAME) {
+              const freshUser = options.db
+                .select({
+                  banned: user.banned,
+                  disabledAgents: user.disabledAgents,
+                })
+                .from(user)
+                .where(eq(user.id, authenticatedUser.id))
+                .get();
+              if (!freshUser || freshUser.banned) {
+                rejectExec();
+                return;
+              }
+
+              const channel = acceptExec();
+              try {
+                const probeFn =
+                  options.probeAgents ??
+                  (() => probeHostAgents({ runtimes: options.runtimes }));
+                const resolveHostApiKey =
+                  options.resolveHostApiKey ?? resolveHostStaticApiKeyForAgent;
+                const [probed, settings] = await Promise.all([
+                  probeFn(),
+                  Promise.resolve(getServerSettingsRaw(options.db)),
+                ]);
+                const effectiveDisabled = parseJsonStringArray(
+                  freshUser.disabledAgents,
+                );
+                const agents = computeEffectiveAgents(
+                  probed,
+                  settings,
+                  effectiveDisabled,
+                  resolveHostApiKey,
+                );
+                const payload = JSON.stringify({
+                  username: authenticatedUser.username,
+                  hostKeyFingerprint,
+                  agents,
+                });
+                channel.write(`${payload}\n`);
+                channel.exit(0);
+                channel.end();
+              } catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                channel.stderr.write(`${message}\n`);
+                channel.exit(1);
+                channel.end();
+              }
               return;
             }
 

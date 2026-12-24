@@ -12,6 +12,7 @@ export interface ParsedAcpExecCommand {
 }
 
 export const ACP_EXEC_COMMAND_NAME = "agent-remote-acp";
+export const ACP_AGENTS_EXEC_COMMAND_NAME = "acp-agents";
 
 /**
  * Splits a command string into argv tokens purely in memory (supporting single

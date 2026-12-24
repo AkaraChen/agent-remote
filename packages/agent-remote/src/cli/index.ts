@@ -44,6 +44,14 @@ function parseToolsArg(raw: string | undefined): ToolsLocation {
   return val;
 }
 
+async function readPasswordFromStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks).toString("utf8").replace(/\r?\n$/, "");
+}
+
 const serveCommand = defineCommand({
   meta: {
     name: "serve",
@@ -215,13 +223,32 @@ const loginCommand = defineCommand({
       type: "string",
       description: "SSH password (or set AGENT_REMOTE_PASSWORD)",
     },
+    "password-stdin": {
+      type: "boolean",
+      description: "Read SSH password from stdin (non-interactive)",
+      default: false,
+    },
     identity: {
       type: "string",
       description: "Path to SSH private key file",
     },
+    "accept-tofu": {
+      type: "boolean",
+      description: "Accept first-time server host key (TOFU) without interactive prompts",
+      default: false,
+    },
+    fingerprint: {
+      type: "string",
+      description: "Expected SSH server host key fingerprint (SHA256:...)",
+    },
     "trust-new-host-key": {
       type: "boolean",
       description: "Accept and overwrite a changed server host key fingerprint",
+      default: false,
+    },
+    json: {
+      type: "boolean",
+      description: "Output machine-readable JSON on stdout (non-interactive)",
       default: false,
     },
   },
@@ -230,8 +257,21 @@ const loginCommand = defineCommand({
     let username = args.user?.trim() ?? "";
     let password = args.password ?? process.env.AGENT_REMOTE_PASSWORD;
     const identityPath = args.identity?.trim() || undefined;
+    const expectedFingerprint = args.fingerprint?.trim() || undefined;
+    const jsonOutput = Boolean(args.json);
+    const nonInteractive = Boolean(
+      jsonOutput ||
+        args["accept-tofu"] ||
+        expectedFingerprint ||
+        args["password-stdin"],
+    );
 
-    const isInteractive = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+    if (args["password-stdin"]) {
+      password = await readPasswordFromStdin();
+    }
+
+    const isInteractive =
+      !nonInteractive && Boolean(process.stdin.isTTY && process.stderr.isTTY);
 
     if (isInteractive && (!host || !username || (!password && !identityPath))) {
       clack.intro("agent-remote login");
@@ -273,7 +313,7 @@ const loginCommand = defineCommand({
 
     if (!host || !username) {
       process.stderr.write(
-        "Usage: agent-remote login --host <host:port> --user <username> [--password <pw> | --identity <keyPath>]\n",
+        "Usage: agent-remote login --host <host:port> --user <username> [--password <pw> | --password-stdin | --identity <keyPath>] [--accept-tofu | --fingerprint <SHA256:...>] [--json]\n",
       );
       process.exit(1);
     }
@@ -285,12 +325,17 @@ const loginCommand = defineCommand({
         username,
         password,
         identityPath,
+        expectedHostKeyFingerprint: expectedFingerprint,
         trustNewHostKey: args["trust-new-host-key"],
       });
-      process.stderr.write(
-        `[agent-remote] Logged in as ${result.username}@${result.host} (fingerprint: ${result.hostKeyFingerprint})\n`,
-      );
-      process.stderr.write(`[agent-remote] Saved credentials to ${result.configPath}\n`);
+      if (jsonOutput) {
+        process.stdout.write(`${JSON.stringify(result)}\n`);
+      } else {
+        process.stderr.write(
+          `[agent-remote] Logged in as ${result.username}@${result.host} (fingerprint: ${result.hostKeyFingerprint})\n`,
+        );
+        process.stderr.write(`[agent-remote] Saved credentials to ${result.configPath}\n`);
+      }
     } catch (err) {
       process.stderr.write(
         `[agent-remote] Login failed: ${err instanceof Error ? err.message : String(err)}\n`,
@@ -397,6 +442,222 @@ const connectCommand = defineCommand({
   },
 });
 
+const localCommand = defineCommand({
+  meta: {
+    name: "local",
+    description:
+      "Run a local agent directly over stdio ACP v1 without SSH (supports MXC sandbox + StaticApiKeyProxy)",
+  },
+  args: {
+    agent: {
+      type: "string",
+      description: "Local agent ID (e.g. claude, codex)",
+    },
+    placement: {
+      type: "string",
+      description: 'Agent placement: "outside" (default) or "inside"',
+      default: "outside",
+    },
+    tools: {
+      type: "string",
+      description: 'Tool execution location: "client" (default) or "sandbox"',
+      default: "client",
+    },
+    cwd: {
+      type: "string",
+      description: "Explicit workspace directory (optional; if omitted, deferred to session/new)",
+    },
+    "allow-home": {
+      type: "boolean",
+      description: "Allow binding client workspace tools to $HOME or filesystem root",
+      default: false,
+    },
+    "data-dir": {
+      type: "string",
+      description: "Directory for local sandbox workspaces",
+    },
+  },
+  async run({ args }) {
+    const agentId = args.agent?.trim();
+    if (!agentId) {
+      process.stderr.write(
+        "Usage: agent-remote local --agent <agentId> [--placement outside|inside] [--tools client|sandbox] [--cwd <dir>] [--allow-home]\n",
+      );
+      process.exit(1);
+    }
+
+    try {
+      ensureNativeAssetsExtracted();
+      await ensureKoffiAddonExtracted();
+      const { runLocalAcpStdio } = await import("../acp/local.ts");
+      const code = await runLocalAcpStdio({
+        agentId,
+        placement: parsePlacementArg(args.placement),
+        tools: parseToolsArg(args.tools),
+        cwd: args.cwd,
+        allowHome: Boolean(args["allow-home"]),
+        dataDir: args["data-dir"],
+      });
+      process.exit(code);
+    } catch (err) {
+      process.stderr.write(
+        `[agent-remote] Local ACP failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
+  },
+});
+
+const agentsCommand = defineCommand({
+  meta: {
+    name: "agents",
+    description: "Probe locally installed agents, static API keys, and sandbox capabilities",
+  },
+  args: {
+    json: {
+      type: "boolean",
+      description: "Output a single clean JSON line on stdout",
+      default: false,
+    },
+  },
+  async run({ args }) {
+    ensureNativeAssetsExtracted();
+    await ensureKoffiAddonExtracted();
+    const [{ buildAdminAgentList, probeHostAgents }, { resolveHostStaticApiKeyForAgent }, { probeSandboxCapabilities }] =
+      await Promise.all([
+        import("../agents/index.ts"),
+        import("../credentials/index.ts"),
+        import("../sandbox/index.ts"),
+      ]);
+
+    const probed = await probeHostAgents();
+    const agents = buildAdminAgentList(
+      probed,
+      {
+        globalDisabledAgents: [],
+        publicSshHost: "",
+        updatedAt: new Date(),
+      },
+      resolveHostStaticApiKeyForAgent,
+    );
+    const sandbox = probeSandboxCapabilities();
+
+    if (args.json) {
+      process.stdout.write(`${JSON.stringify({ agents, sandbox })}\n`);
+      return;
+    }
+
+    const installed = agents.filter((a) => a.installed);
+    process.stdout.write(
+      `Installed agents (${installed.length}/${agents.length}):\n`,
+    );
+    for (const a of installed) {
+      const placements = a.agentPlacement.join(", ");
+      const version = a.version ? ` v${a.version}` : "";
+      process.stdout.write(`  - ${a.id} (${a.name}${version}) [${placements}]\n`);
+    }
+    const backendNames = sandbox.backends.map((b) => b.backend).join(", ") || "none";
+    process.stdout.write(
+      `Sandbox: ${sandbox.canEnforceNoneNetwork ? `available (${backendNames})` : `unavailable (${sandbox.publicOnlyUnavailableReason ?? "no backend"})`}\n`,
+    );
+  },
+});
+
+const remoteAgentsCommand = defineCommand({
+  meta: {
+    name: "remote-agents",
+    description: "Probe effective agents on a remote agent-remote SSH gateway",
+  },
+  args: {
+    host: {
+      type: "string",
+      description: "Remote SSH host:port",
+    },
+    user: {
+      type: "string",
+      description: "SSH username (optional if saved via `agent-remote login`)",
+    },
+    identity: {
+      type: "string",
+      description: "Path to SSH private key file",
+    },
+    password: {
+      type: "string",
+      description: "SSH password (or set AGENT_REMOTE_PASSWORD)",
+    },
+    "password-stdin": {
+      type: "boolean",
+      description: "Read SSH password from stdin",
+      default: false,
+    },
+    "accept-tofu": {
+      type: "boolean",
+      description: "Accept first-time server host key (TOFU)",
+      default: false,
+    },
+    fingerprint: {
+      type: "string",
+      description: "Expected SSH server host key fingerprint (SHA256:...)",
+    },
+    "trust-new-host-key": {
+      type: "boolean",
+      description: "Accept a changed server host key fingerprint",
+      default: false,
+    },
+    json: {
+      type: "boolean",
+      description: "Output a single clean JSON line on stdout",
+      default: false,
+    },
+  },
+  async run({ args }) {
+    const host = args.host?.trim();
+    if (!host) {
+      process.stderr.write(
+        "Usage: agent-remote remote-agents --host <host:port> [--user <username>] [--identity <keyPath>] [--password <pw> | --password-stdin] [--accept-tofu | --fingerprint <SHA256:...>] [--json]\n",
+      );
+      process.exit(1);
+    }
+
+    let password = args.password ?? process.env.AGENT_REMOTE_PASSWORD;
+    if (args["password-stdin"]) {
+      password = await readPasswordFromStdin();
+    }
+
+    try {
+      const { fetchRemoteAgents } = await import("../client/index.ts");
+      const result = await fetchRemoteAgents({
+        host,
+        username: args.user?.trim() || undefined,
+        identityPath: args.identity?.trim() || undefined,
+        password,
+        acceptTofu: Boolean(args["accept-tofu"]),
+        expectedHostKeyFingerprint: args.fingerprint?.trim() || undefined,
+        trustNewHostKey: Boolean(args["trust-new-host-key"]),
+      });
+
+      if (args.json) {
+        process.stdout.write(`${JSON.stringify(result)}\n`);
+        return;
+      }
+
+      process.stdout.write(
+        `Remote ${result.username}@${result.host} (${result.hostKeyFingerprint}) — ${result.agents.length} agent(s):\n`,
+      );
+      for (const a of result.agents) {
+        const placements = a.agentPlacement.join(", ");
+        const version = a.version ? ` v${a.version}` : "";
+        process.stdout.write(`  - ${a.id} (${a.name}${version}) [${placements}]\n`);
+      }
+    } catch (err) {
+      process.stderr.write(
+        `[agent-remote] Failed to probe remote agents: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(1);
+    }
+  },
+});
+
 const probeCommand = defineCommand({
   meta: {
     name: "probe",
@@ -422,6 +683,9 @@ export const mainCommand = defineCommand({
     serve: serveCommand,
     login: loginCommand,
     connect: connectCommand,
+    local: localCommand,
+    agents: agentsCommand,
+    "remote-agents": remoteAgentsCommand,
     probe: probeCommand,
   },
   async run({ args }) {

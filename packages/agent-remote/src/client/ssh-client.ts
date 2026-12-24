@@ -1,13 +1,17 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
 import type { ServedMcpTools } from "@botiverse/oar/mcp";
 import { Client as Ssh2Client, type ClientChannel, type ConnectConfig } from "ssh2";
-import type { AgentPlacement } from "../contracts/index.ts";
+import type { AgentPlacement, EffectiveAgentDto } from "../contracts/index.ts";
 import { computeSshKeyFingerprintFromBlob } from "../db/settings.ts";
-import { formatAcpExecCommand, type ToolsLocation } from "../engine/command.ts";
+import {
+  ACP_AGENTS_EXEC_COMMAND_NAME,
+  formatAcpExecCommand,
+  type ToolsLocation,
+} from "../engine/command.ts";
 import { serveWorkspaceMcp } from "../tools/index.ts";
+import { assertSafeClientWorkspaceCwd } from "../tools/workspace-path.ts";
 import {
   getSavedHostProfile,
   parseHostPort,
@@ -87,6 +91,7 @@ export async function loginToRemote(options: SshAuthOptions): Promise<LoginResul
       return false;
     }
     if (
+      !options.expectedHostKeyFingerprint &&
       existing?.hostKeyFingerprint &&
       existing.hostKeyFingerprint !== fingerprint &&
       !options.trustNewHostKey
@@ -137,38 +142,186 @@ export async function loginToRemote(options: SshAuthOptions): Promise<LoginResul
   };
 }
 
+export interface RemoteAgentsProbeOptions {
+  host: string;
+  username?: string;
+  password?: string;
+  identityPath?: string;
+  privateKey?: string | Buffer;
+  configPath?: string;
+  expectedHostKeyFingerprint?: string;
+  acceptTofu?: boolean;
+  trustNewHostKey?: boolean;
+}
+
+export interface RemoteAgentsProbeResult {
+  host: string;
+  username: string;
+  hostKeyFingerprint: string;
+  agents: EffectiveAgentDto[];
+}
+
+/**
+ * Connects over SSH to a remote `agent-remote` gateway and executes the
+ * built-in `"acp-agents"` probe command to retrieve the user's effective agents.
+ */
+export async function fetchRemoteAgents(
+  options: RemoteAgentsProbeOptions,
+): Promise<RemoteAgentsProbeResult> {
+  const configPath = resolveClientConfigPath(options.configPath);
+  const { canonical } = parseHostPort(options.host);
+  const saved = getSavedHostProfile(canonical, configPath);
+
+  const resolvedAuth: SshAuthOptions = {
+    ...options,
+    host: canonical,
+    username: options.username || saved?.username || "",
+    password:
+      options.password ??
+      process.env.AGENT_REMOTE_PASSWORD ??
+      (!options.identityPath && !options.privateKey ? saved?.password : undefined),
+    identityPath: options.identityPath ?? saved?.identityPath,
+  };
+
+  if (!resolvedAuth.username) {
+    throw new Error(
+      "Missing SSH username (provide --user or run `agent-remote login` first).",
+    );
+  }
+
+  const sshClient = new Ssh2Client();
+  let observedFingerprint = "";
+  let hostKeyError: Error | null = null;
+
+  const connectConfig = buildSshConnectConfig(resolvedAuth, (fingerprint) => {
+    observedFingerprint = fingerprint;
+    if (options.expectedHostKeyFingerprint) {
+      if (options.expectedHostKeyFingerprint !== fingerprint) {
+        hostKeyError = new Error(
+          `SSH host key mismatch for ${canonical}! Expected ${options.expectedHostKeyFingerprint}, got ${fingerprint}.`,
+        );
+        return false;
+      }
+      return true;
+    }
+    if (
+      saved?.hostKeyFingerprint &&
+      saved.hostKeyFingerprint !== fingerprint &&
+      !options.trustNewHostKey
+    ) {
+      hostKeyError = new Error(
+        `SSH host key mismatch for ${canonical}! Expected ${saved.hostKeyFingerprint}, got ${fingerprint}.`,
+      );
+      return false;
+    }
+    if (!saved?.hostKeyFingerprint && !options.acceptTofu && !options.trustNewHostKey) {
+      hostKeyError = new Error(
+        `Unknown SSH host key for ${canonical} (${fingerprint}). Pass --accept-tofu, --fingerprint ${fingerprint}, or run \`agent-remote login\` first.`,
+      );
+      return false;
+    }
+    return true;
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      sshClient.once("ready", () => {
+        sshClient.removeAllListeners("error");
+        resolve();
+      });
+      sshClient.once("error", (err) => {
+        sshClient.removeAllListeners("ready");
+        reject(hostKeyError ?? err);
+      });
+      sshClient.connect(connectConfig);
+    });
+
+    if (!saved && observedFingerprint && (options.acceptTofu || options.expectedHostKeyFingerprint)) {
+      try {
+        saveHostProfile(
+          {
+            host: canonical,
+            username: resolvedAuth.username,
+            hostKeyFingerprint: observedFingerprint,
+            ...(resolvedAuth.identityPath ? { identityPath: resolvedAuth.identityPath } : {}),
+            updatedAt: new Date().toISOString(),
+          },
+          configPath,
+        );
+      } catch {
+        // Best-effort TOFU persistence
+      }
+    }
+
+    const { stdout, stderr, exitCode } = await new Promise<{
+      stdout: string;
+      stderr: string;
+      exitCode: number | null;
+    }>((resolve, reject) => {
+      sshClient.exec(ACP_AGENTS_EXEC_COMMAND_NAME, (err, stream) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        const outChunks: Buffer[] = [];
+        const errChunks: Buffer[] = [];
+        let code: number | null = null;
+
+        stream.on("data", (chunk: Buffer) => outChunks.push(chunk));
+        stream.stderr.on("data", (chunk: Buffer) => errChunks.push(chunk));
+        stream.once("exit", (exitStatus: number | null) => {
+          code = exitStatus;
+        });
+        stream.once("close", () => {
+          resolve({
+            stdout: Buffer.concat(outChunks).toString("utf8"),
+            stderr: Buffer.concat(errChunks).toString("utf8"),
+            exitCode: code,
+          });
+        });
+        stream.once("error", reject);
+      });
+    });
+
+    if (exitCode !== 0 && exitCode !== null) {
+      throw new Error(
+        stderr.trim() || `Remote acp-agents command failed with exit code ${exitCode}`,
+      );
+    }
+
+    let parsed: {
+      username?: string;
+      hostKeyFingerprint?: string;
+      agents?: EffectiveAgentDto[];
+    };
+    try {
+      parsed = JSON.parse(stdout.trim()) as typeof parsed;
+    } catch {
+      throw new Error(`Invalid JSON returned by remote acp-agents: ${stdout.trim()}`);
+    }
+
+    if (!Array.isArray(parsed.agents)) {
+      throw new Error("Remote acp-agents response is missing agents array.");
+    }
+
+    return {
+      host: canonical,
+      username: parsed.username || resolvedAuth.username,
+      hostKeyFingerprint: parsed.hostKeyFingerprint || observedFingerprint,
+      agents: parsed.agents,
+    };
+  } finally {
+    sshClient.end();
+    sshClient.destroy();
+  }
+}
+
 export interface ConnectRemoteAcpOptions extends SshAuthOptions {
   agentId: string;
   placement?: AgentPlacement;
   tools?: ToolsLocation;
   cwd?: string;
   allowHome?: boolean;
-}
-
-function safeRealpath(targetPath: string): string {
-  const resolved = path.resolve(targetPath);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
-function assertSafeClientWorkspaceCwd(cwd: string, allowHome?: boolean): void {
-  if (allowHome) return;
-  const realCwd = safeRealpath(cwd);
-  const fsRoot = path.parse(realCwd).root;
-  const homeCandidates = new Set<string>();
-  const envHome = process.env.HOME?.trim();
-  if (envHome) homeCandidates.add(safeRealpath(envHome));
-  const osHome = os.homedir();
-  if (osHome) homeCandidates.add(safeRealpath(osHome));
-
-  if (realCwd === fsRoot || homeCandidates.has(realCwd)) {
-    throw new Error(
-      `Refusing to start client workspace tools in "${realCwd}" ($HOME or filesystem root). Switch into a project directory, pass --cwd <dir>, or pass --allow-home to override.`,
-    );
-  }
 }
 
 export interface RemoteAcpSessionHandle {
