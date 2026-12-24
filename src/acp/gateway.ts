@@ -412,10 +412,17 @@ export async function serveAcpOverChannel(
     let proxyToken: string | undefined;
 
     const needsTempDir =
-      options.execCommand.tools === "sandbox" || options.execCommand.placement === "inside";
+      options.execCommand.tools === "sandbox" ||
+      options.execCommand.placement === "inside" ||
+      (options.execCommand.tools === "client" &&
+        options.execCommand.mcpPort !== undefined &&
+        Boolean(options.execCommand.mcpToken) &&
+        Boolean(options.openReverseStream));
     if (needsTempDir) {
       sessionTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-remote-sess-"));
-      fs.chmodSync(sessionTempDir, 0o700);
+      if (process.platform !== "win32") {
+        fs.chmodSync(sessionTempDir, 0o700);
+      }
     }
 
     let workspaceRoot: string;
@@ -575,6 +582,7 @@ export async function serveAcpOverChannel(
         runtime: admission.runtime,
         installation: effectiveInstallation,
         mcpEndpoint,
+        tokenFileDir: sessionTempDir,
         resumeNativeSessionId: params.resumeNativeSessionId,
         env: extraEnv,
       });
@@ -590,6 +598,7 @@ export async function serveAcpOverChannel(
             runtime: admission.runtime,
             installation: effectiveInstallation,
             mcpEndpoint,
+            tokenFileDir: sessionTempDir,
             env: extraEnv,
           });
           oarSession = await admission.runtime.session(effectiveInstallation, freshOptions);

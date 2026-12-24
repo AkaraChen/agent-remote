@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hc } from "hono/client";
@@ -656,5 +656,148 @@ describe("Stage 1: Control Plane End-to-End", () => {
     expect(bottega).toBeDefined();
     expect(bottega?.installed).toBe(true);
     expect(bottega?.via).toBe("bundled");
+  });
+
+  test("SQLite DB files (and -wal/-shm when present) are restricted to 0600 on non-Windows", () => {
+    if (process.platform === "win32") return;
+    const dbPath = createTempDbPath();
+    const dbCtx = openDatabase(dbPath);
+    try {
+      expect(existsSync(dbPath)).toBe(true);
+      expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        const companion = `${dbPath}${suffix}`;
+        if (existsSync(companion)) {
+          expect(statSync(companion).mode & 0o777).toBe(0o600);
+        }
+      }
+    } finally {
+      dbCtx.close();
+    }
+  });
+
+  test("dual-layer login rate limit isolates client IPs, blocks per-IP username spray, and enforces CSRF + security headers", async () => {
+    const dbPath = createTempDbPath();
+    const dbCtx = openDatabase(dbPath);
+    try {
+      const auth = createAuth({
+        db: dbCtx.db,
+        baseURL: "http://127.0.0.1:3000",
+      });
+      await ensureDefaultAdmin(dbCtx.db, auth, { adminPassword: "AdminPassword123!" });
+
+      const app = createWebApp({
+        db: dbCtx.db,
+        auth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+        loginRateLimit: {
+          points: 2,
+          ipPoints: 4,
+          durationSeconds: 60,
+          blockDurationSeconds: 60,
+          resolveClientIp: (c) => c.req.header("x-test-remote-ip") ?? "127.0.0.1",
+        },
+      });
+
+      // 1. Security headers present on responses
+      const healthRes = await app.request("http://127.0.0.1:3000/api/health");
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(healthRes.headers.get("referrer-policy")).toBe("no-referrer");
+
+      // 2. IP A triggers account lockout on "admin"
+      for (let i = 0; i < 2; i++) {
+        const fail = await signInAs(app, "admin", "WrongPassword!", {
+          "x-test-remote-ip": "198.51.100.10",
+        });
+        expect(fail.response.status).toBe(401);
+      }
+      const lockedA = await signInAs(app, "admin", "AdminPassword123!", {
+        "x-test-remote-ip": "198.51.100.10",
+      });
+      expect(lockedA.response.status).toBe(429);
+
+      // IP B is NOT affected by IP A's lockout and logs in with 200
+      const okB = await signInAs(app, "admin", "AdminPassword123!", {
+        "x-test-remote-ip": "198.51.100.20",
+      });
+      expect(okB.response.status).toBe(200);
+      const adminCookie = okB.cookie;
+      expect(adminCookie).toContain("better-auth.session_token=");
+
+      // 3. Same IP spraying different random usernames hits ipPoints (4) and returns 429
+      for (let i = 0; i < 4; i++) {
+        const spray = await signInAs(app, `random_spray_${i}`, "WrongPassword!", {
+          "x-test-remote-ip": "198.51.100.30",
+        });
+        expect(spray.response.status).toBe(401);
+      }
+      const sprayBlocked = await signInAs(app, "random_spray_4", "WrongPassword!", {
+        "x-test-remote-ip": "198.51.100.30",
+      });
+      expect(sprayBlocked.response.status).toBe(429);
+
+      // 4. CSRF protection: cross-origin Origin & Sec-Fetch-Site: cross-site rejected with 403
+      for (const badOrigin of ["http://127.0.0.1:8088", "https://evil.example"]) {
+        const badSignIn = await app.request("http://127.0.0.1:3000/api/auth/sign-in/username", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: badOrigin,
+            "x-test-remote-ip": "198.51.100.40",
+          },
+          body: JSON.stringify({ username: "admin", password: "AdminPassword123!" }),
+        });
+        expect(badSignIn.status).toBe(403);
+
+        const badSettings = await app.request("http://127.0.0.1:3000/api/admin/settings", {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            cookie: adminCookie,
+            origin: badOrigin,
+          },
+          body: JSON.stringify({ publicSshHost: "evil.example:2222" }),
+        });
+        expect(badSettings.status).toBe(403);
+      }
+
+      const crossSiteSignIn = await app.request("http://127.0.0.1:3000/api/auth/sign-in/username", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "cross-site",
+          "x-test-remote-ip": "198.51.100.40",
+        },
+        body: JSON.stringify({ username: "admin", password: "AdminPassword123!" }),
+      });
+      expect(crossSiteSignIn.status).toBe(403);
+
+      const crossSiteSettings = await app.request("http://127.0.0.1:3000/api/admin/settings", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          cookie: adminCookie,
+          "sec-fetch-site": "cross-site",
+        },
+        body: JSON.stringify({ publicSshHost: "evil.example:2222" }),
+      });
+      expect(crossSiteSettings.status).toBe(403);
+
+      // Same-origin Origin succeeds with 200
+      const sameOriginSettings = await app.request("http://127.0.0.1:3000/api/admin/settings", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          cookie: adminCookie,
+          origin: "http://127.0.0.1:3000",
+        },
+        body: JSON.stringify({ publicSshHost: "safe.example:2222" }),
+      });
+      expect(sameOriginSettings.status).toBe(200);
+    } finally {
+      dbCtx.close();
+    }
   });
 });

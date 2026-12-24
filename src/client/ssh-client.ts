@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { ServedMcpTools } from "@botiverse/oar/mcp";
 import { Client as Ssh2Client, type ClientChannel, type ConnectConfig } from "ssh2";
@@ -141,6 +142,33 @@ export interface ConnectRemoteAcpOptions extends SshAuthOptions {
   placement?: AgentPlacement;
   tools?: ToolsLocation;
   cwd?: string;
+  allowHome?: boolean;
+}
+
+function safeRealpath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function assertSafeClientWorkspaceCwd(cwd: string, allowHome?: boolean): void {
+  if (allowHome) return;
+  const realCwd = safeRealpath(cwd);
+  const fsRoot = path.parse(realCwd).root;
+  const homeCandidates = new Set<string>();
+  const envHome = process.env.HOME?.trim();
+  if (envHome) homeCandidates.add(safeRealpath(envHome));
+  const osHome = os.homedir();
+  if (osHome) homeCandidates.add(safeRealpath(osHome));
+
+  if (realCwd === fsRoot || homeCandidates.has(realCwd)) {
+    throw new Error(
+      `Refusing to start client workspace tools in "${realCwd}" ($HOME or filesystem root). Switch into a project directory, pass --cwd <dir>, or pass --allow-home to override.`,
+    );
+  }
 }
 
 export interface RemoteAcpSessionHandle {
@@ -166,6 +194,10 @@ export async function openRemoteAcpSession(
   const placement: AgentPlacement = options.placement ?? "outside";
   const tools: ToolsLocation = options.tools ?? "client";
   const cwd = path.resolve(options.cwd ?? process.cwd());
+
+  if (tools === "client") {
+    assertSafeClientWorkspaceCwd(cwd, options.allowHome);
+  }
 
   const resolvedAuth: SshAuthOptions = {
     ...options,

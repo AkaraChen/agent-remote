@@ -2,12 +2,16 @@ import type { Context, MiddlewareHandler } from "hono";
 import { RateLimiterMemory, RateLimiterRes } from "rate-limiter-flexible";
 
 export interface LoginRateLimitOptions {
-  /** Max login attempts allowed per key within `durationSeconds`. Default: 10. */
+  /** Max login attempts allowed per `${ip}:${identifier}` within `durationSeconds`. Default: 10. */
   points?: number;
+  /** Max aggregate login attempts allowed per `${ip}` within `durationSeconds`. Default: max(points * 5, 30). */
+  ipPoints?: number;
   /** Window duration in seconds. Default: 60. */
   durationSeconds?: number;
-  /** Block duration in seconds after exceeding `points`. Default: 60. */
+  /** Block duration in seconds after exceeding points. Default: 60. */
   blockDurationSeconds?: number;
+  /** Upper bound on tracked keys per limiter to prevent unbounded Map growth. Default: 10_000. */
+  maxTrackedKeys?: number;
   /**
    * Trust `X-Forwarded-For` / `X-Real-IP` proxy headers.
    * Disabled by default so clients cannot spoof headers to bypass rate limits.
@@ -51,23 +55,76 @@ async function extractLoginIdentifier(req: Request): Promise<string> {
   return "_unknown";
 }
 
+function trackKeyWithBound(
+  tracked: Map<string, number>,
+  limiter: RateLimiterMemory,
+  key: string,
+  maxTrackedKeys: number,
+  ttlMs: number,
+): void {
+  const now = Date.now();
+  if (!tracked.has(key) && tracked.size >= maxTrackedKeys) {
+    // First prune expired entries
+    for (const [existingKey, expiresAt] of tracked) {
+      if (expiresAt <= now) {
+        tracked.delete(existingKey);
+        void limiter.delete(existingKey).catch(() => {});
+      }
+      if (tracked.size < maxTrackedKeys) {
+        break;
+      }
+    }
+    // If still at capacity, evict oldest entries (FIFO / LRU order)
+    while (tracked.size >= maxTrackedKeys) {
+      const oldestKey = tracked.keys().next().value;
+      if (oldestKey === undefined) break;
+      tracked.delete(oldestKey);
+      void limiter.delete(oldestKey).catch(() => {});
+    }
+  }
+  tracked.delete(key);
+  tracked.set(key, now + ttlMs);
+}
+
 export function createLoginRateLimiter(options: LoginRateLimitOptions = {}): {
   limiter: RateLimiterMemory;
+  ipLimiter: RateLimiterMemory;
   middleware: MiddlewareHandler;
 } {
+  const points = options.points ?? 10;
+  const ipPoints = options.ipPoints ?? Math.max(points * 5, 30);
+  const durationSeconds = options.durationSeconds ?? 60;
+  const blockDurationSeconds = options.blockDurationSeconds ?? 60;
+  const maxTrackedKeys = Math.max(1, options.maxTrackedKeys ?? 10_000);
+  const ttlMs = Math.max(durationSeconds, blockDurationSeconds) * 1000;
+
   const limiter = new RateLimiterMemory({
-    points: options.points ?? 10,
-    duration: options.durationSeconds ?? 60,
-    blockDuration: options.blockDurationSeconds ?? 60,
+    points,
+    duration: durationSeconds,
+    blockDuration: blockDurationSeconds,
   });
+
+  const ipLimiter = new RateLimiterMemory({
+    points: ipPoints,
+    duration: durationSeconds,
+    blockDuration: blockDurationSeconds,
+  });
+
+  const trackedAccountKeys = new Map<string, number>();
+  const trackedIpKeys = new Map<string, number>();
 
   const middleware: MiddlewareHandler = async (c, next) => {
     if (c.req.method === "POST" && c.req.path.startsWith("/api/auth/sign-in")) {
       const ip = getClientIp(c, options);
       const identifier = await extractLoginIdentifier(c.req.raw);
-      const key = `${ip}:${identifier}`;
+      const accountKey = `${ip}:${identifier}`;
+
+      trackKeyWithBound(trackedIpKeys, ipLimiter, ip, maxTrackedKeys, ttlMs);
+      trackKeyWithBound(trackedAccountKeys, limiter, accountKey, maxTrackedKeys, ttlMs);
+
       try {
-        await limiter.consume(key, 1);
+        await ipLimiter.consume(ip, 1);
+        await limiter.consume(accountKey, 1);
       } catch (err) {
         if (err instanceof RateLimiterRes) {
           const retryAfterSeconds = Math.max(1, Math.ceil(err.msBeforeNext / 1000));
@@ -82,9 +139,17 @@ export function createLoginRateLimiter(options: LoginRateLimitOptions = {}): {
         }
         throw err;
       }
+
+      await next();
+
+      if (c.res.status >= 200 && c.res.status < 300) {
+        trackedAccountKeys.delete(accountKey);
+        await limiter.delete(accountKey).catch(() => {});
+      }
+      return;
     }
     await next();
   };
 
-  return { limiter, middleware };
+  return { limiter, ipLimiter, middleware };
 }

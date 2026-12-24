@@ -24,6 +24,8 @@ import type { SessionProxyTokenStore } from "../proxy/index.ts";
 export interface SshRateLimitOptions {
   /** Max failed SSH auth attempts per `${ip}:${username}` window. Default: 10. */
   points?: number;
+  /** Max aggregate failed SSH auth attempts per `${ip}` window. Default: max(points * 5, 30). */
+  ipPoints?: number;
   /** Window duration in seconds. Default: 60. */
   durationSeconds?: number;
   /** Block duration in seconds after exceeding points. Default: 60. */
@@ -43,6 +45,10 @@ export interface StartSshGatewayOptions {
   proxyServerPort?: number;
   proxyTokenStore?: SessionProxyTokenStore;
   rateLimit?: SshRateLimitOptions;
+  /** Maximum concurrent SSH connections allowed. Default: 128. */
+  maxConnections?: number;
+  /** Maximum time in ms for a client to complete authentication. Default: 20_000. */
+  authTimeoutMs?: number;
   onSessionCleanup?: () => void;
 }
 
@@ -123,10 +129,23 @@ export async function startSshGatewayServer(
   const hostPrivateKeyPem = getOrCreateSshHostPrivateKeyPem(options.db);
   const hostKeyFingerprint = getSshHostKeyFingerprint(hostPrivateKeyPem);
 
+  const accountPoints = options.rateLimit?.points ?? 10;
+  const ipPoints = options.rateLimit?.ipPoints ?? Math.max(accountPoints * 5, 30);
+  const durationSeconds = options.rateLimit?.durationSeconds ?? 60;
+  const blockDurationSeconds = options.rateLimit?.blockDurationSeconds ?? 60;
+  const maxConnections = options.maxConnections ?? 128;
+  const authTimeoutMs = options.authTimeoutMs ?? 20_000;
+
   const authFailLimiter = new RateLimiterMemory({
-    points: options.rateLimit?.points ?? 10,
-    duration: options.rateLimit?.durationSeconds ?? 60,
-    blockDuration: options.rateLimit?.blockDurationSeconds ?? 60,
+    points: accountPoints,
+    duration: durationSeconds,
+    blockDuration: blockDurationSeconds,
+  });
+
+  const ipFailLimiter = new RateLimiterMemory({
+    points: ipPoints,
+    duration: durationSeconds,
+    blockDuration: blockDurationSeconds,
   });
 
   const activeConnections = new Set<Connection>();
@@ -152,13 +171,33 @@ export async function startSshGatewayServer(
       ident: "SSH-2.0-agent-remote",
     },
     (client: Connection, info) => {
+      if (activeConnections.size >= maxConnections) {
+        client.end();
+        return;
+      }
+
       activeConnections.add(client);
       const remoteIp = info.ip || "unknown";
       let authenticatedUser: AuthenticatedSshUser | null = null;
       const forwards = new Map<number, ForwardedBind>();
       const activeDisposers = new Set<() => Promise<void>>();
 
+      let authTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        if (!authenticatedUser) {
+          client.end();
+        }
+      }, authTimeoutMs);
+      authTimeout.unref?.();
+
+      const clearAuthTimeout = () => {
+        if (authTimeout !== null) {
+          clearTimeout(authTimeout);
+          authTimeout = null;
+        }
+      };
+
       const cleanupConnection = () => {
+        clearAuthTimeout();
         activeConnections.delete(client);
         forwards.clear();
         for (const dispose of Array.from(activeDisposers)) {
@@ -174,21 +213,33 @@ export async function startSshGatewayServer(
       });
 
       const isRateLimited = async (rateKey: string): Promise<boolean> => {
-        const res = await authFailLimiter.get(rateKey);
-        if (res && res.remainingPoints <= 0) {
+        const [accountRes, ipRes] = await Promise.all([
+          authFailLimiter.get(rateKey),
+          ipFailLimiter.get(remoteIp),
+        ]);
+        if ((accountRes && accountRes.remainingPoints <= 0) || (ipRes && ipRes.remainingPoints <= 0)) {
           return true;
         }
         return false;
       };
 
       const recordAuthFailure = async (rateKey: string): Promise<void> => {
-        try {
-          await authFailLimiter.consume(rateKey, 1);
-        } catch (err) {
-          if (!(err instanceof RateLimiterRes)) {
-            // Ignore unexpected limiter errors
-          }
-        }
+        await Promise.all([
+          authFailLimiter.consume(rateKey, 1).catch((err) => {
+            if (!(err instanceof RateLimiterRes)) {
+              // Ignore unexpected limiter errors
+            }
+          }),
+          ipFailLimiter.consume(remoteIp, 1).catch((err) => {
+            if (!(err instanceof RateLimiterRes)) {
+              // Ignore unexpected limiter errors
+            }
+          }),
+        ]);
+      };
+
+      const clearAccountFailures = async (rateKey: string): Promise<void> => {
+        await authFailLimiter.delete(rateKey).catch(() => {});
       };
 
       client.on("authentication", (ctx: AuthContext) => {
@@ -220,6 +271,8 @@ export async function startSshGatewayServer(
               role: verified.role,
               disabledAgents: parseJsonStringArray(verified.disabledAgents),
             };
+            clearAuthTimeout();
+            await clearAccountFailures(rateKey);
             ctx.accept();
             return;
           }
@@ -227,9 +280,7 @@ export async function startSshGatewayServer(
           if (ctx.method === "publickey") {
             const loaded = loadUserForPublicKeyAuth(options.db, username);
             if (!loaded || loaded.publicKeys.length === 0) {
-              if (ctx.signature) {
-                await recordAuthFailure(rateKey);
-              }
+              await recordAuthFailure(rateKey);
               ctx.reject(["publickey", "password"]);
               return;
             }
@@ -250,9 +301,7 @@ export async function startSshGatewayServer(
             }
 
             if (!matchedKey || matchedKey instanceof Error || Array.isArray(matchedKey)) {
-              if (ctx.signature) {
-                await recordAuthFailure(rateKey);
-              }
+              await recordAuthFailure(rateKey);
               ctx.reject(["publickey", "password"]);
               return;
             }
@@ -275,6 +324,8 @@ export async function startSshGatewayServer(
             }
 
             authenticatedUser = loaded.authUser;
+            clearAuthTimeout();
+            await clearAccountFailures(rateKey);
             ctx.accept();
             return;
           }

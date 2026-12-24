@@ -417,6 +417,39 @@ describe("True single-binary /tmp release E2E", () => {
     expect(snippets.agents.length).toBeGreaterThan(0);
 
     const targetAgentId = snippets.agents[0]!.agentId;
+    const clientWorkspaceDir = path.join(clientHomeDir, "workspace");
+    fs.mkdirSync(clientWorkspaceDir, { recursive: true });
+
+    // 5b. Client safety guard: refuse --cwd $HOME and --cwd / unless --allow-home is passed
+    for (const forbiddenCwd of [clientHomeDir, path.parse(clientWorkspaceDir).root]) {
+      const blockedProc = Bun.spawnSync(
+        [
+          standaloneBin,
+          "connect",
+          "--host",
+          publicSshHost,
+          "--user",
+          "alice",
+          "--agent",
+          targetAgentId,
+          "--identity",
+          privateKeyPath,
+          "--cwd",
+          forbiddenCwd,
+        ],
+        {
+          cwd: releaseDir,
+          env: {
+            ...process.env,
+            HOME: clientHomeDir,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(blockedProc.exitCode).not.toBe(0);
+      expect(blockedProc.stderr.toString("utf8")).toContain("Refusing to start client workspace tools");
+    }
 
     // 6. Use the SAME compiled binary ./agent-remote over real SSH to run ACP v1 initialize -> session/list
     const clientProc = spawn(
@@ -432,7 +465,7 @@ describe("True single-binary /tmp release E2E", () => {
         "--identity",
         privateKeyPath,
         "--cwd",
-        clientHomeDir,
+        clientWorkspaceDir,
       ],
       {
         cwd: releaseDir,

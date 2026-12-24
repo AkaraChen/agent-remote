@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
+import { secureHeaders } from "hono/secure-headers";
 import { probeHostAgents, type AgentProbeFn } from "../agents/index.ts";
 import {
   createLoginRateLimiter,
@@ -20,6 +21,7 @@ export interface CreateWebAppOptions {
   probeAgents?: AgentProbeFn;
   resolveHostApiKey?: HostApiKeyResolverFn;
   loginRateLimit?: LoginRateLimitOptions;
+  trustedOrigins?: readonly string[];
 }
 
 const DISK_CONTENT_TYPES: Record<string, string> = {
@@ -112,8 +114,48 @@ export function createWebApp(options: CreateWebAppOptions) {
   });
 
   const hasEmbeddedAssets = Object.keys(EMBEDDED_WEB_ASSETS).length > 0;
+  const trustedOriginSet = new Set(
+    (options.trustedOrigins ?? []).map((origin) => origin.trim()).filter(Boolean),
+  );
+
+  const sameOriginCsrfGuard: MiddlewareHandler = async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      await next();
+      return;
+    }
+
+    const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+    if (secFetchSite === "cross-site") {
+      return c.json({ error: "Cross-site request forbidden" }, 403);
+    }
+
+    const originHeader = c.req.header("origin")?.trim();
+    if (originHeader) {
+      let expectedOrigin: string;
+      try {
+        expectedOrigin = new URL(c.req.url).origin;
+      } catch {
+        return c.json({ error: "Cross-origin request forbidden" }, 403);
+      }
+      if (originHeader !== expectedOrigin && !trustedOriginSet.has(originHeader)) {
+        return c.json({ error: "Cross-origin request forbidden" }, 403);
+      }
+    }
+
+    await next();
+  };
 
   const app = new Hono<{ Variables: AuthVariables }>()
+    .use(
+      "*",
+      secureHeaders({
+        xFrameOptions: "DENY",
+        xContentTypeOptions: "nosniff",
+        referrerPolicy: "no-referrer",
+      }),
+    )
+    .use("/api/*", sameOriginCsrfGuard)
     .get("/api/health", (c) => c.json({ ok: true }))
     .use("/api/auth/*", loginRateLimitMiddleware)
     .on(["POST", "GET"], "/api/auth/*", (c) => options.auth.handler(c.req.raw))

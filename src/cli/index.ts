@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as clack from "@clack/prompts";
 import { defineCommand, runMain } from "citty";
@@ -85,6 +86,10 @@ const serveCommand = defineCommand({
     const webHost = args["web-host"];
     const sshHost = args["ssh-host"];
     const dataDir = path.resolve(args["data-dir"]);
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      fs.chmodSync(dataDir, 0o700);
+    }
     const baseURL = process.env.AGENT_REMOTE_BASE_URL ?? `http://${webHost}:${webPort}`;
 
     const dbCtx = openDatabase(args.db);
@@ -95,9 +100,18 @@ const serveCommand = defineCommand({
 
     await ensureDefaultAdmin(dbCtx.db, auth);
 
+    let webServer: ReturnType<typeof Bun.serve> | undefined;
     const webApp = createWebApp({
       db: dbCtx.db,
       auth,
+      loginRateLimit: {
+        resolveClientIp: (c) => {
+          const srv =
+            (c.env as { requestIP?: (req: Request) => { address: string } | null } | undefined) ??
+            webServer;
+          return srv?.requestIP?.(c.req.raw)?.address;
+        },
+      },
     });
 
     // Dedicated loopback-only internal HTTP listener for StaticApiKeyProxy (never exposed externally).
@@ -108,10 +122,12 @@ const serveCommand = defineCommand({
       fetch: proxyApp.fetch,
     });
 
-    const webServer = Bun.serve({
+    webServer = Bun.serve({
       hostname: webHost,
       port: webPort,
-      fetch: webApp.fetch,
+      fetch(req, server) {
+        return webApp.fetch(req, server);
+      },
     });
 
     const resolvedDb = args.db !== ":memory:" ? path.resolve(args.db) : undefined;
@@ -288,6 +304,11 @@ const connectArgs = {
     type: "string" as const,
     description: "SSH password (or set AGENT_REMOTE_PASSWORD)",
   },
+  "allow-home": {
+    type: "boolean" as const,
+    description: "Allow starting client workspace tools in $HOME or filesystem root",
+    default: false,
+  },
 };
 
 async function executeConnect(args: {
@@ -299,10 +320,11 @@ async function executeConnect(args: {
   cwd?: string;
   identity?: string;
   password?: string;
+  "allow-home"?: boolean;
 }): Promise<void> {
   if (!args.host || !args.agent) {
     process.stderr.write(
-      "Usage: agent-remote connect --host <host:port> --user <username> --agent <agentId> [--placement outside|inside] [--tools client|sandbox] [--cwd <dir>] [--identity <keyPath>]\n",
+      "Usage: agent-remote connect --host <host:port> --user <username> --agent <agentId> [--placement outside|inside] [--tools client|sandbox] [--cwd <dir>] [--allow-home] [--identity <keyPath>]\n",
     );
     process.exit(1);
   }
@@ -314,6 +336,7 @@ async function executeConnect(args: {
     placement: parsePlacementArg(args.placement),
     tools: parseToolsArg(args.tools),
     cwd: args.cwd,
+    allowHome: Boolean(args["allow-home"]),
     identityPath: args.identity,
     password: args.password,
   };
@@ -389,7 +412,31 @@ if (import.meta.main) {
   }
 
   if (internalCmd === "__mcp-remote") {
-    const subArgs = process.argv.slice(3);
+    const rawSubArgs = process.argv.slice(3);
+    const subArgs: string[] = [];
+    let tokenFilePath: string | undefined;
+
+    for (let i = 0; i < rawSubArgs.length; i++) {
+      const arg = rawSubArgs[i]!;
+      if (arg === "--token-file" && i + 1 < rawSubArgs.length) {
+        tokenFilePath = rawSubArgs[i + 1];
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("--token-file=")) {
+        tokenFilePath = arg.slice("--token-file=".length);
+        continue;
+      }
+      subArgs.push(arg);
+    }
+
+    if (tokenFilePath) {
+      const token = fs.readFileSync(tokenFilePath, "utf8").trim();
+      if (token) {
+        subArgs.push("--header", `Authorization:Bearer ${token}`);
+      }
+    }
+
     if (!subArgs.includes("--no-oauth")) {
       subArgs.push("--no-oauth");
     }

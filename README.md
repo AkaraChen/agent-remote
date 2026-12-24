@@ -80,7 +80,7 @@ bun install
 bun run compile
 
 ./dist/agent-remote serve \
-  --web-host 0.0.0.0 --web-port 3000 \
+  --web-host 127.0.0.1 --web-port 3000 \
   --ssh-host 0.0.0.0 --ssh-port 2222
 ```
 
@@ -119,6 +119,14 @@ acpc -a remote-claude
 | `--ssh-host` / `--ssh-port` | `0.0.0.0` / `2222` | 远程连接监听地址与端口（可配合 Tailscale / Cloudflare Tunnel 暴露） |
 | `--db` | `./agent-remote.db` | 本地数据文件路径（自动建库迁移） |
 | `--data-dir` | `./data` | 会话与沙盒工作区目录 |
+
+---
+
+## 安全提示
+
+- **`outside` 订阅态信任边界**：使用宿主机订阅态运行 `outside` Agent 时，Agent 进程运行在宿主机用户环境下；仅向可信朋友开放，建议用独立低权限 Linux 用户或容器运行 `agent-remote serve`。
+- **Web 面板勿裸露明文公网 HTTP**：`--web-host` 默认绑定 `127.0.0.1`，远程访问请通过 Tailscale、Cloudflare Tunnel 或 HTTPS 反向代理暴露。
+- **客户端目录保护**：客户端信任所连接的服务端，默认禁止在 `$HOME` 或 `/` 目录启动本地工具模式（`--tools client`）以免暴露本机私钥或凭据；请进入具体项目目录运行，或显式传 `--allow-home` 覆盖。
 
 ---
 

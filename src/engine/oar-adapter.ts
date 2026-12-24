@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import type { SessionUpdate, ToolKind } from "@agentclientprotocol/sdk";
 import {
   installedSessionCapabilities,
@@ -45,6 +48,8 @@ export function buildOarMcpServerConfig(params: {
   token: string;
   runtime: Runtime;
   installation: AvailableInstallation;
+  /** Session-scoped 0700 directory for writing the 0600 `__mcp-remote --token-file`. */
+  tokenFileDir?: string;
 }): McpServer | null {
   const caps = installedSessionCapabilities(params.runtime, params.installation);
   if (caps.refusedSessionOptions?.mcpServers) {
@@ -68,10 +73,23 @@ export function buildOarMcpServerConfig(params: {
     };
   }
 
-  // Fallback: stdio mcp-remote bridge (no env credentials required; passes header via argv).
+  // Fallback: stdio mcp-remote bridge (no env/headers on McpServer because OAR refuses
+  // mcpServerCredentials; pass token via 0600 --token-file so it never appears in argv/cmdline).
   const supportsStdio = !caps.mcpTransports || caps.mcpTransports.includes("stdio");
   if (!supportsStdio) {
     return null;
+  }
+
+  const tokenDir =
+    params.tokenFileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "agent-remote-mcp-token-"));
+  fs.mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    fs.chmodSync(tokenDir, 0o700);
+  }
+  const tokenFilePath = path.join(tokenDir, "mcp-remote-token");
+  fs.writeFileSync(tokenFilePath, `${params.token}\n`, { mode: 0o600 });
+  if (process.platform !== "win32") {
+    fs.chmodSync(tokenFilePath, 0o600);
   }
 
   const { command, prefixArgs } = resolveMcpRemoteCommand();
@@ -81,8 +99,8 @@ export function buildOarMcpServerConfig(params: {
     args: [
       ...prefixArgs,
       params.url,
-      "--header",
-      `Authorization:Bearer ${params.token}`,
+      "--token-file",
+      tokenFilePath,
       "--no-oauth",
     ],
   };
@@ -97,6 +115,7 @@ export function buildOarSessionOptions(params: {
   runtime: Runtime;
   installation: AvailableInstallation;
   mcpEndpoint?: { url: string; token: string };
+  tokenFileDir?: string;
   resumeNativeSessionId?: string;
   env?: Record<string, string | null>;
 }): SessionOptions {
@@ -111,6 +130,7 @@ export function buildOarSessionOptions(params: {
       token: params.mcpEndpoint.token,
       runtime: params.runtime,
       installation: params.installation,
+      tokenFileDir: params.tokenFileDir,
     });
     if (serverCfg) {
       mcpServers = [serverCfg];

@@ -36,10 +36,21 @@ export interface VerifiedCredentialUser {
   disabledAgents: string;
 }
 
+let dummyArgon2HashPromise: Promise<string> | null = null;
+
+function getDummyArgon2Hash(): Promise<string> {
+  if (!dummyArgon2HashPromise) {
+    dummyArgon2HashPromise = hashPassword("agent-remote-dummy-argon2-timing-secret");
+  }
+  return dummyArgon2HashPromise;
+}
+
 /**
  * Verifies a username + password pair directly against the better-auth
  * `user` + `account` (providerId = "credential") tables using Argon2id.
- * Intended to be called directly by Stage 3 `ssh2` password authentication.
+ * Always runs a dummy Argon2id verification when the user does not exist,
+ * is banned, or has no password record so username enumeration timing
+ * differences are eliminated.
  */
 export async function verifyUserPassword(
   db: AppDatabase,
@@ -47,7 +58,12 @@ export async function verifyUserPassword(
   password: string,
 ): Promise<VerifiedCredentialUser | null> {
   const normalized = username.trim().toLowerCase();
-  if (!normalized || !password) {
+  if (!password) {
+    return null;
+  }
+
+  if (!normalized) {
+    await verifyPassword({ hash: await getDummyArgon2Hash(), password });
     return null;
   }
 
@@ -58,6 +74,7 @@ export async function verifyUserPassword(
     .get();
 
   if (!foundUser || foundUser.banned) {
+    await verifyPassword({ hash: await getDummyArgon2Hash(), password });
     return null;
   }
 
@@ -68,6 +85,7 @@ export async function verifyUserPassword(
     .get();
 
   if (!credentialAccount?.password) {
+    await verifyPassword({ hash: await getDummyArgon2Hash(), password });
     return null;
   }
 
