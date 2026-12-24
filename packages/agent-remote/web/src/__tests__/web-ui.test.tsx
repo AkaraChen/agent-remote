@@ -368,8 +368,76 @@ describe("Web UI + Hono RPC integration", () => {
       expect(claudeSheet.textContent).toContain("--tools sandbox");
     });
 
-    // Close sheet before navigating
+    // Close sheet before testing dsh & lody tabs
     fireEvent.keyDown(claudeSheet, { key: "Escape" });
+
+    // Switch to `dsh` tab, expand first-time setup bar, and verify DSH drawer commands
+    fireEvent.click(screen.getByTestId("client-tab-dsh"));
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-bar-dsh")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByTestId("setup-bar-dsh")).getByRole("button"));
+    await waitFor(() => {
+      const barText = screen.getByTestId("setup-bar-dsh").textContent ?? "";
+      expect(barText).toContain(
+        "dsh plugin --profile web add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote",
+      );
+      expect(barText).toContain(
+        "dsh plugin --profile desktop add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote",
+      );
+      expect(barText).toContain("ssh.demo.internal:2222");
+      expect(barText).toContain("friend1");
+    });
+
+    fireEvent.click(screen.getByTestId("agent-card-claude"));
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-connect-sheet-claude")).toBeTruthy();
+    });
+    const dshSheet = screen.getByTestId("agent-connect-sheet-claude");
+    expect(dshSheet.textContent).toContain(
+      "agent-remote connect --host ssh.demo.internal:2222 --user friend1 --agent claude",
+    );
+    fireEvent.click(within(dshSheet).getByRole("button", { name: /高级选项/ }));
+    await waitFor(() => {
+      expect(within(dshSheet).getByRole("button", { name: /远端沙盒/ })).toBeTruthy();
+    });
+    fireEvent.click(within(dshSheet).getByRole("button", { name: /远端沙盒/ }));
+    await waitFor(() => {
+      expect(dshSheet.textContent).toContain("--tools sandbox");
+    });
+    fireEvent.keyDown(dshSheet, { key: "Escape" });
+
+    // Switch to `lody` tab, verify setup bar + Lody deep link & Custom ACP command
+    fireEvent.click(screen.getByTestId("client-tab-lody"));
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-bar-lody")).toBeTruthy();
+    });
+    const lodyBarText = screen.getByTestId("setup-bar-lody").textContent ?? "";
+    expect(lodyBarText).toContain("https://api.lody.ai/install.sh");
+    expect(lodyBarText).toContain("agent-remote login --host ssh.demo.internal:2222 --user friend1");
+
+    fireEvent.click(screen.getByTestId("agent-card-claude"));
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-connect-sheet-claude")).toBeTruthy();
+    });
+    const lodySheet = screen.getByTestId("agent-connect-sheet-claude");
+    const lodyLink = within(lodySheet).getByRole("link", {
+      name: /在 Lody 中打开 Custom ACP 配置/,
+    }) as HTMLAnchorElement;
+    expect(lodyLink.getAttribute("href")).toBe("lody://settings/agents?create=custom");
+    expect(lodySheet.textContent).toContain("Claude Code (Remote)");
+    expect(lodySheet.textContent).toContain(
+      "agent-remote --host ssh.demo.internal:2222 --user friend1 --agent claude",
+    );
+    fireEvent.click(within(lodySheet).getByRole("button", { name: /高级选项/ }));
+    await waitFor(() => {
+      expect(within(lodySheet).getByRole("button", { name: /远端沙盒/ })).toBeTruthy();
+    });
+    fireEvent.click(within(lodySheet).getByRole("button", { name: /远端沙盒/ }));
+    await waitFor(() => {
+      expect(lodySheet.textContent).toContain("--tools sandbox");
+    });
+    fireEvent.keyDown(lodySheet, { key: "Escape" });
 
     // Direct navigation to /admin/users as non-admin must redirect to /connect
     await act(async () => {

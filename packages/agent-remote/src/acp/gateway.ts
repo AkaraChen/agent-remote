@@ -58,6 +58,7 @@ import {
 } from "../proxy/index.ts";
 import { assertPlacementAllowed } from "../sandbox/index.ts";
 import { serveWorkspaceMcp, type AuthorizeToolCallFn } from "../tools/index.ts";
+import { assertSafeClientWorkspaceCwd } from "../tools/workspace-path.ts";
 import {
   appendAcpSessionEvent,
   createAcpSession,
@@ -76,12 +77,23 @@ export interface AuthenticatedSshUser {
   disabledAgents: string[];
 }
 
+export type AcpChannelTransport =
+  | Duplex
+  | {
+      readable: Readable;
+      writable: Writable;
+    };
+
 export interface AcpGatewayOptions {
-  channel: Duplex;
+  channel: AcpChannelTransport;
   db: AppDatabase;
   user: AuthenticatedSshUser;
   execCommand: ParsedAcpExecCommand;
   dataDir: string;
+  /** When set, runs in local direct-stdio mode (in-process host MCP for `--tools client` instead of SSH reverse tunnel). */
+  localMode?: {
+    allowHome?: boolean;
+  };
   /** Additional host paths explicitly denied inside sandboxes (e.g. server SQLite DB directory). */
   extraDeniedPaths?: readonly string[];
   runtimes?: readonly Runtime[];
@@ -415,9 +427,10 @@ export async function serveAcpOverChannel(
       options.execCommand.tools === "sandbox" ||
       options.execCommand.placement === "inside" ||
       (options.execCommand.tools === "client" &&
-        options.execCommand.mcpPort !== undefined &&
-        Boolean(options.execCommand.mcpToken) &&
-        Boolean(options.openReverseStream));
+        (Boolean(options.localMode) ||
+          (options.execCommand.mcpPort !== undefined &&
+            Boolean(options.execCommand.mcpToken) &&
+            Boolean(options.openReverseStream))));
     if (needsTempDir) {
       sessionTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-remote-sess-"));
       if (process.platform !== "win32") {
@@ -432,44 +445,86 @@ export async function serveAcpOverChannel(
 
     try {
       if (options.execCommand.tools === "client") {
-        // NEVER pass the client's remote filesystem path as the server-side OAR cwd:
-        // cross-machine paths don't exist on the server (ENOENT) and colliding paths
-        // would expose host owner directories to outside-sandbox agents.
-        clientStubDir = path.resolve(
-          options.dataDir,
-          "client-stubs",
-          options.user.id,
-          params.sessionId,
-        );
-        fs.mkdirSync(clientStubDir, { recursive: true, mode: 0o700 });
-        workspaceRoot = clientStubDir;
+        if (options.localMode) {
+          const targetCwd = path.resolve(params.sessionCwd);
+          try {
+            assertSafeClientWorkspaceCwd(targetCwd, options.localMode.allowHome);
+          } catch (err) {
+            throw RequestError.invalidParams(
+              err instanceof Error ? err.message : String(err),
+            );
+          }
 
-        if (
-          options.execCommand.mcpPort !== undefined &&
-          options.execCommand.mcpToken &&
-          options.openReverseStream
-        ) {
-          clientMcpBridge = await startClientMcpBridge({
-            forwardBindAddr: options.forwardBindAddr ?? "127.0.0.1",
-            forwardBindPort: options.execCommand.mcpPort,
-            clientMcpToken: options.execCommand.mcpToken,
-            openReverseStream: options.openReverseStream,
+          let stat: fs.Stats;
+          try {
+            stat = fs.statSync(targetCwd);
+          } catch {
+            throw RequestError.invalidParams(
+              `Workspace directory does not exist: "${targetCwd}"`,
+            );
+          }
+          if (!stat.isDirectory()) {
+            throw RequestError.invalidParams(
+              `Workspace path is not a directory: "${targetCwd}"`,
+            );
+          }
+
+          workspaceRoot = targetCwd;
+          sandboxMcpServer = await serveWorkspaceMcp({
+            workspaceRoot,
+            bashMode: "host",
             authorizeToolCall,
           });
+          const localAuthHeader = sandboxMcpServer.server.headers?.Authorization ?? "";
+          const localToken = localAuthHeader.replace(/^Bearer\s+/i, "");
           mcpEndpoint = {
-            url: clientMcpBridge.url,
-            token: clientMcpBridge.token,
+            url: sandboxMcpServer.server.url,
+            token: localToken,
           };
-          mcpPortForRelay = clientMcpBridge.port;
+          const localUrlPort = new URL(sandboxMcpServer.server.url).port;
+          mcpPortForRelay = localUrlPort ? Number(localUrlPort) : undefined;
+        } else {
+          // NEVER pass the client's remote filesystem path as the server-side OAR cwd:
+          // cross-machine paths don't exist on the server (ENOENT) and colliding paths
+          // would expose host owner directories to outside-sandbox agents.
+          clientStubDir = path.resolve(
+            options.dataDir,
+            "client-stubs",
+            options.user.id,
+            params.sessionId,
+          );
+          fs.mkdirSync(clientStubDir, { recursive: true, mode: 0o700 });
+          workspaceRoot = clientStubDir;
+
+          if (
+            options.execCommand.mcpPort !== undefined &&
+            options.execCommand.mcpToken &&
+            options.openReverseStream
+          ) {
+            clientMcpBridge = await startClientMcpBridge({
+              forwardBindAddr: options.forwardBindAddr ?? "127.0.0.1",
+              forwardBindPort: options.execCommand.mcpPort,
+              clientMcpToken: options.execCommand.mcpToken,
+              openReverseStream: options.openReverseStream,
+              authorizeToolCall,
+            });
+            mcpEndpoint = {
+              url: clientMcpBridge.url,
+              token: clientMcpBridge.token,
+            };
+            mcpPortForRelay = clientMcpBridge.port;
+          }
         }
       } else {
         // Tool = sandbox
-        workspaceRoot = path.resolve(
-          options.dataDir,
-          "workspaces",
-          options.user.id,
-          params.sessionId,
-        );
+        workspaceRoot = options.localMode
+          ? path.resolve(options.dataDir, "local-workspaces", params.sessionId)
+          : path.resolve(
+              options.dataDir,
+              "workspaces",
+              options.user.id,
+              params.sessionId,
+            );
         fs.mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 });
         sandboxMcpServer = await serveWorkspaceMcp({
           workspaceRoot,
@@ -888,18 +943,37 @@ export async function serveAcpOverChannel(
       return {};
     });
 
-  const webWritable = Writable.toWeb(options.channel) as unknown as WritableStream<Uint8Array>;
-  const webReadable = Readable.toWeb(options.channel) as unknown as ReadableStream<Uint8Array>;
+  const isSplitTransport =
+    "readable" in options.channel &&
+    "writable" in options.channel &&
+    !(options.channel instanceof Readable);
+  const readableStream: Readable = isSplitTransport
+    ? (options.channel as { readable: Readable; writable: Writable }).readable
+    : (options.channel as Duplex);
+  const writableStream: Writable = isSplitTransport
+    ? (options.channel as { readable: Readable; writable: Writable }).writable
+    : (options.channel as Duplex);
+
+  const webWritable = Writable.toWeb(writableStream) as unknown as WritableStream<Uint8Array>;
+  const webReadable = Readable.toWeb(readableStream) as unknown as ReadableStream<Uint8Array>;
   const acpStream = ndJsonStream(webWritable, webReadable);
   const connection = acpApp.connect(acpStream);
 
   void connection.closed.then(() => disposeAll());
-  options.channel.once("close", () => {
+  readableStream.once("close", () => {
     void disposeAll();
   });
-  options.channel.once("error", () => {
+  readableStream.once("error", () => {
     void disposeAll();
   });
+  if (isSplitTransport) {
+    writableStream.once("close", () => {
+      void disposeAll();
+    });
+    writableStream.once("error", () => {
+      void disposeAll();
+    });
+  }
 
   return {
     connection,

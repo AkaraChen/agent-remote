@@ -43,6 +43,16 @@ async function resolveEmbeddedKoffiAddon(): Promise<{ triplet: string; source: s
       return null;
     }
   }
+  if (process.platform === "darwin" && process.arch === "x64") {
+    try {
+      const mod = await import("@koromix/koffi-darwin-x64/darwin_x64/koffi.node", {
+        with: { type: "file" },
+      });
+      return { triplet: "darwin_x64", source: mod.default };
+    } catch {
+      return null;
+    }
+  }
   if (process.platform === "win32" && process.arch === "x64") {
     try {
       const mod = await import("@koromix/koffi-win32-x64/win32_x64/koffi.node", {

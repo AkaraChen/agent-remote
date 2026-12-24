@@ -1,0 +1,53 @@
+{
+  "name": "agent-remote",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agent-remote": "./src/cli/index.ts"
+  },
+  "scripts": {
+    "dev": "bun run src/cli/index.ts serve",
+    "web:build": "bun run --cwd web build",
+    "typecheck": "tsc --noEmit && bun run --cwd web typecheck",
+    "lint": "oxlint src test web/src",
+    "test": "bun test",
+    "compile": "bun run scripts/compile.ts",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.15.0",
+    "@botiverse/oar": "^0.156.0",
+    "@clack/prompts": "^1.9.0",
+    "@hono/zod-validator": "^0.9.2",
+    "@microsoft/mxc-sdk": "^1.3.0",
+    "@vscode/ripgrep": "^1.18.0",
+    "better-auth": "^1.7.31",
+    "citty": "^0.2.2",
+    "diff": "^9.0.0",
+    "drizzle-orm": "^0.45.4",
+    "fast-glob": "^3.3.3",
+    "hono": "^5.0.4",
+    "mcp-remote": "^0.19.0",
+    "rate-limiter-flexible": "^11.9.0",
+    "ssh2": "^2.0.0",
+    "tree-kill": "^1.2.2",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@koromix/koffi-darwin-arm64": "^3.5.1",
+    "@koromix/koffi-darwin-x64": "^3.5.1",
+    "@koromix/koffi-linux-arm64": "^3.5.1",
+    "@koromix/koffi-linux-x64": "^3.5.1",
+    "@koromix/koffi-win32-x64": "^3.5.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@types/bun": "^1.5.0",
+    "@types/diff": "^8.0.0",
+    "@types/ssh2": "^1.15.6",
+    "drizzle-kit": "^0.31.11",
+    "oxlint": "^1.98.0",
+    "typescript": "^7.1.2"
+  }
+}

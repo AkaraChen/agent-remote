@@ -1,6 +1,37 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import treeKill from "tree-kill";
+
+function safeRealpath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+/**
+ * Refuses to bind client workspace tools to `$HOME` or the filesystem root `/`
+ * unless `allowHome` is explicitly set.
+ */
+export function assertSafeClientWorkspaceCwd(cwd: string, allowHome?: boolean): void {
+  if (allowHome) return;
+  const realCwd = safeRealpath(cwd);
+  const fsRoot = path.parse(realCwd).root;
+  const homeCandidates = new Set<string>();
+  const envHome = process.env.HOME?.trim();
+  if (envHome) homeCandidates.add(safeRealpath(envHome));
+  const osHome = os.homedir();
+  if (osHome) homeCandidates.add(safeRealpath(osHome));
+
+  if (realCwd === fsRoot || homeCandidates.has(realCwd)) {
+    throw new Error(
+      `Refusing to start client workspace tools in "${realCwd}" ($HOME or filesystem root). Switch into a project directory, pass --cwd <dir>, or pass --allow-home to override.`,
+    );
+  }
+}
 
 export class WorkspacePathError extends Error {
   readonly code = "WORKSPACE_PATH_ESCAPE";

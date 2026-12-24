@@ -1,7 +1,8 @@
 node_modules/
 dist/
-web/node_modules/
-web/dist/
+packages/*/dist/
+packages/agent-remote/web/node_modules/
+packages/agent-remote/web/dist/
 *.db
 *.db-shm
 *.db-wal
@@ -11,6 +12,6 @@ web/dist/
 !.env.example
 .DS_Store
 .eta/
-native/agent-credentials-napi/target/
-native/agent-credentials-napi/*.node
-native/agent-credentials-napi/*.napi
+packages/agent-remote/native/agent-credentials-napi/target/
+packages/agent-remote/native/agent-credentials-napi/*.node
+packages/agent-remote/native/agent-credentials-napi/*.napi
