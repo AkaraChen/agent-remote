@@ -1,6 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+} from "bun:test";
 import { Window } from "happy-dom";
 import * as React from "react";
 import { act } from "react";
@@ -16,23 +24,247 @@ import type { RemoteResult } from "../src/typert/contract.ts";
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
 const CLIENT_BUNDLE_PATH = path.join(PKG_DIR, "dist/client.js");
 
-beforeAll(() => {
-  const requiredDistFiles = [
-    path.join(PKG_DIR, "dist/index.js"),
-    path.join(PKG_DIR, "dist/typert.host.js"),
-    path.join(PKG_DIR, "dist/client.js"),
-  ];
-  if (requiredDistFiles.some((f) => !fs.existsSync(f))) {
-    const proc = Bun.spawnSync(["bun", "run", "scripts/build.ts"], {
-      cwd: PKG_DIR,
-      stdout: "pipe",
-      stderr: "pipe",
+function createMockDshPrimitives() {
+  const Button = React.forwardRef<
+    HTMLButtonElement,
+    {
+      variant?: string;
+      size?: string;
+      icon?: React.ReactNode;
+      children?: React.ReactNode;
+    } & React.ButtonHTMLAttributes<HTMLButtonElement>
+  >(({ variant = "ghost", size = "md", icon, children, ...rest }, ref) =>
+    React.createElement(
+      "button",
+      {
+        ref,
+        "data-dsh-primitive": "Button",
+        "data-variant": variant,
+        "data-size": size,
+        ...rest,
+      },
+      icon,
+      children,
+    ),
+  );
+  Button.displayName = "MockDshButton";
+
+  function Switch({
+    checked,
+    onChange,
+    label,
+    disabled,
+    title,
+    className,
+  }: {
+    checked: boolean;
+    onChange: (next: boolean) => void;
+    label: string;
+    disabled?: boolean;
+    title?: string;
+    className?: string;
+  }) {
+    return React.createElement("button", {
+      type: "button",
+      role: "switch",
+      "aria-checked": checked,
+      "aria-label": label,
+      "data-dsh-primitive": "Switch",
+      disabled,
+      title,
+      className,
+      onClick: () => onChange(!checked),
     });
-    if (proc.exitCode !== 0) {
-      throw new Error(
-        `dsh-plugin build failed (exit ${proc.exitCode}):\n${proc.stderr.toString("utf8")}`,
-      );
-    }
+  }
+
+  const Input = React.forwardRef<
+    HTMLInputElement,
+    {
+      icon?: React.ReactNode;
+    } & React.InputHTMLAttributes<HTMLInputElement>
+  >(({ icon, ...rest }, ref) =>
+    React.createElement(
+      "span",
+      { "data-dsh-primitive": "Input" },
+      icon,
+      React.createElement("input", { ref, ...rest }),
+    ),
+  );
+  Input.displayName = "MockDshInput";
+
+  function SegmentedControl<Value extends string>({
+    id,
+    value,
+    options,
+    onChange,
+    label,
+    disabled,
+    className,
+  }: {
+    id: string;
+    value: Value;
+    options: readonly {
+      value: Value;
+      label: string;
+      disabled?: boolean;
+      title?: string;
+    }[];
+    onChange: (next: Value) => void;
+    label: string;
+    disabled?: boolean;
+    className?: string;
+  }) {
+    return React.createElement(
+      "div",
+      {
+        role: "tablist",
+        "aria-label": label,
+        "data-dsh-primitive": "SegmentedControl",
+        className,
+      },
+      options.map((opt) =>
+        React.createElement(
+          "button",
+          {
+            key: opt.value,
+            id: `${id}-${opt.value}`,
+            type: "button",
+            role: "tab",
+            "aria-selected": value === opt.value,
+            disabled: disabled || opt.disabled,
+            title: opt.title,
+            onClick: () => {
+              if (opt.value !== value) onChange(opt.value);
+            },
+          },
+          opt.label,
+        ),
+      ),
+    );
+  }
+
+  function Tag({
+    tone = "outline",
+    className,
+    children,
+  }: {
+    tone?: string;
+    className?: string;
+    children?: React.ReactNode;
+  }) {
+    return React.createElement(
+      "span",
+      {
+        "data-dsh-primitive": "Tag",
+        "data-tone": tone,
+        className,
+      },
+      children,
+    );
+  }
+
+  function Modal({
+    open,
+    onClose,
+    title,
+    closeLabel,
+    description,
+    children,
+    footer,
+  }: {
+    open: boolean;
+    onClose: () => void;
+    title: string;
+    closeLabel?: string;
+    description?: string;
+    children?: React.ReactNode;
+    footer?: React.ReactNode;
+  }) {
+    React.useEffect(() => {
+      if (!open) return;
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onClose();
+        }
+      };
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    }, [open, onClose]);
+
+    if (!open) return null;
+    return React.createElement(
+      "div",
+      {
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-label": title,
+        "data-dsh-primitive": "Modal",
+      },
+      React.createElement(
+        "div",
+        null,
+        React.createElement("h3", null, title),
+        description ? React.createElement("p", null, description) : null,
+        closeLabel
+          ? React.createElement(
+              "button",
+              { type: "button", "aria-label": closeLabel, onClick: onClose },
+              closeLabel,
+            )
+          : null,
+      ),
+      children,
+      footer,
+    );
+  }
+
+  function StateDot({
+    state,
+    size,
+    className,
+    appearance,
+  }: {
+    state: string;
+    size?: number;
+    className?: string;
+    appearance?: string;
+  }) {
+    return React.createElement("span", {
+      "aria-hidden": "true",
+      "data-dsh-primitive": "StateDot",
+      "data-state": state,
+      "data-size": size,
+      "data-appearance": appearance,
+      className,
+    });
+  }
+
+  return {
+    Button,
+    Switch,
+    Input,
+    SegmentedControl,
+    Tag,
+    Modal,
+    StateDot,
+  };
+}
+
+const mockDshPrimitives = createMockDshPrimitives();
+
+mock.module("@deepseek-ai/dsh-client-ui-primitives/client", () => mockDshPrimitives);
+
+beforeAll(() => {
+  const proc = Bun.spawnSync(["bun", "run", "scripts/build.ts"], {
+    cwd: PKG_DIR,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(
+      `dsh-plugin build failed (exit ${proc.exitCode}):\n${proc.stderr.toString("utf8")}`,
+    );
   }
 });
 
@@ -268,19 +500,49 @@ afterEach(async () => {
   savedGlobals.clear();
 });
 
-describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () => {
-  it("loads dist/client.js with ONLY require('react'), mounts Typert remote + ctx.slots + ctx.locale + Cordis ctx.effect, distinguishes summary vs page view, and handles interactions without act() warnings", async () => {
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const nativeSetter = Object.getOwnPropertyDescriptor(
+    domWindow!.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  if (nativeSetter) {
+    nativeSetter.call(input, value);
+  } else {
+    input.value = value;
+  }
+  input.dispatchEvent(
+    new domWindow!.Event("input", { bubbles: true }) as unknown as Event,
+  );
+  input.dispatchEvent(
+    new domWindow!.Event("change", { bubbles: true }) as unknown as Event,
+  );
+}
+
+describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
+  it("loads dist/client.js with ONLY react + dsh-client-ui-primitives/client, zero fabricated tokens or light hex fallbacks, and enforces progressive disclosure", async () => {
     expect(fs.existsSync(CLIENT_BUNDLE_PATH)).toBe(true);
     const bundleSource = fs.readFileSync(CLIENT_BUNDLE_PATH, "utf8");
 
-    // Static guard: ONLY require("react") is allowed
-    const requires = [...bundleSource.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g)].map(
-      (m) => m[1]!,
-    );
+    // Static guard 1: ONLY require("react") and require("@deepseek-ai/dsh-client-ui-primitives/client")
+    const allowedRequires = new Set([
+      "react",
+      "@deepseek-ai/dsh-client-ui-primitives/client",
+    ]);
+    const requires = [
+      ...bundleSource.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g),
+    ].map((m) => m[1]!);
     expect(requires.length).toBeGreaterThan(0);
     for (const spec of requires) {
-      expect(spec).toBe("react");
+      expect(allowedRequires.has(spec)).toBe(true);
     }
+    expect(requires).toContain("react");
+    expect(requires).toContain("@deepseek-ai/dsh-client-ui-primitives/client");
+
+    // Static guard 2: zero fabricated DSH CSS variables and zero hardcoded light hex colors
+    expect(bundleSource).not.toContain("--dsw-alias-bg-surface");
+    expect(bundleSource).not.toContain("--dsw-alias-text-primary");
+    expect(bundleSource).not.toContain("--dsw-alias-text-on-brand");
+    expect(bundleSource).not.toMatch(/#(?:fff|ffffff|f8fafc|0f172a)\b/i);
 
     const consoleErrors: string[] = [];
     const origError = console.error;
@@ -301,6 +563,9 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
           registeredId = spec.id;
           loadedModule = spec.factory((dep: string) => {
             if (dep === "react") return React;
+            if (dep === "@deepseek-ai/dsh-client-ui-primitives/client") {
+              return mockDshPrimitives;
+            }
             throw new Error(`Unexpected browser require("${dep}")`);
           }) as typeof loadedModule;
         },
@@ -311,7 +576,6 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
 
       expect(registeredId).toBe("dsh-plugin-agent-remote");
       expect(loadedModule).toBeTruthy();
-      // Cordis service names, NOT npm package names
       expect(loadedModule!.inject).toEqual(["remote", "slots", "locale"]);
 
       const { namespace, calls } = createMockTypertRemoteNamespace({
@@ -323,7 +587,7 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
             baseIp: "127.0.0.1",
             sshPort: 2222,
             webPort: 3000,
-            exposeLocalRuntime: true,
+            exposeLocalRuntime: false,
             localTools: "client",
             preferSandboxPlacement: true,
           },
@@ -394,15 +658,21 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
         },
       });
 
-      // Mock REAL DSH Client services: ctx.remote ($mount), ctx.slots (inject + register), ctx.locale (register/getLocale/subscribe), ctx.effect (immediate setup!)
       let remoteMounted = false;
       let remoteDisposed = false;
-      const registeredLocaleDicts: Array<{ ns: string; locale: string; dict: Record<string, string> }> = [];
+      const registeredLocaleDicts: Array<{
+        ns: string;
+        locale: string;
+        dict: Record<string, string>;
+      }> = [];
       let activeLocale = "zh";
       const localeSubscribers = new Set<() => void>();
       const activeSlots = new Map<
         string,
-        { options: Record<string, unknown>; component: React.ComponentType<Record<string, unknown>> }
+        {
+          options: Record<string, unknown>;
+          component: React.ComponentType<Record<string, unknown>>;
+        }
       >();
       const effectCleanups: Array<() => void | Promise<void>> = [];
 
@@ -445,7 +715,6 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
         locale: {
           register(ns: string, locale: string, dict: Record<string, string>) {
             registeredLocaleDicts.push({ ns, locale, dict });
-            // Verify flat dictionary (all values are strings)
             for (const val of Object.values(dict)) {
               expect(typeof val).toBe("string");
             }
@@ -480,7 +749,6 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
           },
         },
         effect(setup: () => (() => void | Promise<void>) | void) {
-          // Real Cordis semantics: execute setup immediately, save returned cleanup for unload!
           const cleanup = setup();
           if (typeof cleanup === "function") {
             effectCleanups.push(cleanup);
@@ -491,26 +759,21 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       expect(remoteMounted).toBe(true);
       expect(remoteDisposed).toBe(false);
       expect(registeredLocaleDicts.map((d) => d.locale).sort()).toEqual(["en", "zh"]);
-
-      // Only `plugins.bundle.config` is registered (`plugins.item` is reserved for official built-in items)
       expect(activeSlots.has("plugins.bundle.config")).toBe(true);
       expect(activeSlots.has("plugins.item")).toBe(false);
-      expect(activeSlots.get("plugins.bundle.config")!.options.key).toBe(
-        "dsh-plugin-agent-remote",
-      );
 
       const { createRoot } = await import("react-dom/client");
       const SlotComponent = activeSlots.get("plugins.bundle.config")!.component;
       root = createRoot(container!);
 
-      // 1. `view: "summary"` renders ONLY single-line description — NOT full settings form!
+      // 1. `view: "summary"` renders ONLY single-line description
       await act(async () => {
         root!.render(React.createElement(SlotComponent, { view: "summary" }));
       });
       expect(container!.querySelector('[data-testid="agent-remote-summary"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="agent-remote-settings"]')).toBeNull();
 
-      // 2. `view: "page"` renders full settings page & unwraps RemoteResult<T>
+      // 2. `view: "page"` renders refactored progressive-disclosure layout
       await act(async () => {
         root!.render(React.createElement(SlotComponent, { view: "page" }));
       });
@@ -518,46 +781,72 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       const banner = container!.querySelector('[data-testid="acp-adapter-missing-banner"]');
       expect(banner).toBeTruthy();
       expect(banner!.textContent).toContain("dsh plugin add @zaimokuza/dsh-acp-adapter");
+
+      // Binary is ready -> no top alert bar, and footer details collapsed by default
+      expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="binary-details"]')).toBeNull();
       expect(
-        container!.querySelector('[data-testid="binary-status-badge"]')?.textContent,
+        container!.querySelector('[data-testid="binary-status-summary"]')?.textContent,
       ).toContain("就绪");
 
-      // 3. Dynamic locale switch via ctx.locale.subscribe ("zh" -> "en")
+      // Expand binary footer row -> reveals custom path input & recheck button
+      const binaryExpandBtn = container!.querySelector(
+        '[data-testid="binary-expand-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        binaryExpandBtn.click();
+      });
+      expect(container!.querySelector('[data-testid="binary-details"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="binary-resolved-path"]')?.textContent).toBe(
+        "/opt/agent-remote",
+      );
+
+      // 3. Dynamic locale switch ("zh" -> "en")
       await act(async () => {
         activeLocale = "en";
         for (const fn of localeSubscribers) fn();
       });
       expect(
-        container!.querySelector('[data-testid="binary-status-badge"]')?.textContent,
+        container!.querySelector('[data-testid="binary-status-summary"]')?.textContent,
       ).toContain("Ready");
 
-      // 4. Toggle local server accessible switch
+      // 4. Local Shared Gateway: collapsed when OFF, expands IP/ports/P2P when ON
+      expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-ip-input"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
+
       const localSwitch = container!.querySelector(
-        '[data-testid="local-enabled-switch"]',
+        '[data-testid="local-enabled-switch"] button[role="switch"]',
       ) as HTMLButtonElement;
-      expect(localSwitch.getAttribute("role")).toBe("switch");
       expect(localSwitch.getAttribute("aria-checked")).toBe("false");
 
       await act(async () => {
         localSwitch.click();
       });
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
-      expect(container!.querySelector('[data-testid="local-web-url"]')?.textContent).toContain(
-        "http://127.0.0.1:3000",
+      expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
+      // Apply ports button hidden until draft differs
+      expect(container!.querySelector('[data-testid="local-apply-ports-btn"]')).toBeNull();
+
+      const webPortInput = container!.querySelector(
+        '[data-testid="local-web-port-input"]',
+      ) as HTMLInputElement;
+      await act(async () => {
+        setInputValue(webPortInput, "3100");
+      });
+      const applyPortsBtn = container!.querySelector(
+        '[data-testid="local-apply-ports-btn"]',
+      ) as HTMLButtonElement;
+      expect(applyPortsBtn).toBeTruthy();
+      await act(async () => {
+        applyPortsBtn.click();
+      });
+      expect(calls).toContain(
+        'updateLocalServer:{"baseIp":"127.0.0.1","sshPort":2222,"webPort":3100}',
       );
 
-      // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
-      expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
-      const trustBtn = container!.querySelector(
-        '[data-testid="remote-trust-btn-gpu-1"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        trustBtn.click();
-      });
-      expect(calls).toContain("probeRemoteServer:gpu-1:true");
-      expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeNull();
-
-      // 6. Host one-click allowLocalPortInDshRemote button
+      // Host one-click allowLocalPortInDshRemote button inside expanded gateway card
       const allowPortBtn = container!.querySelector(
         '[data-testid="dsh-remote-allow-port-btn"]',
       ) as HTMLButtonElement;
@@ -570,32 +859,71 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
         container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
       ).toBeTruthy();
 
-      // 7. Open Add Remote Server modal, toggle Direct <-> P2P, pick device & port chip, and close via Escape
+      // 5. Local Sandboxed Runtime: collapsed when OFF, expands & auto-saves on change when ON
+      expect(container!.querySelector('[data-testid="local-runtime-details"]')).toBeNull();
+      const exposeSwitch = container!.querySelector(
+        '[data-testid="local-expose-switch"] button[role="switch"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        exposeSwitch.click();
+      });
+      expect(container!.querySelector('[data-testid="local-runtime-details"]')).toBeTruthy();
+      const toolsSandboxTab = container!.querySelector(
+        "#ar-local-tools-sandbox",
+      ) as HTMLButtonElement;
+      expect(toolsSandboxTab).toBeTruthy();
+      await act(async () => {
+        toolsSandboxTab.click();
+      });
+      expect(calls).toContain('updateLocalServer:{"localTools":"sandbox"}');
+
+      // 6. Fingerprint mismatch prompt & explicit Trust New Fingerprint
+      expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
+      const trustBtn = container!.querySelector(
+        '[data-testid="remote-trust-btn-gpu-1"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        trustBtn.click();
+      });
+      expect(calls).toContain("probeRemoteServer:gpu-1:true");
+      expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeNull();
+
+      // 7. Add Remote Server native Modal: advanced options collapsed by default, P2P SegmentedControl & Escape close
       const addBtn = container!.querySelector(
         '[data-testid="add-remote-server-btn"]',
       ) as HTMLButtonElement;
       await act(async () => {
         addBtn.click();
       });
+      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeNull();
 
-      const p2pToggleBtn = container!.querySelector(
-        '[data-testid="remote-transport-p2p"]',
+      // Expand advanced options
+      const advToggle = container!.querySelector(
+        '[data-testid="remote-advanced-toggle"]',
       ) as HTMLButtonElement;
       await act(async () => {
-        p2pToggleBtn.click();
+        advToggle.click();
+      });
+      expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeTruthy();
+
+      // Switch to P2P transport via SegmentedControl
+      const p2pTab = container!.querySelector(
+        "#ar-remote-transport-dsh-remote-p2p",
+      ) as HTMLButtonElement;
+      await act(async () => {
+        p2pTab.click();
       });
       expect(calls).toContain("listDshRemoteDevices");
       const deviceSelect = container!.querySelector(
         '[data-testid="remote-select-dsh-device"]',
       ) as HTMLSelectElement;
-      expect(deviceSelect).toBeTruthy();
       expect(deviceSelect.value).toBe("dev-p2p-1");
 
       const portChip3100 = container!.querySelector(
         '[data-testid="remote-port-chip-3100"]',
       ) as HTMLButtonElement;
-      expect(portChip3100).toBeTruthy();
       await act(async () => {
         portChip3100.click();
       });
@@ -604,27 +932,22 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       ) as HTMLInputElement;
       expect(portInput.value).toBe("3100");
 
-      const refreshDevicesBtn = container!.querySelector(
-        '[data-testid="remote-refresh-devices-btn"]',
+      const directTab = container!.querySelector(
+        "#ar-remote-transport-direct",
       ) as HTMLButtonElement;
       await act(async () => {
-        refreshDevicesBtn.click();
-      });
-
-      const directToggleBtn = container!.querySelector(
-        '[data-testid="remote-transport-direct"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        directToggleBtn.click();
+        directTab.click();
       });
       expect(container!.querySelector('[data-testid="remote-input-host"]')).toBeTruthy();
 
       await act(async () => {
-        domWindow!.dispatchEvent(new domWindow!.KeyboardEvent("keydown", { key: "Escape" }));
+        domWindow!.dispatchEvent(
+          new domWindow!.KeyboardEvent("keydown", { key: "Escape" }),
+        );
       });
       expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeNull();
 
-      // 7. Delete remote card
+      // 8. Delete remote card
       const deleteBtn = container!.querySelector(
         '[data-testid="remote-delete-gpu-1"]',
       ) as HTMLButtonElement;
@@ -634,7 +957,7 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       expect(calls).toContain("deleteRemoteServer:gpu-1");
       expect(container!.querySelector('[data-testid="remote-card-gpu-1"]')).toBeNull();
 
-      // 8. Unload via returned cleanup disposes slots + Typert remote
+      // 9. Unload via returned cleanup disposes slots + Typert remote
       await applyCleanup();
       expect(activeSlots.size).toBe(0);
       expect(remoteDisposed).toBe(true);

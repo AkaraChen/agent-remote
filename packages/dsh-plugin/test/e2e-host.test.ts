@@ -832,4 +832,39 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       await plugin.dispose();
     }
   });
+
+  it("locale/*.json meta.detail points to real packaged Markdown files without leading ./", () => {
+    const pkgJson = JSON.parse(
+      fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8"),
+    ) as {
+      files?: string[];
+      dsh?: { client?: { immediately?: boolean } };
+    };
+    expect(pkgJson.files).toContain("docs");
+    expect(pkgJson.dsh?.client?.immediately).toBeUndefined();
+
+    const expectedDetails: Record<string, string> = {
+      "locale/zh.json": "docs/DETAIL.zh.md",
+      "locale/en.json": "docs/DETAIL.md",
+    };
+
+    for (const [localeRel, expectedDetail] of Object.entries(expectedDetails)) {
+      const localeJson = JSON.parse(
+        fs.readFileSync(path.join(PKG_DIR, localeRel), "utf8"),
+      ) as { meta?: { detail?: string } };
+      const detailPath = localeJson.meta?.detail;
+      expect(detailPath).toBe(expectedDetail);
+      expect(detailPath!.startsWith("./")).toBe(false);
+      expect(detailPath!.startsWith("/")).toBe(false);
+      expect(detailPath!.endsWith(".md")).toBe(true);
+
+      const absTarget = path.join(PKG_DIR, detailPath!);
+      expect(fs.existsSync(absTarget)).toBe(true);
+      expect(fs.statSync(absTarget).isFile()).toBe(true);
+      expect(fs.readFileSync(absTarget, "utf8").trim().length).toBeGreaterThan(0);
+
+      const topDir = detailPath!.split("/")[0]!;
+      expect(pkgJson.files).toContain(topDir);
+    }
+  });
 });

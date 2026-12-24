@@ -2,7 +2,7 @@
   "meta": {
     "title": "Agent Remote",
     "description": "托管本机与远端 agent-remote 网关、沙盒 Runtime，并热同步至 ACP 适配器。",
-    "detail": "自动下载并校验 agent-remote 单二进制，按需托管本机网关与带沙盒 Local Runtime，管理支持 TOFU 指纹锁定与安全凭据存储的远端 SSH Server 卡片，并将可用 Agent 热同步至 @zaimokuza/dsh-acp-adapter。"
+    "detail": "docs/DETAIL.zh.md"
   },
   "nav": {
     "title": "Agent Remote"
@@ -14,43 +14,49 @@
     "copied": "已复制"
   },
   "binary": {
-    "title": "单二进制状态",
+    "title": "二进制环境",
     "status": {
       "idle": "未检查",
       "checking": "检查中",
       "downloading": "下载中",
-      "verifying": "校验 SHA-256",
+      "verifying": "校验中",
       "ready": "就绪",
-      "error": "错误"
+      "error": "异常"
     },
     "customPathLabel": "自定义二进制路径（可选）",
     "customPathPlaceholder": "/path/to/agent-remote",
+    "resolvedPathLabel": "当前路径",
     "savePath": "保存",
-    "ensure": "检查 / 下载",
-    "version": "版本",
-    "source": "来源"
+    "recheck": "重新检查",
+    "retry": "重试",
+    "expand": "展开",
+    "collapse": "收起"
   },
   "local": {
-    "title": "本机 Server 与 Local Runtime",
-    "enabled": "启用本机 Server",
+    "gatewayTitle": "本机共享网关",
+    "gatewayDesc": "把本机已登录 Agent 通过 SSH/Web 共享给朋友或其他设备。",
+    "runtimeTitle": "本机沙盒 Runtime",
+    "runtimeDesc": "把本机 Agent 经沙盒隔离接入当前 DSH 模型选择器。",
+    "enabled": "启用本机共享网关",
     "baseIp": "监听 IP",
     "sshPort": "SSH 端口",
     "webPort": "Web 端口",
-    "exposeLocalRuntime": "暴露本机沙盒 Runtime",
-    "localTools": "工具执行位置",
-    "toolsClient": "本机目录 (client)",
-    "toolsSandbox": "沙盒目录 (sandbox)",
-    "preferSandboxPlacement": "优先沙盒隔离运行 Agent",
-    "save": "应用本机配置",
-    "openDashboard": "打开 Web 面板",
-    "initialPasswordLabel": "首次生成的 admin 密码",
+    "applyPorts": "应用端口更改",
+    "exposeLocalRuntime": "启用本机沙盒 Runtime",
+    "localTools": "文件读写范围",
+    "toolsClient": "读写本机当前目录",
+    "toolsSandbox": "远端沙盒目录",
+    "localToolsSandbox": "沙盒隔离目录",
+    "preferSandboxPlacement": "优先沙盒隔离进程",
+    "openDashboard": "打开管理面板",
+    "initialPasswordLabel": "首次 admin 密码",
     "copyPassword": "复制密码",
     "detectedAgents": "已探测本机 Agent",
     "noAgents": "暂未探测到本机 Agent",
     "refreshAgents": "刷新",
     "dshRemoteTitle": "ds-harness-remote P2P 打洞",
     "dshRemotePortAllowed": "已放行端口",
-    "dshRemoteAllowPort": "一键放行 Web 端口到 ds-harness-remote",
+    "dshRemoteAllowPort": "一键放行 Web 端口",
     "status": {
       "stopped": "已停止",
       "starting": "启动中",
@@ -59,21 +65,23 @@
     }
   },
   "remote": {
-    "title": "远端 Server",
-    "add": "新增服务器",
+    "title": "远端服务器",
+    "description": "连接其他机器上的 agent-remote 网关，将远端 Agent 同步至当前会话。",
+    "add": "添加服务器",
     "edit": "编辑",
     "delete": "删除",
     "probe": "探测",
     "probing": "探测中...",
-    "empty": "尚未配置远端服务器。",
+    "empty": "尚未添加远端服务器，点击右上角「添加服务器」开始配置。",
     "fingerprintMismatch": "SSH 主机密钥指纹已变更！",
     "trustNewFingerprint": "信任新指纹",
     "modal": {
-      "addTitle": "新增远端服务器",
+      "addTitle": "添加远端服务器",
       "editTitle": "编辑远端服务器",
+      "close": "关闭",
       "transport": "连接方式",
-      "transportDirect": "直连 (TCP / WS)",
-      "transportP2p": "ds-harness-remote P2P",
+      "transportDirect": "直连",
+      "transportP2p": "P2P 打洞",
       "dshDevice": "已配对设备",
       "dshDevicePlaceholder": "请选择已配对设备",
       "refreshDevices": "刷新设备",
@@ -88,17 +96,18 @@
       "host": "SSH 地址 (host:port 或 ws(s)://...)",
       "username": "SSH 用户名",
       "authMode": "认证方式",
-      "authPassword": "密码（仅存入安全凭据）",
-      "authIdentity": "SSH 私钥文件",
+      "authPassword": "密码",
+      "authIdentity": "SSH 私钥",
       "password": "密码",
       "passwordPlaceholder": "留空则保留现有密码",
       "identityPath": "私钥文件路径",
-      "tools": "工具执行位置",
-      "placement": "Agent 运行环境",
-      "placementOutside": "宿主机 (outside)",
-      "placementInside": "沙盒隔离 (inside)",
+      "advancedOptions": "高级选项",
+      "tools": "文件执行位置",
+      "placement": "运行隔离",
+      "placementOutside": "宿主机运行",
+      "placementInside": "沙盒隔离运行",
       "cancel": "取消",
-      "save": "保存服务器"
+      "save": "保存"
     }
   }
 }

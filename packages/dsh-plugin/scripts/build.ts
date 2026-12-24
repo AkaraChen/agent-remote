@@ -31,12 +31,16 @@ async function main(): Promise<void> {
   }
 
   // 2. Build browser client bundle as CJS body, then wrap with window.__ModuleLoader__.load
-  //    Pure-JS `zod` is bundled inline; ONLY `react` remains external.
+  //    Pure-JS `zod` is bundled inline; ONLY `react` and `@deepseek-ai/dsh-client-ui-primitives/client` remain external.
+  const ALLOWED_CLIENT_EXTERNALS = new Set([
+    "react",
+    "@deepseek-ai/dsh-client-ui-primitives/client",
+  ]);
   const clientResult = await Bun.build({
     entrypoints: [path.join(PKG_DIR, "src/client/index.tsx")],
     target: "browser",
     format: "cjs",
-    external: ["react"],
+    external: [...ALLOWED_CLIENT_EXTERNALS],
     minify: false,
   });
 
@@ -49,15 +53,15 @@ async function main(): Promise<void> {
 
   const rawClientCjs = await clientResult.outputs[0]!.text();
 
-  // Verify ONLY require("react") is used — never dsh-client-ui-primitives, zod, or react/jsx-runtime
+  // Verify ONLY require("react") and require("@deepseek-ai/dsh-client-ui-primitives/client") are used
   const requireMatches = [...rawClientCjs.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g)];
   const disallowed = requireMatches
     .map((m) => m[1]!)
-    .filter((specifier) => specifier !== "react");
+    .filter((specifier) => !ALLOWED_CLIENT_EXTERNALS.has(specifier));
 
   if (disallowed.length > 0) {
     throw new Error(
-      `Disallowed require() specifiers in dist/client.js: ${[...new Set(disallowed)].join(", ")}. Only require("react") is allowed.`,
+      `Disallowed require() specifiers in dist/client.js: ${[...new Set(disallowed)].join(", ")}. Only ${[...ALLOWED_CLIENT_EXTERNALS].join(", ")} are allowed.`,
     );
   }
 
