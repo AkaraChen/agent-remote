@@ -1896,7 +1896,16 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
       });
 
       expect(observedMcpArgs).toContain("__mcp-remote");
+      expect(observedMcpArgs).toContain("--token-file");
       expect(observedMcpArgs).toContain("--no-oauth");
+      expect((observedMcpArgs ?? []).join(" ")).not.toContain("ar_mcp_");
+
+      const tokenFileIdx = (observedMcpArgs ?? []).indexOf("--token-file");
+      const tokenFilePath = tokenFileIdx >= 0 ? observedMcpArgs?.[tokenFileIdx + 1] : undefined;
+      expect(tokenFilePath).toBeTruthy();
+      if (tokenFilePath && process.platform !== "win32") {
+        expect(fs.statSync(tokenFilePath).mode & 0o777).toBe(0o600);
+      }
 
       const promptRes = await conn.agent.request("session/prompt", {
         sessionId,
@@ -1916,6 +1925,48 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
     } finally {
       conn.close();
       await remote.close();
+      await fixture.close();
+    }
+  });
+
+  it("rate-limits repeated unsigned publickey probes and locks out subsequent legitimate auth", async () => {
+    const fixture = await setupServerFixture({ rateLimitPoints: 3 });
+    const hostPort = `127.0.0.1:${fixture.sshServer.port}`;
+    const unknownKeyPair = sshUtils.generateKeyPairSync("ed25519");
+
+    try {
+      // 3 unsigned publickey probes with an unknown key for alice
+      for (let i = 0; i < 3; i++) {
+        await expect(
+          loginToRemote({
+            host: hostPort,
+            username: "alice",
+            privateKey: unknownKeyPair.private,
+            configPath: path.join(fixture.rootDir, `probe-${i}.json`),
+          }),
+        ).rejects.toThrow();
+      }
+
+      // Subsequent legitimate publickey auth MUST be blocked during the lockout window
+      await expect(
+        loginToRemote({
+          host: hostPort,
+          username: "alice",
+          privateKey: fixture.alicePrivateKey,
+          configPath: path.join(fixture.rootDir, "alice-blocked-key.json"),
+        }),
+      ).rejects.toThrow();
+
+      // Subsequent legitimate password auth for alice MUST also be blocked
+      await expect(
+        loginToRemote({
+          host: hostPort,
+          username: "alice",
+          password: "AlicePassword123!",
+          configPath: path.join(fixture.rootDir, "alice-blocked-pw.json"),
+        }),
+      ).rejects.toThrow();
+    } finally {
       await fixture.close();
     }
   });

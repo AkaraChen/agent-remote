@@ -5,6 +5,7 @@ import type { ExecutionResult } from "@microsoft/mxc-sdk/v1";
 import { buildSandboxProxyEnv } from "../proxy/index.ts";
 import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
 import {
+  resolveSafeReadonlyExecutablePaths,
   runInSandbox,
   spawnInSandbox,
   type SpawnedSandboxProcess,
@@ -259,17 +260,16 @@ export async function spawnCommandInsideSandboxWithRelays(options: {
   });
 
   const runtimeBin = process.execPath;
-  const runtimeDir = path.dirname(runtimeBin);
   const fullArgv = [runtimeBin, launcherPath, ...options.targetArgv];
   const command = fullArgv.map(shellQuote).join(" ");
 
   const extraReadonlyPaths = new Set<string>([
-    runtimeDir,
+    ...resolveSafeReadonlyExecutablePaths(runtimeBin),
     ...(options.extraReadonlyPaths ?? []),
   ]);
   for (const arg of options.targetArgv) {
-    if (path.isAbsolute(arg) && fs.existsSync(arg)) {
-      extraReadonlyPaths.add(path.dirname(arg));
+    for (const roPath of resolveSafeReadonlyExecutablePaths(arg)) {
+      extraReadonlyPaths.add(roPath);
     }
   }
 
@@ -309,17 +309,16 @@ export async function runCommandInsideSandboxWithRelays(options: {
   });
 
   const runtimeBin = process.execPath;
-  const runtimeDir = path.dirname(runtimeBin);
   const fullArgv = [runtimeBin, launcherPath, ...options.targetArgv];
   const command = fullArgv.map(shellQuote).join(" ");
 
   const extraReadonlyPaths = new Set<string>([
-    runtimeDir,
+    ...resolveSafeReadonlyExecutablePaths(runtimeBin),
     ...(options.extraReadonlyPaths ?? []),
   ]);
   for (const arg of options.targetArgv) {
-    if (path.isAbsolute(arg) && fs.existsSync(arg)) {
-      extraReadonlyPaths.add(path.dirname(arg));
+    for (const roPath of resolveSafeReadonlyExecutablePaths(arg)) {
+      extraReadonlyPaths.add(roPath);
     }
   }
 

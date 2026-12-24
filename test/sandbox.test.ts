@@ -10,8 +10,10 @@ import {
 } from "../src/network/ip-guard.ts";
 import {
   assertPlacementAllowed,
+  buildSandboxFilesystemPolicy,
   buildSandboxNetworkPolicy,
   probeSandboxCapabilities,
+  resolveSafeReadonlyExecutablePaths,
   runInSandbox,
   SandboxCapabilityError,
   SandboxPlacementError,
@@ -197,6 +199,80 @@ describe("MXC v1 real bubblewrap execution on Linux", () => {
           timeoutMs: 10_000,
         }),
       ).rejects.toBeInstanceOf(SandboxCapabilityError);
+    }
+  });
+
+  test("tightens inside sandbox mounts: executes script directly under $HOME without exposing ~/.claude.json, ~/.codex/auth.json, or ~/.secret.txt", async () => {
+    const caps = probeSandboxCapabilities();
+    expect(caps.support.isSupported).toBe(true);
+    expect(caps.support.availableMethods).toContain("bubblewrap");
+
+    const workspace = makeTempDir("ar-sbx-home-ws-");
+    const fakeHome = makeTempDir("ar-sbx-fake-home-");
+    const sessionTempDir = makeTempDir("ar-sbx-home-tmp-");
+
+    const claudeJson = path.join(fakeHome, ".claude.json");
+    const codexDir = path.join(fakeHome, ".codex");
+    const codexAuth = path.join(codexDir, "auth.json");
+    const secretTxt = path.join(fakeHome, ".secret.txt");
+    const homeScript = path.join(fakeHome, "run-in-home.sh");
+
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(claudeJson, '{"primaryApiKey":"sk-ant-secret-claude"}', "utf8");
+    fs.writeFileSync(codexAuth, '{"OPENAI_API_KEY":"sk-secret-codex"}', "utf8");
+    fs.writeFileSync(secretTxt, "TOP_SECRET_HOME_FILE", "utf8");
+    fs.writeFileSync(
+      homeScript,
+      `#!/bin/sh
+echo "SCRIPT_EXECUTED_OK"
+cat "${claudeJson}" 2>/dev/null || echo "CLAUDE_BLOCKED"
+cat "${codexAuth}" 2>/dev/null || echo "CODEX_BLOCKED"
+cat "${secretTxt}" 2>/dev/null || echo "SECRET_BLOCKED"
+`,
+      { mode: 0o755 },
+    );
+
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+    try {
+      const safeReadonly = resolveSafeReadonlyExecutablePaths(homeScript);
+      expect(safeReadonly).toContain(homeScript);
+      expect(safeReadonly).not.toContain(fakeHome);
+
+      const fsPolicy = buildSandboxFilesystemPolicy({
+        workspaceRoot: workspace,
+        sessionTempDir,
+        extraReadonlyPaths: [fakeHome, "/", os.tmpdir(), ...safeReadonly],
+      });
+      expect(fsPolicy.readonlyPaths).not.toContain(fakeHome);
+      expect(fsPolicy.readonlyPaths).not.toContain("/");
+      expect(fsPolicy.readonlyPaths).not.toContain(path.resolve(os.tmpdir()));
+      expect(fsPolicy.deniedPaths).toContain(claudeJson);
+      expect(fsPolicy.deniedPaths).toContain(codexDir);
+
+      const res = await runInSandbox({
+        command: `"${homeScript}"`,
+        workspaceRoot: workspace,
+        sessionTempDir,
+        extraReadonlyPaths: safeReadonly,
+        networkMode: "none",
+        timeoutMs: 10_000,
+      });
+
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toContain("SCRIPT_EXECUTED_OK");
+      expect(res.stdout).toContain("CLAUDE_BLOCKED");
+      expect(res.stdout).toContain("CODEX_BLOCKED");
+      expect(res.stdout).toContain("SECRET_BLOCKED");
+      expect(res.stdout).not.toContain("sk-ant-secret-claude");
+      expect(res.stdout).not.toContain("sk-secret-codex");
+      expect(res.stdout).not.toContain("TOP_SECRET_HOME_FILE");
+    } finally {
+      if (prevHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = prevHome;
+      }
     }
   });
 

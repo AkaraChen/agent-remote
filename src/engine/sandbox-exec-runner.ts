@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { spawnWithExtendedOptions } from "@microsoft/mxc-sdk/v1";
 import {
   ensureKoffiAddonExtracted,
@@ -7,6 +6,7 @@ import {
 } from "../runtime/native-assets.ts";
 import {
   buildSandboxContainerRequest,
+  resolveSafeReadonlyExecutablePaths,
   type SandboxNetworkMode,
 } from "../sandbox/index.ts";
 
@@ -70,9 +70,11 @@ export async function runHiddenSandboxExec(argv: readonly string[]): Promise<num
     command = config.command;
   } else if (config.launcherPath && config.realCommand) {
     const runtimeBin = process.execPath;
-    extraReadonly.add(path.dirname(runtimeBin));
-    if (path.isAbsolute(config.realCommand) && fs.existsSync(config.realCommand)) {
-      extraReadonly.add(path.dirname(config.realCommand));
+    for (const roPath of resolveSafeReadonlyExecutablePaths(runtimeBin)) {
+      extraReadonly.add(roPath);
+    }
+    for (const roPath of resolveSafeReadonlyExecutablePaths(config.realCommand)) {
+      extraReadonly.add(roPath);
     }
     // In compiled single-file binaries, `process.execPath` is `agent-remote` itself;
     // `BUN_BE_BUN=1` makes it execute `launcherPath` as a Bun JS runtime instead of citty CLI.

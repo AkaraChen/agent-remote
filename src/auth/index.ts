@@ -3,14 +3,19 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { admin, username } from "better-auth/plugins";
 import { schema, type AppDatabase } from "../db/index.ts";
 import { getOrCreateAuthSecret } from "../db/settings.ts";
+import {
+  resolveAllowedRequestOrigins,
+  type RequestOriginPolicyOptions,
+} from "./origin.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 
-export interface CreateAuthOptions {
+export interface CreateAuthOptions extends RequestOriginPolicyOptions {
   db: AppDatabase;
   baseURL?: string;
   secret?: string;
-  trustedOrigins?: string[];
 }
+
+const DEFAULT_LOCAL_TRUSTED_ORIGINS = ["http://localhost:*", "http://127.0.0.1:*"];
 
 export function createAuth(options: CreateAuthOptions) {
   const secret =
@@ -20,6 +25,9 @@ export function createAuth(options: CreateAuthOptions) {
     getOrCreateAuthSecret(options.db);
 
   const baseURL = options.baseURL ?? process.env.AGENT_REMOTE_BASE_URL ?? "http://127.0.0.1:3000";
+  const staticTrustedOrigins = Array.from(
+    new Set([...DEFAULT_LOCAL_TRUSTED_ORIGINS, ...(options.trustedOrigins ?? [])]),
+  );
 
   return betterAuth({
     database: drizzleAdapter(options.db, {
@@ -29,7 +37,17 @@ export function createAuth(options: CreateAuthOptions) {
     basePath: "/api/auth",
     baseURL,
     secret,
-    trustedOrigins: options.trustedOrigins ?? ["http://localhost:*", "http://127.0.0.1:*"],
+    trustedOrigins: (request) => {
+      if (!request) {
+        return staticTrustedOrigins;
+      }
+      const dynamicOrigins = resolveAllowedRequestOrigins(request, {
+        trustedOrigins: options.trustedOrigins,
+        trustProxy: options.trustProxy,
+        isLoopbackRequest: options.isLoopbackRequest,
+      });
+      return Array.from(new Set([...staticTrustedOrigins, ...dynamicOrigins]));
+    },
     emailAndPassword: {
       enabled: true,
       disableSignUp: true,
@@ -60,5 +78,12 @@ export function createAuth(options: CreateAuthOptions) {
 
 export type AppAuth = ReturnType<typeof createAuth>;
 
+export {
+  isLoopbackIp,
+  isOriginAllowedForRequest,
+  parseTrustedOriginsEnv,
+  resolveAllowedRequestOrigins,
+  type RequestOriginPolicyOptions,
+} from "./origin.ts";
 export { hashPassword, verifyPassword, verifyUserPassword } from "./password.ts";
 export { createLoginRateLimiter, type LoginRateLimitOptions } from "./rate-limit.ts";

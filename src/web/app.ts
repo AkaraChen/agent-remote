@@ -1,9 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
+import { secureHeaders } from "hono/secure-headers";
 import { probeHostAgents, type AgentProbeFn } from "../agents/index.ts";
 import {
   createLoginRateLimiter,
+  isLoopbackIp,
+  isOriginAllowedForRequest,
   type AppAuth,
   type LoginRateLimitOptions,
 } from "../auth/index.ts";
@@ -20,6 +23,9 @@ export interface CreateWebAppOptions {
   probeAgents?: AgentProbeFn;
   resolveHostApiKey?: HostApiKeyResolverFn;
   loginRateLimit?: LoginRateLimitOptions;
+  trustedOrigins?: readonly string[];
+  trustProxy?: boolean;
+  isLoopbackRequest?: (req: Request) => boolean;
 }
 
 const DISK_CONTENT_TYPES: Record<string, string> = {
@@ -112,8 +118,49 @@ export function createWebApp(options: CreateWebAppOptions) {
   });
 
   const hasEmbeddedAssets = Object.keys(EMBEDDED_WEB_ASSETS).length > 0;
+  const trustProxy = options.trustProxy ?? options.loginRateLimit?.trustProxy ?? false;
+
+  const sameOriginCsrfGuard: MiddlewareHandler = async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+      await next();
+      return;
+    }
+
+    const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+    if (secFetchSite === "cross-site") {
+      return c.json({ error: "Cross-site request forbidden" }, 403);
+    }
+
+    const originHeader = c.req.header("origin");
+    if (originHeader !== undefined) {
+      const allowed = isOriginAllowedForRequest(c.req.raw, originHeader, {
+        trustedOrigins: options.trustedOrigins,
+        trustProxy,
+        isLoopbackRequest:
+          options.isLoopbackRequest ??
+          (options.loginRateLimit?.resolveClientIp
+            ? () => isLoopbackIp(options.loginRateLimit?.resolveClientIp?.(c))
+            : undefined),
+      });
+      if (!allowed) {
+        return c.json({ error: "Cross-origin request forbidden" }, 403);
+      }
+    }
+
+    await next();
+  };
 
   const app = new Hono<{ Variables: AuthVariables }>()
+    .use(
+      "*",
+      secureHeaders({
+        xFrameOptions: "DENY",
+        xContentTypeOptions: "nosniff",
+        referrerPolicy: "no-referrer",
+      }),
+    )
+    .use("/api/*", sameOriginCsrfGuard)
     .get("/api/health", (c) => c.json({ ok: true }))
     .use("/api/auth/*", loginRateLimitMiddleware)
     .on(["POST", "GET"], "/api/auth/*", (c) => options.auth.handler(c.req.raw))

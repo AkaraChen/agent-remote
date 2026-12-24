@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { eq } from "drizzle-orm";
@@ -17,7 +17,7 @@ export interface DatabaseContext {
 
 export function openDatabase(dbPath: string): DatabaseContext {
   if (dbPath !== ":memory:") {
-    mkdirSync(dirname(dbPath), { recursive: true });
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   }
 
   const sqlite = new Database(dbPath, { create: true });
@@ -48,6 +48,19 @@ export function openDatabase(dbPath: string): DatabaseContext {
       })
       .where(eq(serverSettings.id, 1))
       .run();
+  }
+
+  if (dbPath !== ":memory:" && process.platform !== "win32") {
+    for (const candidate of [
+      dbPath,
+      `${dbPath}-wal`,
+      `${dbPath}-shm`,
+      `${dbPath}-journal`,
+    ]) {
+      if (existsSync(candidate)) {
+        chmodSync(candidate, 0o600);
+      }
+    }
   }
 
   return {

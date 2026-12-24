@@ -183,7 +183,142 @@ const SYSTEM_READONLY_CANDIDATES_POSIX = [
   "/etc/ld.so.conf.d",
 ];
 
-const DEFAULT_SENSITIVE_HOME_SUBDIRS = [".ssh", ".aws", ".gnupg", ".config"];
+export const DEFAULT_SENSITIVE_HOME_SUBDIRS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".config",
+  ".claude",
+  ".claude.json",
+  ".claude.json.api",
+  ".claude-oauth-credentials.json",
+  ".codex",
+  ".amp",
+  ".eta",
+  ".gemini",
+  ".grok",
+  ".kimi",
+  ".qwen",
+  ".cursor",
+  ".local/share/opencode",
+  ".npmrc",
+  ".pypirc",
+  ".netrc",
+  ".git-credentials",
+  ".docker",
+  ".kube",
+  ".pki",
+] as const;
+
+function safeRealpath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isSameOrAncestorPath(ancestor: string, descendant: string): boolean {
+  if (ancestor === descendant) return true;
+  const prefix = ancestor.endsWith(path.sep) ? ancestor : `${ancestor}${path.sep}`;
+  return descendant.startsWith(prefix);
+}
+
+function getEffectiveHomeDirs(): string[] {
+  const dirs = new Set<string>();
+  const envHome = process.env.HOME?.trim();
+  if (envHome) {
+    dirs.add(path.resolve(envHome));
+  }
+  const osHome = os.homedir();
+  if (osHome) {
+    dirs.add(path.resolve(osHome));
+  }
+  return Array.from(dirs);
+}
+
+/**
+ * Returns true if `candidate` is a broad host directory that must never be
+ * mounted read-only into an `inside` sandbox (`$HOME`, `/`, `os.tmpdir()`,
+ * or any ancestor directory of `$HOME`).
+ */
+export function isBroadHostDirectory(candidate: string): boolean {
+  if (!candidate) return true;
+  const resolved = path.resolve(candidate);
+  const real = safeRealpath(resolved);
+  const root = path.parse(resolved).root;
+  const realRoot = path.parse(real).root;
+
+  if (resolved === root || real === realRoot) {
+    return true;
+  }
+
+  const tmpResolved = path.resolve(os.tmpdir());
+  const tmpReal = safeRealpath(tmpResolved);
+  if (
+    resolved === tmpResolved ||
+    real === tmpResolved ||
+    resolved === tmpReal ||
+    real === tmpReal
+  ) {
+    return true;
+  }
+
+  for (const homeResolved of getEffectiveHomeDirs()) {
+    const homeReal = safeRealpath(homeResolved);
+    if (
+      isSameOrAncestorPath(resolved, homeResolved) ||
+      isSameOrAncestorPath(real, homeResolved) ||
+      isSameOrAncestorPath(resolved, homeReal) ||
+      isSameOrAncestorPath(real, homeReal)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Resolves safe read-only mount path(s) for an executable or file argument.
+ * When the parent directory is a broad host directory (`$HOME`, `/`,
+ * `os.tmpdir()`, or an ancestor of `$HOME`), mounts ONLY the file itself
+ * (and its `realpathSync` target when not a broad directory).
+ */
+export function resolveSafeReadonlyExecutablePaths(targetPath: string): string[] {
+  if (!targetPath || !path.isAbsolute(targetPath)) {
+    return [];
+  }
+  const resolved = path.resolve(targetPath);
+  try {
+    if (!fs.existsSync(resolved)) {
+      return [];
+    }
+  } catch {
+    return [];
+  }
+
+  const results = new Set<string>();
+  const parentDir = path.dirname(resolved);
+  if (!isBroadHostDirectory(parentDir)) {
+    results.add(parentDir);
+  } else if (!isBroadHostDirectory(resolved)) {
+    results.add(resolved);
+  }
+
+  const realTarget = safeRealpath(resolved);
+  if (realTarget !== resolved && !isBroadHostDirectory(realTarget)) {
+    const realParent = path.dirname(realTarget);
+    if (!isBroadHostDirectory(realParent)) {
+      results.add(realParent);
+    } else {
+      results.add(realTarget);
+    }
+  }
+
+  return Array.from(results);
+}
 
 function dedupeExistingPaths(paths: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -220,9 +355,8 @@ export function buildSandboxFilesystemPolicy(
   const readwritePaths = Array.from(new Set([workspaceRoot, sessionTempDir]));
   const readwriteSet = new Set(readwritePaths);
 
-  const homeDir = os.homedir();
-  const defaultDeniedCandidates = DEFAULT_SENSITIVE_HOME_SUBDIRS.map((sub) =>
-    path.join(homeDir, sub),
+  const defaultDeniedCandidates = getEffectiveHomeDirs().flatMap((homeDir) =>
+    DEFAULT_SENSITIVE_HOME_SUBDIRS.map((sub) => path.join(homeDir, sub)),
   );
   const deniedPaths = dedupeExistingPaths([
     ...defaultDeniedCandidates,
@@ -231,13 +365,19 @@ export function buildSandboxFilesystemPolicy(
   const deniedSet = new Set(deniedPaths);
 
   const toolsPolicy = policy.filesystem.getAvailableToolsPolicy();
+  const safeToolsReadonly = toolsPolicy.readonlyPaths.filter(
+    (p) => !isBroadHostDirectory(p),
+  );
+  const safeExtraReadonly = (options.extraReadonlyPaths ?? []).filter(
+    (p) => !isBroadHostDirectory(p),
+  );
   const systemCandidates =
     process.platform === "win32" ? [] : SYSTEM_READONLY_CANDIDATES_POSIX;
 
   const readonlyPaths = dedupeExistingPaths([
-    ...toolsPolicy.readonlyPaths,
+    ...safeToolsReadonly,
     ...systemCandidates,
-    ...(options.extraReadonlyPaths ?? []),
+    ...safeExtraReadonly,
   ]).filter((p) => !readwriteSet.has(p) && !deniedSet.has(p));
 
   return {
