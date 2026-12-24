@@ -346,6 +346,7 @@ function createMockDshPrimitives() {
     IconCopyOutlineRegular: makeMockIcon("Copy"),
     IconLinkOutlineRegular: makeMockIcon("Link"),
     IconCheckOutlineRegular: makeMockIcon("Check"),
+    IconShieldOutlineRegular: makeMockIcon("Shield"),
   };
 }
 
@@ -1052,8 +1053,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(registeredSidebarTabs).toHaveLength(1);
       expect(registeredSidebarTabs[0]?.id).toBe("dsh-plugin-agent-remote#sandbox");
       expect(registeredSidebarTabs[0]?.kind).toBe("agent-remote-sandbox");
-      const guide = (registeredSidebarTabs[0]?.guide as Array<{ icon?: React.ComponentType<{ size?: number }> }>)?.[0];
+      const guide = (
+        registeredSidebarTabs[0]?.guide as Array<{
+          icon?: React.ComponentType<{ size?: number }>;
+          title?: () => string;
+          description?: () => string;
+        }>
+      )?.[0];
       expect(typeof guide?.icon).toBe("function");
+      expect(guide?.icon).toBe(mockDshPrimitives.IconShieldOutlineRegular);
+      expect(guide?.title?.()).toBe("沙盒");
+      expect(guide?.description?.()).toBe("隔离当前会话的文件读写与命令执行");
       expect(React.createElement(guide!.icon!, { size: 26 })).toBeTruthy();
 
       const { createRoot } = await import("react-dom/client");
@@ -1323,11 +1333,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         );
       });
 
-      const pill = container!.querySelector('[data-testid="sandbox-pill"]')!;
+      const pill = container!.querySelector('[data-testid="sandbox-pill"]') as HTMLElement;
       expect(pill).toBeTruthy();
       expect(pill.getAttribute("data-enabled")).toBe("false");
+      expect(pill.style.borderRadius).toBe("var(--dsw-radius-sm, 6px)");
+      expect(pill.style.background).toBe("transparent");
+      expect(pill.style.color).toBe("var(--dsw-alias-label-secondary)");
+      expect(pill.querySelector('[data-dsh-icon="Shield"]')).toBeTruthy();
+      expect(pill.querySelector('[data-dsh-primitive="StateDot"]')).toBeNull();
+      expect(pill.textContent?.trim()).toBe("Sandbox");
 
-      // Click left half of capsule to toggle sandbox ON
+      // Click main button to toggle sandbox ON -> stays clean "Sandbox" with native business tokens
       const pillToggle = container!.querySelector(
         '[data-testid="sandbox-pill-toggle"]',
       ) as HTMLButtonElement;
@@ -1335,9 +1351,13 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         pillToggle.click();
       });
       expect(pill.getAttribute("data-enabled")).toBe("true");
-      expect(pill.textContent).toContain("Offline");
+      expect(pill.style.color).toBe("var(--dsw-alias-state-business-primary)");
+      expect(pill.style.background).toBe("var(--dsw-alias-state-business-tertiary)");
+      expect(pill.querySelector('[data-dsh-primitive="StateDot"]')).toBeNull();
+      expect(pill.textContent?.trim()).toBe("Sandbox");
+      expect(pill.textContent).not.toContain("Offline");
 
-      // Open right-half menu and check disabled public-only (slirp4netns) + open sidebar panel
+      // Open pull-up menu: flat single-level items, no toggle-sandbox/label/raw English stack
       const menuTrigger = container!.querySelector(
         '[data-testid="sandbox-pill-menu-trigger"]',
       ) as HTMLButtonElement;
@@ -1347,12 +1367,43 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         menuTrigger.click();
       });
       expect(menuTrigger.getAttribute("aria-expanded")).toBe("true");
+      const menuContent = container!.querySelector('[data-testid="mock-menu-content"]')!;
+      const menuItemIds = [...menuContent.querySelectorAll('[role="menuitem"]')].map((el) =>
+        el.getAttribute("data-menu-id"),
+      );
+      expect(menuItemIds).toEqual([
+        "off",
+        "policy-public-only",
+        "policy-none",
+        "open-sandbox-panel",
+      ]);
+      expect(menuContent.querySelector('[data-menu-label="true"]')).toBeNull();
+
       const publicOnlyItem = container!.querySelector(
         '[data-menu-id="policy-public-only"]',
       ) as HTMLButtonElement;
       expect(publicOnlyItem.disabled).toBe(true);
-      expect(publicOnlyItem.textContent).toContain("slirp4netns");
+      expect(publicOnlyItem.textContent).not.toContain("slirp4netns");
 
+      const offlineItem = container!.querySelector(
+        '[data-menu-id="policy-none"]',
+      ) as HTMLButtonElement;
+      expect(offlineItem.getAttribute("data-selected")).toBe("true");
+
+      // Select "off" from menu -> disables sandbox
+      const offItem = container!.querySelector('[data-menu-id="off"]') as HTMLButtonElement;
+      await act(async () => {
+        offItem.click();
+      });
+      expect(pill.getAttribute("data-enabled")).toBe("false");
+
+      // Re-open menu -> "off" is selected, then click "open-sandbox-panel"
+      await act(async () => {
+        menuTrigger.click();
+      });
+      expect(
+        container!.querySelector('[data-menu-id="off"]')?.getAttribute("data-selected"),
+      ).toBe("true");
       const openPanelItem = container!.querySelector(
         '[data-menu-id="open-sandbox-panel"]',
       ) as HTMLButtonElement;
@@ -1363,26 +1414,42 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         { kind: "agent-remote-sandbox", target: { paneId: "right-pane-1" } },
       ]);
 
-      // Right sidebar panel displays Bubblewrap tag, workspace, protection summary, and activity feed
+      // Right sidebar panel: flat layout, no Bubblewrap tag, no protection summary, no raw error stack, no Tag boxes
       const sidebarPanel = container!.querySelector('[data-testid="sandbox-sidebar-panel"]')!;
       expect(sidebarPanel).toBeTruthy();
-      expect(sidebarPanel.textContent).toContain("Bubblewrap");
+      expect(sidebarPanel.textContent).not.toContain("Bubblewrap");
+      expect(sidebarPanel.textContent).not.toContain("slirp4netns");
+      expect(container!.querySelector('[data-testid="sandbox-backend-tag"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-protection-summary"]')).toBeNull();
+      expect(sidebarPanel.querySelector('[data-dsh-primitive="Tag"]')).toBeNull();
+      expect(
+        container!.querySelector('[data-testid="sandbox-public-only-hint"]')?.textContent,
+      ).toBe("Public-only mode is unavailable on this host; using offline mode.");
       expect(
         container!.querySelector('[data-testid="sandbox-workspace-path"]')?.textContent,
       ).toBe("/workspace/demo");
-      expect(
-        container!.querySelector('[data-testid="sandbox-audit-item-sandbox_bash"]'),
-      ).toBeTruthy();
 
-      // Clear audit log button
+      const auditItem = container!.querySelector(
+        '[data-testid="sandbox-audit-item-sandbox_bash"]',
+      )!;
+      expect(auditItem).toBeTruthy();
+      expect(auditItem.textContent).toContain("bash");
+      expect(auditItem.textContent).not.toContain("sandbox_bash");
+      expect(
+        auditItem.querySelector('[data-dsh-primitive="StateDot"]')?.getAttribute("data-size"),
+      ).toBe("6");
+
+      // Clear audit log button visible only when non-empty, disappears once cleared
       const clearAuditBtn = container!.querySelector(
         '[data-testid="sandbox-clear-audit-btn"]',
       ) as HTMLButtonElement;
+      expect(clearAuditBtn).toBeTruthy();
       await act(async () => {
         clearAuditBtn.click();
       });
       expect(calls).toContain("clearSessionSandboxAudit:sess-ui-1");
       expect(container!.querySelector('[data-testid="sandbox-activity-empty"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="sandbox-clear-audit-btn"]')).toBeNull();
 
       // 10. Unload via returned cleanup disposes slots + sidebar tab + Typert remote
       await applyCleanup();

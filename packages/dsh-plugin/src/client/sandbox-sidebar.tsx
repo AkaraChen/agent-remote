@@ -4,9 +4,7 @@ import {
   SegmentedControl,
   StateDot,
   Switch,
-  Tag,
   type StateDotState,
-  type TagTone,
 } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import type {
   AgentRemoteRpcApi,
@@ -19,7 +17,6 @@ import {
   emitSessionSandboxState,
   subscribeSessionSandboxState,
 } from "./sandbox-bus.ts";
-import { ShieldIcon } from "./sandbox-pill.tsx";
 
 export interface SandboxSidebarPanelProps {
   api: AgentRemoteRpcApi;
@@ -31,46 +28,33 @@ const sidebarStyles = {
   root: {
     display: "flex",
     flexDirection: "column" as const,
-    gap: "12px",
-    padding: "12px",
     color: "var(--dsw-alias-label-primary)",
     fontSize: "13px",
     lineHeight: 1.5,
   },
-  card: {
-    background: "var(--dsw-alias-settings-card-fill)",
-    border: "0.5px solid var(--dsw-alias-settings-card-stroke)",
-    borderRadius: "var(--dsw-radius-xl, 12px)",
-    padding: "12px",
+  section: {
+    padding: "12px 16px",
     display: "flex",
     flexDirection: "column" as const,
     gap: "10px",
   },
-  subPanel: {
-    background: "var(--dsw-alias-bg-module-platform)",
-    borderRadius: "8px",
-    padding: "10px",
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: "6px",
+  sectionDivider: {
+    borderTop: "0.5px solid var(--dsw-alias-border-l3)",
   },
   rowBetween: {
     display: "flex",
     alignItems: "center",
     justifyContent: "space-between",
     gap: "8px",
-    flexWrap: "wrap" as const,
   },
-  row: {
+  field: {
     display: "flex",
-    alignItems: "center",
+    flexDirection: "column" as const,
     gap: "6px",
-    flexWrap: "wrap" as const,
   },
-  title: {
-    margin: 0,
-    fontSize: "14px",
-    fontWeight: 600,
+  enableLabel: {
+    fontSize: "13px",
+    fontWeight: 500,
     color: "var(--dsw-alias-label-primary)",
   },
   label: {
@@ -86,24 +70,25 @@ const sidebarStyles = {
     fontSize: "12px",
     color: "var(--dsw-alias-label-tertiary)",
   },
-  code: {
+  workspacePath: {
     fontFamily: "var(--ds-font-family-code, ui-monospace, monospace)",
-    fontSize: "11px",
-    background: "var(--dsw-alias-bg-module-platform)",
-    color: "var(--dsw-alias-label-primary)",
-    padding: "3px 6px",
-    borderRadius: "6px",
-    wordBreak: "break-all" as const,
+    fontSize: "12px",
+    color: "var(--dsw-alias-label-secondary)",
+    overflow: "hidden" as const,
+    textOverflow: "ellipsis" as const,
+    whiteSpace: "nowrap" as const,
+  },
+  eventList: {
+    display: "flex",
+    flexDirection: "column" as const,
+    gap: "4px",
   },
   eventRow: {
     display: "flex",
-    alignItems: "flex-start",
+    alignItems: "center",
     justifyContent: "space-between",
     gap: "8px",
-    padding: "6px 8px",
-    borderRadius: "8px",
-    border: "0.5px solid var(--dsw-alias-border-l2)",
-    background: "var(--dsw-alias-bg-module-platform)",
+    padding: "3px 0",
   },
   eventMain: {
     display: "flex",
@@ -112,6 +97,12 @@ const sidebarStyles = {
     minWidth: 0,
     flex: 1,
   },
+  eventTool: {
+    fontFamily: "var(--ds-font-family-code, ui-monospace, monospace)",
+    fontSize: "12px",
+    color: "var(--dsw-alias-label-secondary)",
+    flexShrink: 0,
+  },
   eventSummary: {
     fontSize: "12px",
     color: "var(--dsw-alias-label-primary)",
@@ -119,14 +110,15 @@ const sidebarStyles = {
     textOverflow: "ellipsis" as const,
     whiteSpace: "nowrap" as const,
   },
+  eventDuration: {
+    fontSize: "12px",
+    color: "var(--dsw-alias-label-tertiary)",
+    flexShrink: 0,
+  },
 };
 
-function formatBackendLabel(backend: string | null, fallback: string): string {
-  if (!backend) return fallback;
-  const lower = backend.toLowerCase();
-  if (lower.includes("bubblewrap") || lower === "bwrap") return "Bubblewrap";
-  if (lower.includes("seatbelt")) return "Seatbelt";
-  return backend;
+function formatShortToolName(tool: string): string {
+  return tool.replace(/^sandbox_/, "");
 }
 
 function getAuditDotState(status: SessionSandboxAuditEvent["status"]): StateDotState {
@@ -189,7 +181,9 @@ export function SandboxSidebarPanel({
   if (!effectiveSessionId) {
     return (
       <div style={sidebarStyles.root} data-testid="sandbox-sidebar-no-session">
-        <span style={sidebarStyles.muted}>{t.sandbox.noSession}</span>
+        <div style={sidebarStyles.section}>
+          <span style={sidebarStyles.muted}>{t.sandbox.noSession}</span>
+        </div>
       </div>
     );
   }
@@ -197,11 +191,7 @@ export function SandboxSidebarPanel({
   const enabled = Boolean(state?.enabled);
   const effectiveMode: SandboxNetworkMode = state?.effectiveNetworkMode ?? "none";
   const canPublicOnly = Boolean(state?.canEnforcePublicOnlyNetwork);
-  const backendLabel = formatBackendLabel(
-    state?.backend ?? null,
-    t.sandbox.backendUnavailable,
-  );
-  const backendTone: TagTone = state?.backend ? "info" : "neutral";
+  const auditEvents = state?.auditEvents ?? [];
 
   const updateSandbox = async (patch: {
     enabled?: boolean;
@@ -230,16 +220,10 @@ export function SandboxSidebarPanel({
 
   return (
     <div style={sidebarStyles.root} data-testid="sandbox-sidebar-panel">
-      {/* Header & Master Switch */}
-      <section style={sidebarStyles.card}>
+      {/* 1. Enable Sandbox */}
+      <section style={sidebarStyles.section}>
         <div style={sidebarStyles.rowBetween}>
-          <div style={sidebarStyles.row}>
-            <ShieldIcon size={15} />
-            <h3 style={sidebarStyles.title}>{t.sandbox.panelTitle}</h3>
-            <Tag tone={backendTone} data-testid="sandbox-backend-tag">
-              {backendLabel}
-            </Tag>
-          </div>
+          <span style={sidebarStyles.enableLabel}>{t.sandbox.panelEnableLabel}</span>
           <span data-testid="sandbox-sidebar-switch">
             <Switch
               checked={enabled}
@@ -249,17 +233,11 @@ export function SandboxSidebarPanel({
             />
           </span>
         </div>
+      </section>
 
-        {state?.workspacePath && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <span style={sidebarStyles.label}>{t.sandbox.workspaceLabel}</span>
-            <code style={sidebarStyles.code} data-testid="sandbox-workspace-path">
-              {state.workspacePath}
-            </code>
-          </div>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+      {/* 2. Network Access & Workspace */}
+      <section style={{ ...sidebarStyles.section, ...sidebarStyles.sectionDivider }}>
+        <div style={sidebarStyles.field}>
           <span style={sidebarStyles.label}>{t.sandbox.networkPolicyLabel}</span>
           <SegmentedControl
             id="ar-session-sandbox-network"
@@ -269,12 +247,11 @@ export function SandboxSidebarPanel({
             options={[
               {
                 value: "public-only",
-                label: t.sandbox.policyPublicOnly,
+                label: t.sandbox.segmentPublicOnly,
                 disabled: !canPublicOnly,
                 title: canPublicOnly
                   ? undefined
-                  : state?.publicOnlyUnavailableReason ||
-                    t.sandbox.policyPublicOnlyDisabledHint,
+                  : t.sandbox.publicOnlyUnavailableNotice,
               },
               {
                 value: "none",
@@ -287,59 +264,68 @@ export function SandboxSidebarPanel({
           />
           {!canPublicOnly && (
             <span style={sidebarStyles.tertiary} data-testid="sandbox-public-only-hint">
-              {state?.publicOnlyUnavailableReason ||
-                t.sandbox.policyPublicOnlyDisabledHint}
+              {t.sandbox.publicOnlyUnavailableNotice}
             </span>
           )}
         </div>
 
-        <div style={sidebarStyles.subPanel} data-testid="sandbox-protection-summary">
-          <span style={sidebarStyles.label}>{t.sandbox.protectionSummaryTitle}</span>
-          <span style={sidebarStyles.muted}>{t.sandbox.protectionSummaryBody}</span>
-        </div>
+        {state?.workspacePath && (
+          <div style={sidebarStyles.field}>
+            <span style={sidebarStyles.label}>{t.sandbox.workspaceLabel}</span>
+            <span
+              style={sidebarStyles.workspacePath}
+              title={state.workspacePath}
+              data-testid="sandbox-workspace-path"
+            >
+              {state.workspacePath}
+            </span>
+          </div>
+        )}
       </section>
 
-      {/* Live Activity Feed */}
-      <section style={sidebarStyles.card} data-testid="sandbox-activity-section">
+      {/* 3. Recent Activity */}
+      <section
+        style={{ ...sidebarStyles.section, ...sidebarStyles.sectionDivider }}
+        data-testid="sandbox-activity-section"
+      >
         <div style={sidebarStyles.rowBetween}>
           <span style={sidebarStyles.label}>{t.sandbox.activityTitle}</span>
-          <div style={sidebarStyles.row}>
+          {auditEvents.length > 0 && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               data-testid="sandbox-clear-audit-btn"
-              disabled={busy || !state || state.auditEvents.length === 0}
+              disabled={busy}
               onClick={() => void clearAudit()}
             >
               {t.sandbox.clearActivity}
             </Button>
-          </div>
+          )}
         </div>
 
-        {!state || state.auditEvents.length === 0 ? (
+        {auditEvents.length === 0 ? (
           <span style={sidebarStyles.tertiary} data-testid="sandbox-activity-empty">
             {t.sandbox.activityEmpty}
           </span>
         ) : (
-          <div
-            style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-            data-testid="sandbox-activity-list"
-          >
-            {state.auditEvents.map((ev) => (
+          <div style={sidebarStyles.eventList} data-testid="sandbox-activity-list">
+            {auditEvents.map((ev) => (
               <div
                 key={ev.id}
                 style={sidebarStyles.eventRow}
                 data-testid={`sandbox-audit-item-${ev.tool}`}
               >
                 <div style={sidebarStyles.eventMain}>
-                  <StateDot state={getAuditDotState(ev.status)} size={7} />
-                  <Tag tone="outline">{ev.tool}</Tag>
+                  <StateDot state={getAuditDotState(ev.status)} size={6} />
+                  <span style={sidebarStyles.eventTool}>
+                    {formatShortToolName(ev.tool)}
+                  </span>
                   <span style={sidebarStyles.eventSummary} title={ev.summary}>
                     {ev.summary}
                   </span>
                 </div>
-                <span style={sidebarStyles.tertiary}>{ev.durationMs}ms</span>
+                <span style={sidebarStyles.eventDuration}>{ev.durationMs}ms</span>
               </div>
             ))}
           </div>
