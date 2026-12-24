@@ -232,7 +232,13 @@ describe("Real DSH package & Typert manifest contracts", () => {
     expect("Config" in distHost).toBe(false);
     expect(distHost.name).toBe(PLUGIN_ID);
     expect(typeof distHost.apply).toBe("function");
-    expect(distHost.inject).toBeDefined();
+    expect(distHost.inject).toEqual([
+      "dshHomePath",
+      "credentials",
+      "configEditor",
+      "settings",
+      "subprocess",
+    ]);
 
     // 2. cordis.patch.yml is a legal YAML entry-patch array with `- insert:`
     const patchRaw = fs.readFileSync(path.join(PKG_DIR, "cordis.patch.yml"), "utf8");
@@ -270,6 +276,10 @@ describe("Real DSH package & Typert manifest contracts", () => {
       expect(inv.result.typeSymbol).toBe(
         `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}:result`,
       );
+      expect(typeof inv.result.create).toBe("function");
+      expect(typeof inv.result.create().parse).toBe("function");
+      expect(typeof inv.result.jsonSchema).toBe("object");
+      expect(inv.result.jsonSchema).not.toBeNull();
       expect(typeof inv.result.schema.parse).toBe("function");
       expect("_zod" in inv.result.schema).toBe(true);
       expect(Array.isArray(inv.parameters)).toBe(true);
@@ -281,8 +291,18 @@ describe("Real DSH package & Typert manifest contracts", () => {
         expect(param.codec.typeSymbol).toBe(
           `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}:${param.name}`,
         );
+        expect(typeof param.codec.create).toBe("function");
+        expect(typeof param.codec.create().parse).toBe("function");
+        expect(typeof param.codec.jsonSchema).toBe("object");
+        expect(param.codec.jsonSchema).not.toBeNull();
         expect(typeof param.codec.schema.parse).toBe("function");
         expect("_zod" in param.codec.schema).toBe(true);
+        expect(param.strictCodec.mode).toBe("strict");
+        expect(param.strictCodec.typeSymbol).toBe(param.codec.typeSymbol);
+        expect(typeof param.strictCodec.create).toBe("function");
+        expect(typeof param.strictCodec.create().parse).toBe("function");
+        expect(typeof param.strictCodec.jsonSchema).toBe("object");
+        expect(param.strictCodec.jsonSchema).not.toBeNull();
       }
     }
 

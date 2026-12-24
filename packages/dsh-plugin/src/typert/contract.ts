@@ -120,6 +120,8 @@ export const ProbeRemoteOptionsSchema = z
 export interface TypertStrictCodec {
   mode: "strict";
   typeSymbol: string;
+  create: () => z.ZodType;
+  jsonSchema: Record<string, unknown>;
   schema: z.ZodType;
 }
 
@@ -129,6 +131,7 @@ export interface TypertParamDescriptor {
   source: "json";
   acceptsUndefined?: true;
   codec: TypertStrictCodec;
+  strictCodec: TypertStrictCodec;
 }
 
 export interface TypertInvocationDescriptor {
@@ -139,6 +142,16 @@ export interface TypertInvocationDescriptor {
   invocation: { kind: "direct" };
   parameters: readonly TypertParamDescriptor[];
   result: TypertStrictCodec;
+}
+
+function buildStrictCodec(typeSymbol: string, schema: z.ZodType): TypertStrictCodec {
+  return Object.freeze({
+    mode: "strict" as const,
+    typeSymbol,
+    create: () => schema,
+    jsonSchema: z.toJSONSchema(schema) as Record<string, unknown>,
+    schema,
+  });
 }
 
 function defineDirectInvocation(
@@ -158,25 +171,19 @@ function defineDirectInvocation(
     method,
     invocation: Object.freeze({ kind: "direct" as const }),
     parameters: Object.freeze(
-      params.map((p) =>
-        Object.freeze({
+      params.map((p) => {
+        const codec = buildStrictCodec(`${baseId}:${p.name}`, p.schema);
+        return Object.freeze({
           name: p.name,
           wire: p.name,
           source: "json" as const,
           ...(p.acceptsUndefined ? { acceptsUndefined: true as const } : {}),
-          codec: Object.freeze({
-            mode: "strict" as const,
-            typeSymbol: `${baseId}:${p.name}`,
-            schema: p.schema,
-          }),
-        }),
-      ),
+          codec,
+          strictCodec: codec,
+        });
+      }),
     ),
-    result: Object.freeze({
-      mode: "strict" as const,
-      typeSymbol: `${baseId}:result`,
-      schema: resultSchema,
-    }),
+    result: buildStrictCodec(`${baseId}:result`, resultSchema),
   });
 }
 

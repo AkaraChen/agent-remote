@@ -368,20 +368,42 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       >();
       const effectCleanups: Array<() => void | Promise<void>> = [];
 
-      const remoteObj: Record<string, unknown> = {
-        async $mount(descriptor: { package: string; descriptors: unknown[] }) {
-          expect(descriptor.package).toBe("dsh-plugin-agent-remote");
-          expect(descriptor.descriptors.length).toBe(9);
-          remoteMounted = true;
-          remoteObj.agentRemote = namespace;
-          return async () => {
-            remoteDisposed = true;
-            delete remoteObj.agentRemote;
-          };
+      let remoteNamespaceService: unknown;
+      const remoteObj = new Proxy(
+        {
+          async $mount(descriptor: { package: string; descriptors: unknown[] }) {
+            expect(descriptor.package).toBe("dsh-plugin-agent-remote");
+            expect(descriptor.descriptors.length).toBe(9);
+            remoteMounted = true;
+            remoteNamespaceService = namespace;
+            return async () => {
+              remoteDisposed = true;
+              remoteNamespaceService = undefined;
+            };
+          },
+        } as Record<string, unknown>,
+        {
+          get(target, prop, receiver) {
+            if (prop === "agentRemote") {
+              throw new Error('cannot get property "remote.agentRemote" without inject');
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+          has(target, prop) {
+            if (prop === "agentRemote") return false;
+            return Reflect.has(target, prop);
+          },
+          getOwnPropertyDescriptor(target, prop) {
+            if (prop === "agentRemote") return undefined;
+            return Reflect.getOwnPropertyDescriptor(target, prop);
+          },
         },
-      };
+      );
 
       const applyCleanup = await loadedModule!.apply({
+        get(name: string) {
+          return name === "remote.agentRemote" ? remoteNamespaceService : undefined;
+        },
         locale: {
           register(ns: string, locale: string, dict: Record<string, string>) {
             registeredLocaleDicts.push({ ns, locale, dict });
@@ -432,16 +454,15 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       expect(remoteDisposed).toBe(false);
       expect(registeredLocaleDicts.map((d) => d.locale).sort()).toEqual(["en", "zh"]);
 
-      // Both slots MUST remain active after ctx.effect (not self-destructed!)
+      // Only `plugins.bundle.config` is registered (`plugins.item` is reserved for official built-in items)
       expect(activeSlots.has("plugins.bundle.config")).toBe(true);
-      expect(activeSlots.has("plugins.item")).toBe(true);
+      expect(activeSlots.has("plugins.item")).toBe(false);
       expect(activeSlots.get("plugins.bundle.config")!.options.key).toBe(
         "dsh-plugin-agent-remote",
       );
-      expect(activeSlots.get("plugins.item")!.options.order).toBe(90);
 
       const { createRoot } = await import("react-dom/client");
-      const SlotComponent = activeSlots.get("plugins.item")!.component;
+      const SlotComponent = activeSlots.get("plugins.bundle.config")!.component;
       root = createRoot(container!);
 
       // 1. `view: "summary"` renders ONLY single-line description — NOT full settings form!

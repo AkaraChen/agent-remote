@@ -70,6 +70,7 @@ export interface DshClientContext {
   locale?: DshClientLocaleService;
   remote?: DshClientRemoteService;
   slots?: DshClientSlotsService;
+  get?(name: string): unknown;
   /** Real Cordis `ctx.effect(setup)`: runs `setup()` immediately and invokes returned disposer on unload. */
   effect?(setup: () => (() => void | Promise<void>) | void): void;
 }
@@ -133,7 +134,17 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
 }
 
 function resolveRemoteApi(ctx: DshClientContext): AgentRemoteRpcApi | null {
-  const raw = ctx.remote?.[TYPERT_NAMESPACE] as RawRemoteNamespace | undefined;
+  let raw: RawRemoteNamespace | undefined;
+  if (typeof ctx.get === "function") {
+    raw = ctx.get(`remote.${TYPERT_NAMESPACE}`) as RawRemoteNamespace | undefined;
+  }
+  if (
+    !raw &&
+    ctx.remote &&
+    Object.prototype.hasOwnProperty.call(ctx.remote, TYPERT_NAMESPACE)
+  ) {
+    raw = ctx.remote[TYPERT_NAMESPACE] as RawRemoteNamespace | undefined;
+  }
   if (!raw) return null;
   return wrapRemoteNamespace(raw);
 }
@@ -223,21 +234,6 @@ export async function apply(
     );
     if (typeof disposeBundleConfig === "function") {
       disposers.push(disposeBundleConfig);
-    }
-
-    const disposePluginsItem = ctx.slots.inject("plugins.item", () =>
-      ctx.slots!.register(
-        {
-          name: "plugins.item",
-          id: PLUGIN_ID,
-          label: () => getLocaleBundle(readActiveLocale(ctx)).nav.title,
-          order: 90,
-        },
-        SlotComponent,
-      ),
-    );
-    if (typeof disposePluginsItem === "function") {
-      disposers.push(disposePluginsItem);
     }
   }
 

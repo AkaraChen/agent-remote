@@ -157,7 +157,7 @@ export interface DshSettingsService {
     namespace: string,
     options?: Record<string, unknown>,
   ): DshSettingsScope | void;
-  describe?(namespace: string): unknown;
+  describe?(namespace?: string): unknown;
   get<T = Record<string, unknown>>(namespace: string): T | undefined | Promise<T | undefined>;
   replace?<T = Record<string, unknown>>(namespace: string, value: T): void | Promise<void>;
   update?<T = Record<string, unknown>>(namespace: string, patch: Partial<T>): void | Promise<void>;
@@ -282,6 +282,8 @@ export interface DshSubprocessService {
 export interface DshTypertService {
   has?(pkg: string): boolean;
   register?(manifest: unknown): (() => void) | void;
+  listPackages?(filter?: { package?: string; face?: string }): unknown[];
+  local?: { get?(endpoint: string): unknown };
 }
 
 export interface DshPluginContext {
@@ -315,7 +317,7 @@ export interface DshPluginContext {
   dshHomePath?(): string;
   /** Test convenience fallback */
   dshHome?: string;
-  provide?(name: string): void;
+  provide?(name: string, value?: unknown): (() => void) | void;
   get?(name: string): unknown;
   plugins?: {
     has?(name: string): boolean;
@@ -328,6 +330,22 @@ export interface DshPluginContext {
    */
   effect?(setup: () => (() => void | Promise<void>) | void): void;
   logger?: Pick<Console, "info" | "warn" | "error">;
+}
+
+export function readCtxService<T = unknown>(
+  ctx: { get?(name: string): unknown } | undefined | null,
+  key: string,
+): T | undefined {
+  if (!ctx) return undefined;
+  if (typeof ctx.get === "function") {
+    const viaGet = ctx.get(key) as T | undefined;
+    if (viaGet !== undefined) return viaGet;
+    if (Object.prototype.hasOwnProperty.call(ctx, key)) {
+      return (ctx as Record<string, unknown>)[key] as T | undefined;
+    }
+    return undefined;
+  }
+  return (ctx as Record<string, unknown>)[key] as T | undefined;
 }
 
 export const PLUGIN_ID = "dsh-plugin-agent-remote";

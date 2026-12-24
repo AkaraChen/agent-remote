@@ -6,12 +6,17 @@ import {
   ACP_ADAPTER_PACKAGE,
   ACP_AGENT_ID_PATTERN,
   ACP_ENTRY_PREFIX,
+  readCtxService,
   type AcpAdapterAgentEntry,
   type ContentBlock,
   type CordisEntryLike,
+  type DshConfigEditorService,
   type DshPluginContext,
+  type DshSettingsService,
+  type DshSubagentsService,
   type DshSubprocessExit,
   type DshSubprocessHandle,
+  type DshSubprocessService,
   type LocalServerConfig,
   type LocalServerState,
   type RemoteServerCard,
@@ -145,7 +150,8 @@ function isAcpAdapterEntry(entry: CordisEntryLike): boolean {
 }
 
 export function findAcpAdapterConfigEntry(ctx: DshPluginContext): CordisEntryLike | undefined {
-  const fromConfigEditor = ctx.configEditor?.entries?.();
+  const configEditor = readCtxService<DshConfigEditorService>(ctx, "configEditor");
+  const fromConfigEditor = configEditor?.entries?.();
   if (fromConfigEditor) {
     for (const entry of fromConfigEditor) {
       if (isAcpAdapterEntry(entry)) return entry;
@@ -159,8 +165,9 @@ export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
     return true;
   }
 
-  const loaderEntries =
-    ctx.loader?.entries?.() ?? ctx.root?.loader?.entries?.();
+  const loader = readCtxService<NonNullable<DshPluginContext["loader"]>>(ctx, "loader");
+  const root = readCtxService<NonNullable<DshPluginContext["root"]>>(ctx, "root");
+  const loaderEntries = loader?.entries?.() ?? root?.loader?.entries?.();
   if (loaderEntries) {
     for (const entry of loaderEntries) {
       if (isAcpAdapterEntry(entry)) return true;
@@ -172,16 +179,17 @@ export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
   }
 
   // Unit-test convenience fallback
-  if (ctx.plugins?.has) {
+  const plugins = readCtxService<NonNullable<DshPluginContext["plugins"]>>(ctx, "plugins");
+  if (plugins?.has) {
     if (
-      ctx.plugins.has(ACP_ADAPTER_PACKAGE) ||
-      ctx.plugins.has(ACP_ADAPTER_NAMESPACE)
+      plugins.has(ACP_ADAPTER_PACKAGE) ||
+      plugins.has(ACP_ADAPTER_NAMESPACE)
     ) {
       return true;
     }
   }
-  if (ctx.plugins?.list) {
-    for (const item of ctx.plugins.list()) {
+  if (plugins?.list) {
+    for (const item of plugins.list()) {
       const name = typeof item === "string" ? item : item?.name;
       if (name === ACP_ADAPTER_PACKAGE || name === ACP_ADAPTER_NAMESPACE) {
         return true;
@@ -317,8 +325,9 @@ function createAcpSubagentProvider(
       };
       const argv = [entry.command, ...entry.args];
 
-      const handle: DshSubprocessHandle = ctx.subprocess?.spawn
-        ? ctx.subprocess.spawn({
+      const subprocessSvc = readCtxService<DshSubprocessService>(ctx, "subprocess");
+      const handle: DshSubprocessHandle = subprocessSvc?.spawn
+        ? subprocessSvc.spawn({
             argv,
             cwd,
             env: spawnEnv,
@@ -538,18 +547,25 @@ export class AcpAdapterSynchronizer {
     this.currentEntries = { ...entries };
 
     // 1. Primary path: hot-sync via ctx.configEditor.edit(acpEntry, ...)
+    const configEditor = readCtxService<DshConfigEditorService>(this.ctx, "configEditor");
+    const settingsSvc = readCtxService<DshSettingsService>(this.ctx, "settings");
     const acpEntry = findAcpAdapterConfigEntry(this.ctx);
-    if (acpEntry && this.ctx.configEditor) {
-      await this.ctx.configEditor.edit<Record<string, unknown>>(acpEntry, (current) => {
+    if (acpEntry && configEditor) {
+      await configEditor.edit<Record<string, unknown>>(acpEntry, (current) => {
         const base = current && typeof current === "object" ? { ...current } : {};
         return {
           ...base,
           agents: mergeManagedAgents(base.agents, entries),
         };
       });
-    } else if (this.ctx.settings) {
+      try {
+        settingsSvc?.describe?.();
+      } catch {
+        // Best effort live settings broadcast
+      }
+    } else if (settingsSvc) {
       // Fallback when configEditor entry is absent
-      const existingRaw = await this.ctx.settings.get<Record<string, unknown>>(
+      const existingRaw = await settingsSvc.get<Record<string, unknown>>(
         ACP_ADAPTER_NAMESPACE,
       );
       const existing: Record<string, unknown> =
@@ -559,12 +575,12 @@ export class AcpAdapterSynchronizer {
         agents: mergeManagedAgents(existing.agents, entries),
       };
 
-      if (typeof this.ctx.settings.replace === "function") {
-        await this.ctx.settings.replace(ACP_ADAPTER_NAMESPACE, nextValue);
-      } else if (typeof this.ctx.settings.update === "function") {
-        await this.ctx.settings.update(ACP_ADAPTER_NAMESPACE, nextValue);
-      } else if (typeof this.ctx.settings.set === "function") {
-        await this.ctx.settings.set(ACP_ADAPTER_NAMESPACE, nextValue);
+      if (typeof settingsSvc.replace === "function") {
+        await settingsSvc.replace(ACP_ADAPTER_NAMESPACE, nextValue);
+      } else if (typeof settingsSvc.update === "function") {
+        await settingsSvc.update(ACP_ADAPTER_NAMESPACE, nextValue);
+      } else if (typeof settingsSvc.set === "function") {
+        await settingsSvc.set(ACP_ADAPTER_NAMESPACE, nextValue);
       }
     }
 
@@ -578,7 +594,8 @@ export class AcpAdapterSynchronizer {
   }
 
   private syncSubagentProviders(): void {
-    if (!this.ctx.subagents) {
+    const subagentsSvc = readCtxService<DshSubagentsService>(this.ctx, "subagents");
+    if (!subagentsSvc) {
       return;
     }
 
@@ -586,12 +603,15 @@ export class AcpAdapterSynchronizer {
 
     for (const [entryId, entry] of Object.entries(this.currentEntries)) {
       const provider = createAcpSubagentProvider(this.ctx, entryId, entry);
-      const disposer = this.ctx.subagents.registerProvider(provider);
-      if (typeof disposer === "function") {
-        this.subagentDisposers.push(disposer);
-      } else if (typeof this.ctx.subagents.unregisterProvider === "function") {
-        const subagents = this.ctx.subagents;
-        this.subagentDisposers.push(() => subagents.unregisterProvider?.(entryId));
+      try {
+        const disposer = subagentsSvc.registerProvider(provider);
+        if (typeof disposer === "function") {
+          this.subagentDisposers.push(disposer);
+        } else if (typeof subagentsSvc.unregisterProvider === "function") {
+          this.subagentDisposers.push(() => subagentsSvc.unregisterProvider?.(entryId));
+        }
+      } catch {
+        // Best effort optional/duplicate subagent provider registration
       }
     }
   }

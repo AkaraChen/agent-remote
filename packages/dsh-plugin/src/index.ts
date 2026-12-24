@@ -31,8 +31,11 @@ import {
   DEFAULT_RELEASE_BASE_URL,
   PLUGIN_ID,
   TYPERT_NAMESPACE,
+  readCtxService,
   type AgentRemoteRpcApi,
+  type DshCredentialsService,
   type DshPluginContext,
+  type DshTypertService,
   type LocalServerConfig,
   type PluginSettingsState,
   type PluginStateSnapshot,
@@ -75,18 +78,13 @@ export {
 
 export const DSH_PLUGIN_PACKAGE = PLUGIN_ID;
 export const name = PLUGIN_ID;
-export const inject = {
-  optional: [
-    "settings",
-    "configEditor",
-    "credentials",
-    "subagents",
-    "subprocess",
-    "typert",
-    "loader",
-    "profileContext",
-  ],
-};
+export const inject = [
+  "dshHomePath",
+  "credentials",
+  "configEditor",
+  "settings",
+  "subprocess",
+];
 
 export interface AgentRemotePluginOptions {
   dshHome?: string;
@@ -192,11 +190,16 @@ export async function createAgentRemotePlugin(
   ctx: DshPluginContext,
   options: AgentRemotePluginOptions = {},
 ): Promise<AgentRemotePluginController> {
+  const dshHomePathFn = readCtxService<() => string>(ctx, "dshHomePath");
+  const profileCtx = readCtxService<{ dir?: string; home?: string }>(ctx, "profileContext");
+  const directHome = readCtxService<string>(ctx, "dshHome");
+  const credentialsSvc = readCtxService<DshCredentialsService>(ctx, "credentials");
+
   const resolvedHomeHint =
     options.dshHome ??
-    ctx.dshHomePath?.() ??
-    ctx.profileContext?.home ??
-    ctx.dshHome;
+    dshHomePathFn?.() ??
+    profileCtx?.home ??
+    directHome;
   const dshHome = resolveDshHome(resolvedHomeHint, options.env);
   const settingsFilePath = getPluginSettingsFilePath(dshHome);
 
@@ -246,7 +249,7 @@ export async function createAgentRemotePlugin(
   const remoteServersManager = new RemoteServersManager({
     dshHome,
     ensureBinary: () => binaryManager.ensureBinary(),
-    credentials: ctx.credentials,
+    credentials: credentialsSvc,
     initialCards: settings.remoteServers,
     onChange: async () => {
       await persistSettings();
@@ -325,7 +328,6 @@ export async function createAgentRemotePlugin(
   };
 
   // Expose Cordis service `agentRemote` for `@deepseek-ai/dsh-typert-loader`
-  ctx.provide?.(TYPERT_NAMESPACE);
   const serviceWithTypert = Object.assign(rpc, {
     typertRemote: Object.freeze({
       service: rpc,
@@ -333,39 +335,78 @@ export async function createAgentRemotePlugin(
       namespace: TYPERT_NAMESPACE,
     }),
   });
-  ctx.agentRemote = serviceWithTypert;
+  const unprovideService = ctx.provide?.(TYPERT_NAMESPACE, serviceWithTypert);
+  let assignedDirectProp = false;
+  if (readCtxService(ctx, TYPERT_NAMESPACE) === undefined) {
+    try {
+      ctx.agentRemote = serviceWithTypert;
+      assignedDirectProp = true;
+    } catch {
+      // Real Cordis 2-arg provide already registered the service
+    }
+  }
 
   let unregisterTypert: (() => void) | undefined;
-  if (ctx.typert?.register && !ctx.typert.has?.(PLUGIN_ID)) {
-    const maybeUnregister = ctx.typert.register(TYPERT);
+  const typertSvc = readCtxService<DshTypertService>(ctx, "typert");
+  const loaderSvc = readCtxService(ctx, "loader");
+  if (
+    !loaderSvc &&
+    typertSvc?.register &&
+    !typertSvc.has?.(PLUGIN_ID) &&
+    !(typertSvc.listPackages?.({ package: PLUGIN_ID, face: "host" })?.length)
+  ) {
+    const maybeUnregister = typertSvc.register(TYPERT);
     if (typeof maybeUnregister === "function") {
       unregisterTypert = maybeUnregister;
     }
   }
 
   // Re-materialize 0600 per-card client configs whenever credentials are updated
-  const offCredentialsUpdated = ctx.on?.("credentials/updated", () => {
-    void remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
-  });
+  const credentialEventDisposers: Array<() => void> = [];
+  if (typeof ctx.on === "function") {
+    for (const eventName of [
+      "credentials/updated",
+      "credentials/reference-updated",
+      "credentials/record-updated",
+    ]) {
+      const off = ctx.on(eventName, () => {
+        void remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
+      });
+      if (typeof off === "function") {
+        credentialEventDisposers.push(off);
+      }
+    }
+  }
 
   let disposed = false;
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
-    try {
-      if (typeof offCredentialsUpdated === "function") {
-        offCredentialsUpdated();
+    for (const off of credentialEventDisposers) {
+      try {
+        off();
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
     }
     try {
       unregisterTypert?.();
     } catch {
       // Ignore
     }
-    if (ctx.agentRemote === serviceWithTypert) {
-      delete ctx.agentRemote;
+    try {
+      unprovideService?.();
+    } catch {
+      // Ignore
+    }
+    if (assignedDirectProp) {
+      try {
+        if (Object.prototype.hasOwnProperty.call(ctx, TYPERT_NAMESPACE)) {
+          delete ctx.agentRemote;
+        }
+      } catch {
+        // Ignore
+      }
     }
     acpSync.dispose();
     await localServerManager.dispose();
