@@ -501,6 +501,7 @@ export interface DshSkillDefinition {
 }
 
 export interface DshSkillProvider {
+  name: string;
   list(): Promise<DshSkillCandidate[]>;
   get(candidate: DshSkillCandidate): Promise<DshSkillDefinition>;
 }

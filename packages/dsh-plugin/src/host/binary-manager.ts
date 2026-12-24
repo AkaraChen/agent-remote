@@ -135,6 +135,25 @@ export class BinaryManager {
     return { ...this.status };
   }
 
+  /**
+   * Synchronously resolves an already-available local binary (custom path, `AGENT_REMOTE_BIN`,
+   * or cached download) without triggering any network download.
+   */
+  resolveExistingBinaryPath(): string | null {
+    const candidates = [
+      this.status.binaryPath,
+      this.customBinaryPath,
+      this.env.AGENT_REMOTE_BIN?.trim(),
+      getCachedBinaryPath(this.dshHome, this.version, this.platform),
+    ];
+    for (const candidate of candidates) {
+      if (candidate && isUsableBinaryFile(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   configure(patch: {
     binaryPath?: string;
     version?: string;

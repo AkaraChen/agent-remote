@@ -484,10 +484,32 @@ export async function createAgentRemotePlugin(
     },
 
     async getSessionSandbox(sessionId: string) {
+      if (
+        !options.sandboxCapabilitiesOverride &&
+        !localServerManager.hasProbedSandboxCapabilities()
+      ) {
+        const readyBinary = binaryManager.resolveExistingBinaryPath();
+        if (readyBinary) {
+          await localServerManager
+            .probeSandboxCapabilities(readyBinary)
+            .catch(() => {});
+        }
+      }
       return sessionSandbox.getState(sessionId);
     },
 
     async setSessionSandbox(sessionId: string, patch: UpdateSessionSandboxInput) {
+      if (
+        !options.sandboxCapabilitiesOverride &&
+        !localServerManager.hasProbedSandboxCapabilities()
+      ) {
+        const existingBinary = binaryManager.resolveExistingBinaryPath();
+        if (patch.enabled || existingBinary) {
+          await localServerManager
+            .probeSandboxCapabilities(existingBinary ?? undefined)
+            .catch(() => {});
+        }
+      }
       return await sessionSandbox.setState(sessionId, patch);
     },
 
@@ -622,6 +644,18 @@ export async function createAgentRemotePlugin(
         ctx.logger?.warn?.(
           `[dsh-plugin-agent-remote] Startup binary/local init warning: ${err instanceof Error ? err.message : String(err)}`,
         );
+      }
+    }
+
+    if (
+      !options.sandboxCapabilitiesOverride &&
+      !localServerManager.hasProbedSandboxCapabilities()
+    ) {
+      const readyBinary = binaryManager.resolveExistingBinaryPath();
+      if (readyBinary) {
+        await localServerManager
+          .probeSandboxCapabilities(readyBinary)
+          .catch(() => {});
       }
     }
 

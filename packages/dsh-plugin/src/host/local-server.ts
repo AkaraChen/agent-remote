@@ -91,11 +91,19 @@ export function execBinaryJson<T>(
           );
           return;
         }
-        const lastLine = stdout.split(/\r?\n/).filter((l) => l.trim().length > 0).at(-1) ?? "";
         try {
-          resolve(JSON.parse(lastLine) as T);
+          resolve(JSON.parse(stdout) as T);
         } catch {
-          reject(new Error(`Invalid JSON from ${args.join(" ")}: ${stdout || stderr}`));
+          const lastLine =
+            stdout
+              .split(/\r?\n/)
+              .filter((l) => l.trim().length > 0)
+              .at(-1) ?? "";
+          try {
+            resolve(JSON.parse(lastLine) as T);
+          } catch {
+            reject(new Error(`Invalid JSON from ${args.join(" ")}: ${stdout || stderr}`));
+          }
         }
       });
     });
@@ -117,6 +125,8 @@ export class LocalServerManager {
   private config: LocalServerConfig;
   private child: ChildProcess | null = null;
   private stopping = false;
+  private sandboxProbed = false;
+  private probeCapsInFlight: Promise<SandboxCapabilitiesSummary> | null = null;
   private sandboxCapabilities: SandboxCapabilitiesSummary = {
     canEnforceNoneNetwork: false,
     canEnforcePublicOnlyNetwork: false,
@@ -435,6 +445,46 @@ export class LocalServerManager {
     });
   }
 
+  hasProbedSandboxCapabilities(): boolean {
+    return this.sandboxProbed;
+  }
+
+  async probeSandboxCapabilities(
+    binaryPathOverride?: string,
+  ): Promise<SandboxCapabilitiesSummary> {
+    if (this.probeCapsInFlight) {
+      return await this.probeCapsInFlight;
+    }
+
+    const run = (async (): Promise<SandboxCapabilitiesSummary> => {
+      const binaryPath = binaryPathOverride ?? (await this.ensureBinary());
+      const result = await execBinaryJson<SandboxCapabilitiesSummary>(
+        binaryPath,
+        ["probe"],
+        { timeoutMs: 8_000 },
+      );
+      const sandboxCaps: SandboxCapabilitiesSummary = {
+        canEnforceNoneNetwork: Boolean(result?.canEnforceNoneNetwork),
+        canEnforcePublicOnlyNetwork: Boolean(result?.canEnforcePublicOnlyNetwork),
+        backends: (result?.backends ?? []).map((b) => ({ backend: b.backend })),
+        publicOnlyUnavailableReason: result?.publicOnlyUnavailableReason ?? null,
+      };
+      this.sandboxCapabilities = sandboxCaps;
+      this.sandboxProbed = true;
+      this.updateState({ sandboxAvailable: sandboxCaps.canEnforceNoneNetwork });
+      return this.getSandboxCapabilities();
+    })();
+
+    this.probeCapsInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.probeCapsInFlight === run) {
+        this.probeCapsInFlight = null;
+      }
+    }
+  }
+
   async probeLocalAgents(): Promise<LocalAgentsProbeOutput> {
     const binaryPath = await this.ensureBinary();
     const result = await execBinaryJson<LocalAgentsProbeOutput>(binaryPath, ["agents", "--json"], {
@@ -448,6 +498,7 @@ export class LocalServerManager {
       publicOnlyUnavailableReason: result.sandbox?.publicOnlyUnavailableReason ?? null,
     };
     this.sandboxCapabilities = sandboxCaps;
+    this.sandboxProbed = true;
     const sandboxAvailable = sandboxCaps.canEnforceNoneNetwork;
     this.updateState({
       agents: installedAgents,

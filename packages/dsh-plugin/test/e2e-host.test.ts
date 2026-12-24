@@ -508,6 +508,14 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     });
 
     try {
+      // With exposeLocalRuntime: false, rpc.getSessionSandbox("s1") must still auto-probe
+      // via `agent-remote probe` and detect the real host sandbox backend (bubblewrap on Linux).
+      const sandboxState = await plugin.rpc.getSessionSandbox("s1");
+      expect(sandboxState.canEnforceNoneNetwork).toBe(true);
+      expect(sandboxState.backend).toBe(
+        process.platform === "darwin" ? "seatbelt" : "bubblewrap",
+      );
+
       await remoteServer1.start();
       const srv1State = remoteServer1.getState();
       const adminPassword1 = srv1State.initialAdminPassword!;

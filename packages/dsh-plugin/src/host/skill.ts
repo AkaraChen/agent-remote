@@ -67,7 +67,9 @@ export function loadBuiltinSkillMarkdown(): string {
   const { filePath } = resolveBuiltinSkillLocation();
   if (filePath) {
     try {
-      return fs.readFileSync(filePath, "utf8");
+      return fs
+        .readFileSync(filePath, "utf8")
+        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/, "");
     } catch {
       // Fall back below
     }
@@ -479,6 +481,7 @@ export function createBuiltinSkillProvider(): DshSkillProvider {
   };
 
   return {
+    name: PLUGIN_ID,
     list: () => Promise.resolve([candidate]),
     async get(_candidate: DshSkillCandidate): Promise<DshSkillDefinition> {
       return {
