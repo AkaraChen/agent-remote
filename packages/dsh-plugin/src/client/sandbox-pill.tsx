@@ -62,12 +62,12 @@ const pillStyles = {
     fontWeight: enabled ? 500 : 400,
     userSelect: "none",
   }),
-  mainBtn: {
+  mainBtn: (enabled: boolean): React.CSSProperties => ({
     display: "inline-flex",
     alignItems: "center",
     gap: "5px",
     height: "100%",
-    padding: "0 4px 0 8px",
+    padding: enabled ? "0 4px 0 8px" : "0 8px",
     border: "none",
     background: "transparent",
     color: "inherit",
@@ -75,8 +75,8 @@ const pillStyles = {
     lineHeight: "20px",
     fontWeight: "inherit",
     cursor: "pointer",
-    whiteSpace: "nowrap" as const,
-  },
+    whiteSpace: "nowrap",
+  }),
   chevronBtn: {
     display: "inline-flex",
     alignItems: "center",
@@ -148,6 +148,9 @@ export function SandboxPill({
       const next = await api.setSessionSandbox(effectiveSessionId, patch);
       setState(next);
       emitSessionSandboxState(next);
+      if (!next.enabled) {
+        setMenuOpen(false);
+      }
     } finally {
       setBusy(false);
     }
@@ -162,34 +165,22 @@ export function SandboxPill({
     }
   };
 
-  const selectedIds: string[] = !enabled
-    ? ["off"]
-    : [effectiveMode === "public-only" ? "policy-public-only" : "policy-none"];
+  const selectedIds: string[] =
+    canPublicOnly && effectiveMode === "public-only" ? ["toggle-network"] : [];
 
   const menuItems: MenuEntry[] = [
-    {
-      id: "off",
-      label: t.sandbox.menuOff,
-      icon: !enabled ? <IconCheckOutlineRegular size={14} /> : undefined,
-    },
-    {
-      id: "policy-public-only",
-      label: t.sandbox.menuPublicOnly,
-      disabled: !canPublicOnly,
-      icon:
-        enabled && effectiveMode === "public-only" ? (
-          <IconCheckOutlineRegular size={14} />
-        ) : undefined,
-    },
-    {
-      id: "policy-none",
-      label: t.sandbox.policyOffline,
-      icon:
-        enabled && effectiveMode === "none" ? (
-          <IconCheckOutlineRegular size={14} />
-        ) : undefined,
-    },
-    { type: "separator", id: "sep-panel" },
+    ...(canPublicOnly
+      ? [
+          {
+            id: "toggle-network",
+            label: t.sandbox.allowNetwork,
+            icon:
+              effectiveMode === "public-only" ? (
+                <IconCheckOutlineRegular size={14} />
+              ) : undefined,
+          },
+        ]
+      : []),
     {
       id: "open-sandbox-panel",
       label: t.sandbox.menuOpenPanel,
@@ -199,16 +190,13 @@ export function SandboxPill({
   const handleMenuSelect = (id: string) => {
     setMenuOpen(false);
     switch (id) {
-      case "off":
-        void updateSandbox({ enabled: false });
-        break;
-      case "policy-public-only":
+      case "toggle-network":
         if (canPublicOnly) {
-          void updateSandbox({ enabled: true, networkMode: "public-only" });
+          void updateSandbox({
+            enabled: true,
+            networkMode: effectiveMode === "public-only" ? "none" : "public-only",
+          });
         }
-        break;
-      case "policy-none":
-        void updateSandbox({ enabled: true, networkMode: "none" });
         break;
       case "open-sandbox-panel":
         openSandboxSidebar();
@@ -229,7 +217,7 @@ export function SandboxPill({
     >
       <button
         type="button"
-        style={pillStyles.mainBtn}
+        style={pillStyles.mainBtn(enabled)}
         data-testid="sandbox-pill-toggle"
         disabled={busy}
         aria-pressed={enabled}
@@ -242,30 +230,32 @@ export function SandboxPill({
         />
         <span>{t.sandbox.pillLabel}</span>
       </button>
-      <Menu
-        open={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        onSelect={handleMenuSelect}
-        selectedIds={selectedIds}
-        portal
-        side="top"
-        align="start"
-        items={menuItems}
-        anchor={
-          <button
-            type="button"
-            style={pillStyles.chevronBtn}
-            data-testid="sandbox-pill-menu-trigger"
-            aria-label={t.sandbox.networkPolicyLabel}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            disabled={busy}
-            onClick={() => setMenuOpen((prev) => !prev)}
-          >
-            <IconChevronDownOutlineRegular size={12} />
-          </button>
-        }
-      />
+      {enabled && (
+        <Menu
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          onSelect={handleMenuSelect}
+          selectedIds={selectedIds}
+          portal
+          side="top"
+          align="start"
+          items={menuItems}
+          anchor={
+            <button
+              type="button"
+              style={pillStyles.chevronBtn}
+              data-testid="sandbox-pill-menu-trigger"
+              aria-label={t.sandbox.pillLabel}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              disabled={busy}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              <IconChevronDownOutlineRegular size={12} />
+            </button>
+          }
+        />
+      )}
     </div>
   );
 }

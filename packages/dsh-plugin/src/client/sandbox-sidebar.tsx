@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   Button,
-  SegmentedControl,
   StateDot,
   Switch,
   type StateDotState,
@@ -47,12 +46,7 @@ const sidebarStyles = {
     justifyContent: "space-between",
     gap: "8px",
   },
-  field: {
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: "6px",
-  },
-  enableLabel: {
+  switchLabel: {
     fontSize: "13px",
     fontWeight: 500,
     color: "var(--dsw-alias-label-primary)",
@@ -69,14 +63,6 @@ const sidebarStyles = {
   tertiary: {
     fontSize: "12px",
     color: "var(--dsw-alias-label-tertiary)",
-  },
-  workspacePath: {
-    fontFamily: "var(--ds-font-family-code, ui-monospace, monospace)",
-    fontSize: "12px",
-    color: "var(--dsw-alias-label-secondary)",
-    overflow: "hidden" as const,
-    textOverflow: "ellipsis" as const,
-    whiteSpace: "nowrap" as const,
   },
   eventList: {
     display: "flex",
@@ -192,6 +178,7 @@ export function SandboxSidebarPanel({
   const effectiveMode: SandboxNetworkMode = state?.effectiveNetworkMode ?? "none";
   const canPublicOnly = Boolean(state?.canEnforcePublicOnlyNetwork);
   const auditEvents = state?.auditEvents ?? [];
+  const showActivity = enabled || auditEvents.length > 0;
 
   const updateSandbox = async (patch: {
     enabled?: boolean;
@@ -220,117 +207,87 @@ export function SandboxSidebarPanel({
 
   return (
     <div style={sidebarStyles.root} data-testid="sandbox-sidebar-panel">
-      {/* 1. Enable Sandbox */}
       <section style={sidebarStyles.section}>
         <div style={sidebarStyles.rowBetween}>
-          <span style={sidebarStyles.enableLabel}>{t.sandbox.panelEnableLabel}</span>
+          <span style={sidebarStyles.switchLabel}>{t.sandbox.panelTitle}</span>
           <span data-testid="sandbox-sidebar-switch">
             <Switch
               checked={enabled}
               disabled={busy}
-              label={t.sandbox.panelEnableLabel}
+              label={t.sandbox.panelTitle}
               onChange={(next) => void updateSandbox({ enabled: next })}
             />
           </span>
         </div>
-      </section>
 
-      {/* 2. Network Access & Workspace */}
-      <section style={{ ...sidebarStyles.section, ...sidebarStyles.sectionDivider }}>
-        <div style={sidebarStyles.field}>
-          <span style={sidebarStyles.label}>{t.sandbox.networkPolicyLabel}</span>
-          <SegmentedControl
-            id="ar-session-sandbox-network"
-            label={t.sandbox.networkPolicyLabel}
-            value={effectiveMode}
-            disabled={busy}
-            options={[
-              {
-                value: "public-only",
-                label: t.sandbox.segmentPublicOnly,
-                disabled: !canPublicOnly,
-                title: canPublicOnly
-                  ? undefined
-                  : t.sandbox.publicOnlyUnavailableNotice,
-              },
-              {
-                value: "none",
-                label: t.sandbox.policyOffline,
-              },
-            ]}
-            onChange={(next) =>
-              void updateSandbox({ enabled: true, networkMode: next })
-            }
-          />
-          {!canPublicOnly && (
-            <span style={sidebarStyles.tertiary} data-testid="sandbox-public-only-hint">
-              {t.sandbox.publicOnlyUnavailableNotice}
-            </span>
-          )}
-        </div>
-
-        {state?.workspacePath && (
-          <div style={sidebarStyles.field}>
-            <span style={sidebarStyles.label}>{t.sandbox.workspaceLabel}</span>
-            <span
-              style={sidebarStyles.workspacePath}
-              title={state.workspacePath}
-              data-testid="sandbox-workspace-path"
-            >
-              {state.workspacePath}
+        {enabled && canPublicOnly && (
+          <div style={sidebarStyles.rowBetween} data-testid="sandbox-network-row">
+            <span style={sidebarStyles.switchLabel}>{t.sandbox.allowNetwork}</span>
+            <span data-testid="sandbox-network-switch">
+              <Switch
+                checked={effectiveMode === "public-only"}
+                disabled={busy}
+                label={t.sandbox.allowNetwork}
+                onChange={(next) =>
+                  void updateSandbox({
+                    enabled: true,
+                    networkMode: next ? "public-only" : "none",
+                  })
+                }
+              />
             </span>
           </div>
         )}
       </section>
 
-      {/* 3. Recent Activity */}
-      <section
-        style={{ ...sidebarStyles.section, ...sidebarStyles.sectionDivider }}
-        data-testid="sandbox-activity-section"
-      >
-        <div style={sidebarStyles.rowBetween}>
-          <span style={sidebarStyles.label}>{t.sandbox.activityTitle}</span>
-          {auditEvents.length > 0 && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-testid="sandbox-clear-audit-btn"
-              disabled={busy}
-              onClick={() => void clearAudit()}
-            >
-              {t.sandbox.clearActivity}
-            </Button>
-          )}
-        </div>
-
-        {auditEvents.length === 0 ? (
-          <span style={sidebarStyles.tertiary} data-testid="sandbox-activity-empty">
-            {t.sandbox.activityEmpty}
-          </span>
-        ) : (
-          <div style={sidebarStyles.eventList} data-testid="sandbox-activity-list">
-            {auditEvents.map((ev) => (
-              <div
-                key={ev.id}
-                style={sidebarStyles.eventRow}
-                data-testid={`sandbox-audit-item-${ev.tool}`}
-              >
-                <div style={sidebarStyles.eventMain}>
-                  <StateDot state={getAuditDotState(ev.status)} size={6} />
-                  <span style={sidebarStyles.eventTool}>
-                    {formatShortToolName(ev.tool)}
-                  </span>
-                  <span style={sidebarStyles.eventSummary} title={ev.summary}>
-                    {ev.summary}
-                  </span>
-                </div>
-                <span style={sidebarStyles.eventDuration}>{ev.durationMs}ms</span>
+      {showActivity && (
+        <section
+          style={{ ...sidebarStyles.section, ...sidebarStyles.sectionDivider }}
+          data-testid="sandbox-activity-section"
+        >
+          {auditEvents.length === 0 ? (
+            <span style={sidebarStyles.tertiary} data-testid="sandbox-activity-empty">
+              {t.sandbox.activityEmpty}
+            </span>
+          ) : (
+            <>
+              <div style={sidebarStyles.rowBetween}>
+                <span style={sidebarStyles.label}>{t.sandbox.activityTitle}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="sandbox-clear-audit-btn"
+                  disabled={busy}
+                  onClick={() => void clearAudit()}
+                >
+                  {t.sandbox.clearActivity}
+                </Button>
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+              <div style={sidebarStyles.eventList} data-testid="sandbox-activity-list">
+                {auditEvents.map((ev) => (
+                  <div
+                    key={ev.id}
+                    style={sidebarStyles.eventRow}
+                    data-testid={`sandbox-audit-item-${ev.tool}`}
+                  >
+                    <div style={sidebarStyles.eventMain}>
+                      <StateDot state={getAuditDotState(ev.status)} size={6} />
+                      <span style={sidebarStyles.eventTool}>
+                        {formatShortToolName(ev.tool)}
+                      </span>
+                      <span style={sidebarStyles.eventSummary} title={ev.summary}>
+                        {ev.summary}
+                      </span>
+                    </div>
+                    <span style={sidebarStyles.eventDuration}>{ev.durationMs}ms</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }

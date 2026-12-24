@@ -490,7 +490,9 @@ export class LocalServerManager {
     const result = await execBinaryJson<LocalAgentsProbeOutput>(binaryPath, ["agents", "--json"], {
       timeoutMs: 15_000,
     });
-    const installedAgents = (result.agents ?? []).filter((a) => a.installed !== false);
+    const installedAgents = (result.agents ?? []).filter(
+      (a) => a.installed !== false && a.id !== "dsh",
+    );
     const sandboxCaps: SandboxCapabilitiesSummary = {
       canEnforceNoneNetwork: Boolean(result.sandbox?.canEnforceNoneNetwork),
       canEnforcePublicOnlyNetwork: Boolean(result.sandbox?.canEnforcePublicOnlyNetwork),

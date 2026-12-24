@@ -101,7 +101,7 @@ export function buildManagedAcpEntries(
   // 1. Local sandboxed runtime entries: ar-local-<agentId>
   if (localConfig.exposeLocalRuntime) {
     for (const agent of localState.agents) {
-      if (agent.installed === false) continue;
+      if (agent.installed === false || agent.id === "dsh") continue;
       const supportsInside =
         localState.sandboxAvailable && agent.agentPlacement.includes("inside");
       const placement =
