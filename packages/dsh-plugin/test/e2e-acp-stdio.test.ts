@@ -70,16 +70,21 @@ function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\\n");
 }
 
-send({
-  type: "system",
-  subtype: "init",
-  session_id: sessionId,
-  cwd: process.cwd(),
-  tools: [],
-  mcp_servers: [],
-  model: "claude-test",
-  permissionMode: "default",
-});
+let initSent = false;
+function ensureInit() {
+  if (initSent) return;
+  initSent = true;
+  send({
+    type: "system",
+    subtype: "init",
+    session_id: sessionId,
+    cwd: process.cwd(),
+    tools: [],
+    mcp_servers: [],
+    model: "claude-test",
+    permissionMode: "default",
+  });
+}
 
 for await (const line of rl) {
   const trimmed = line.trim();
@@ -100,10 +105,12 @@ for await (const line of rl) {
         response: {},
       },
     });
+    ensureInit();
     continue;
   }
 
   if (msg.type === "user") {
+    ensureInit();
     const content = msg.message?.content;
     let promptText = "";
     if (typeof content === "string") {
@@ -356,14 +363,44 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         },
       },
       subprocess: {
-        spawn(cmd, args, opts) {
-          return spawn(cmd, args, {
-            ...opts,
+        spawn(spec) {
+          expect(Array.isArray(spec.argv)).toBe(true);
+          expect(spec.stdio).toEqual({
+            stdin: "pipe",
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          expect(spec.graceMs).toBe(3_000);
+          const [cmd, ...args] = spec.argv;
+          const child = spawn(cmd!, args, {
+            cwd: spec.cwd,
             env: {
-              ...opts?.env,
+              ...spec.env,
               PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH ?? ""}`,
             },
+            stdio: ["pipe", "pipe", "pipe"],
           });
+          const done = new Promise<{ exitCode: number | null; signal: string | null }>(
+            (resolve, reject) => {
+              child.once("error", reject);
+              child.once("exit", (exitCode, signal) => {
+                resolve({ exitCode: exitCode ?? null, signal: signal ?? null });
+              });
+            },
+          );
+          return {
+            stdin: child.stdin,
+            stdout: child.stdout,
+            stderr: child.stderr,
+            done,
+            terminate() {
+              try {
+                child.kill("SIGTERM");
+              } catch {
+                // Ignore
+              }
+            },
+          };
         },
       },
     };
@@ -440,17 +477,19 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       );
       expect(text).toContain("dsh-acp-ok:hello-dsh-local");
 
-      // 2. Real SubagentProvider.start() end-to-end
+      // 2. Real SubagentProvider.start() end-to-end with ContentBlock[] prompt & output
       const provider = subagentProviders.get("ar-local-claude")!;
       expect(provider).toBeDefined();
       const run = await provider.start({
-        prompt: "hello-dsh-subagent",
+        prompt: [{ type: "text", text: "hello-dsh-subagent" }],
         parent: { session: { header: { cwd: workspaceDir } } },
       });
       expect(run.localAgent).toBeUndefined();
       const runResult = await run.result;
       expect(runResult.stopReason).toBe("completed");
-      expect(runResult.output).toContain("dsh-acp-ok:hello-dsh-subagent");
+      expect(runResult.output).toEqual([
+        { type: "text", text: "dsh-acp-ok:hello-dsh-subagent" },
+      ]);
     } finally {
       await plugin.dispose();
     }

@@ -185,8 +185,12 @@ export interface DshCredentialsService {
   remove?(key: string): void | Promise<void>;
 }
 
+export type ContentBlock =
+  | { type: "text"; text: string }
+  | { type: string; [key: string]: unknown };
+
 export interface SubagentStartRequest {
-  prompt: string;
+  prompt: readonly ContentBlock[] | string;
   cwd?: string;
   signal?: AbortSignal;
   parent?: {
@@ -200,7 +204,7 @@ export interface SubagentStartRequest {
 
 export interface SubagentRunResult {
   stopReason: "completed" | "aborted" | "error";
-  output: string;
+  output: ContentBlock[];
   error?: string;
 }
 
@@ -246,24 +250,33 @@ export interface DshConfigEditorService {
   ): void | Promise<void>;
 }
 
+export interface DshSubprocessSpec {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  stdio?: {
+    stdin?: "pipe" | "ignore";
+    stdout?: "pipe" | "ignore";
+    stderr?: "pipe" | "ignore";
+  };
+  graceMs?: number;
+}
+
+export interface DshSubprocessExit {
+  exitCode: number | null;
+  signal: string | null;
+}
+
 export interface DshSubprocessHandle {
   stdin: NodeJS.WritableStream | null;
   stdout: NodeJS.ReadableStream | null;
   stderr: NodeJS.ReadableStream | null;
-  kill(signal?: NodeJS.Signals | number): boolean | void;
-  once(event: "exit" | "close" | "error", listener: (...args: unknown[]) => void): unknown;
+  done: Promise<DshSubprocessExit>;
+  terminate(): void;
 }
 
 export interface DshSubprocessService {
-  spawn(
-    command: string,
-    args: string[],
-    options?: {
-      cwd?: string;
-      env?: NodeJS.ProcessEnv;
-      stdio?: ["pipe", "pipe", "pipe"];
-    },
-  ): DshSubprocessHandle;
+  spawn(spec: DshSubprocessSpec): DshSubprocessHandle;
 }
 
 export interface DshTypertService {

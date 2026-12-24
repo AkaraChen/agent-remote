@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import {
   AcpAdapterSynchronizer,
   buildManagedAcpEntries,
@@ -28,10 +30,8 @@ import {
   DEFAULT_LOCAL_SERVER_CONFIG,
   DEFAULT_RELEASE_BASE_URL,
   PLUGIN_ID,
-  PLUGIN_SETTINGS_NAMESPACE,
   TYPERT_NAMESPACE,
   type AgentRemoteRpcApi,
-  type CordisEntryLike,
   type DshPluginContext,
   type LocalServerConfig,
   type PluginSettingsState,
@@ -75,7 +75,6 @@ export {
 
 export const DSH_PLUGIN_PACKAGE = PLUGIN_ID;
 export const name = PLUGIN_ID;
-export const Config = PluginSettingsStateSchema.partial();
 export const inject = {
   optional: [
     "settings",
@@ -105,48 +104,36 @@ export interface AgentRemotePluginController {
   readonly localServerManager: LocalServerManager;
   readonly remoteServersManager: RemoteServersManager;
   readonly acpSync: AcpAdapterSynchronizer;
+  readonly settingsFilePath: string;
   init(): Promise<PluginStateSnapshot>;
   syncNow(): Promise<PluginStateSnapshot>;
   dispose(): Promise<void>;
 }
 
-function findOwnConfigEntry(ctx: DshPluginContext): CordisEntryLike | undefined {
-  if (ctx.fiber?.entry) {
-    return ctx.fiber.entry;
-  }
-  const entries = ctx.configEditor?.entries?.();
-  if (entries) {
-    for (const entry of entries) {
-      if (
-        entry.options?.name === PLUGIN_ID ||
-        entry.options?.id === PLUGIN_ID ||
-        entry.id === PLUGIN_ID
-      ) {
-        return entry;
-      }
-    }
-  }
-  return undefined;
+export function getPluginSettingsFilePath(dshHome: string): string {
+  return path.join(dshHome, "agent-remote", "plugin-settings.json");
 }
 
-async function readPluginSettings(
-  ctx: DshPluginContext,
+function readPluginSettingsFile(
+  settingsFilePath: string,
   fallback?: Partial<PluginSettingsState>,
-): Promise<PluginSettingsState> {
-  const ownEntry = findOwnConfigEntry(ctx);
-  const fromConfigEditor = ownEntry?.options?.config as
-    | Partial<PluginSettingsState>
-    | undefined;
+): PluginSettingsState {
+  let fromDisk: Partial<PluginSettingsState> | undefined;
+  try {
+    if (fs.existsSync(settingsFilePath)) {
+      const raw = fs.readFileSync(settingsFilePath, "utf8");
+      const parsed = JSON.parse(raw) as Partial<PluginSettingsState>;
+      if (parsed && typeof parsed === "object") {
+        fromDisk = parsed;
+      }
+    }
+  } catch {
+    // Corrupted or unreadable file falls back to defaults/initialConfig
+  }
 
-  const fromSettings =
-    !fromConfigEditor && ctx.settings
-      ? await ctx.settings.get<Partial<PluginSettingsState>>(PLUGIN_SETTINGS_NAMESPACE)
-      : undefined;
-
-  const persisted = fromConfigEditor ?? fromSettings;
   const merged = {
     ...fallback,
-    ...persisted,
+    ...fromDisk,
   };
 
   return {
@@ -156,16 +143,22 @@ async function readPluginSettings(
     localServer: {
       ...DEFAULT_LOCAL_SERVER_CONFIG,
       ...fallback?.localServer,
-      ...persisted?.localServer,
+      ...fromDisk?.localServer,
     },
     remoteServers: (merged.remoteServers ?? []).map(sanitizeCardForStorage),
   };
 }
 
-async function writePluginSettings(
-  ctx: DshPluginContext,
+/**
+ * Atomically persists own plugin settings to `$DSH_HOME/agent-remote/plugin-settings.json`
+ * (`0700` parent dir, `0600` file, zero plaintext passwords).
+ * Avoids touching `cordis.patch.yml` and avoids editing own Cordis entry (which would
+ * trigger Cordis HMR self-restart and kill a running local `agent-remote serve`).
+ */
+function writePluginSettingsFile(
+  settingsFilePath: string,
   settings: PluginSettingsState,
-): Promise<void> {
+): void {
   const clean: PluginSettingsState = {
     ...(settings.binaryPath ? { binaryPath: settings.binaryPath } : {}),
     ...(settings.binaryVersion ? { binaryVersion: settings.binaryVersion } : {}),
@@ -174,24 +167,25 @@ async function writePluginSettings(
     remoteServers: settings.remoteServers.map(sanitizeCardForStorage),
   };
 
-  const ownEntry = findOwnConfigEntry(ctx);
-  if (ownEntry && ctx.configEditor) {
-    await ctx.configEditor.edit<Record<string, unknown>>(ownEntry, (current) => ({
-      ...(current && typeof current === "object" ? current : {}),
-      ...clean,
-    }));
-    return;
-  }
-
-  if (ctx.settings) {
-    if (typeof ctx.settings.replace === "function") {
-      await ctx.settings.replace(PLUGIN_SETTINGS_NAMESPACE, clean);
-    } else if (typeof ctx.settings.update === "function") {
-      await ctx.settings.update(PLUGIN_SETTINGS_NAMESPACE, clean);
-    } else if (typeof ctx.settings.set === "function") {
-      await ctx.settings.set(PLUGIN_SETTINGS_NAMESPACE, clean);
+  const dir = path.dirname(settingsFilePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // Best effort
     }
   }
+
+  const tmpPath = `${settingsFilePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(clean, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  if (process.platform !== "win32") {
+    fs.chmodSync(tmpPath, 0o600);
+  }
+  fs.renameSync(tmpPath, settingsFilePath);
 }
 
 export async function createAgentRemotePlugin(
@@ -204,10 +198,9 @@ export async function createAgentRemotePlugin(
     ctx.profileContext?.home ??
     ctx.dshHome;
   const dshHome = resolveDshHome(resolvedHomeHint, options.env);
+  const settingsFilePath = getPluginSettingsFilePath(dshHome);
 
-  ctx.settings?.register?.(PLUGIN_SETTINGS_NAMESPACE, { auto: false });
-
-  let settings = await readPluginSettings(ctx, options.initialConfig);
+  let settings = readPluginSettingsFile(settingsFilePath, options.initialConfig);
 
   const binaryManager = new BinaryManager({
     dshHome,
@@ -234,7 +227,7 @@ export async function createAgentRemotePlugin(
       localServer: localServerManager.getConfig(),
       remoteServers: remoteServersManager.listCards(),
     };
-    await writePluginSettings(ctx, settings);
+    writePluginSettingsFile(settingsFilePath, settings);
   };
 
   const syncAcp = async (): Promise<void> => {
@@ -427,6 +420,7 @@ export async function createAgentRemotePlugin(
     localServerManager,
     remoteServersManager,
     acpSync,
+    settingsFilePath,
     init,
     syncNow: async () => {
       await syncAcp();
@@ -438,7 +432,7 @@ export async function createAgentRemotePlugin(
 
 /**
  * Standard Cordis plugin entrypoint (named exports ONLY — no `export default`
- * so Cordis Loader preserves top-level `inject` metadata).
+ * and no non-function `Config` export).
  */
 export function apply(
   ctx: DshPluginContext,

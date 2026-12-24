@@ -206,9 +206,10 @@ afterEach(() => {
 
 describe("Real DSH package & Typert manifest contracts", () => {
   it("exports no default export from dist/index.js, has valid entry-patch array cordis.patch.yml, and valid Typert host manifest", async () => {
-    // 1. No `export default` in built host bundle (DSH postmortem 0001)
+    // 1. No `export default` and no non-function `Config` in built host bundle
     const distHost = await import(path.join(PKG_DIR, "dist/index.js"));
     expect("default" in distHost).toBe(false);
+    expect("Config" in distHost).toBe(false);
     expect(distHost.name).toBe(PLUGIN_ID);
     expect(typeof distHost.apply).toBe("function");
     expect(distHost.inject).toBeDefined();
@@ -241,21 +242,35 @@ describe("Real DSH package & Typert manifest contracts", () => {
     expect(typertHost.TYPERT.invocations.length).toBe(9);
 
     for (const inv of typertHost.TYPERT.invocations) {
+      expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
+      expect(inv.service).toBe(TYPERT_NAMESPACE);
       expect(inv.namespace).toBe(TYPERT_NAMESPACE);
-      expect(inv.serviceKey).toBe(TYPERT_NAMESPACE);
-      expect(typeof inv.returns.parse).toBe("function");
-      expect("_zod" in inv.returns).toBe(true);
-      for (const param of inv.params) {
-        expect(typeof param.schema.parse).toBe("function");
-        expect("_zod" in param.schema).toBe(true);
+      expect(inv.invocation).toEqual({ kind: "direct" });
+      expect(inv.result.mode).toBe("strict");
+      expect(inv.result.typeSymbol).toBe(
+        `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}:result`,
+      );
+      expect(typeof inv.result.schema.parse).toBe("function");
+      expect("_zod" in inv.result.schema).toBe(true);
+      expect(Array.isArray(inv.parameters)).toBe(true);
+      for (const param of inv.parameters) {
+        expect(typeof param.name).toBe("string");
+        expect(param.wire).toBe(param.name);
+        expect(param.source).toBe("json");
+        expect(param.codec.mode).toBe("strict");
+        expect(param.codec.typeSymbol).toBe(
+          `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}:${param.name}`,
+        );
+        expect(typeof param.codec.schema.parse).toBe("function");
+        expect("_zod" in param.codec.schema).toBe(true);
       }
     }
 
     const probeInv = typertHost.TYPERT.invocations.find(
       (i: { method: string }) => i.method === "probeRemoteServer",
     );
-    expect(probeInv.params[1].acceptsUndefined).toBe(true);
-    expect(probeInv.params[1].schema.parse(undefined)).toBeUndefined();
+    expect(probeInv.parameters[1].acceptsUndefined).toBe(true);
+    expect(probeInv.parameters[1].codec.schema.parse(undefined)).toBeUndefined();
   });
 });
 
@@ -480,13 +495,35 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         expect(fs.statSync(path.dirname(perCardPath)).mode & 0o777).toBe(0o700);
       }
 
-      // Security iron rule: zero plaintext password in ownEntry & acpEntry configs
+      // Security iron rule: zero plaintext password in ownEntry, acpEntry, & plugin-settings.json
+      const pluginSettingsPath = plugin.settingsFilePath;
+      expect(fs.existsSync(pluginSettingsPath)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(pluginSettingsPath).mode & 0o777).toBe(0o600);
+      }
+      // Own Cordis entry must NOT be edited (prevents HMR self-restart)
+      expect(ownEntry.options.config).toEqual({});
+
+      const pluginSettingsRaw = fs.readFileSync(pluginSettingsPath, "utf8");
       const allConfigsJson = JSON.stringify({
         own: ownEntry.options.config,
         acp: acpEntry!.options.config,
+        pluginSettingsFile: pluginSettingsRaw,
       });
       expect(allConfigsJson).not.toContain(adminPassword1);
       expect(savedSnap.settings.remoteServers).toHaveLength(1);
+
+      // Verify a second plugin instance pointing to the same dshHome restores saved settings cleanly
+      const reloaded = await createAgentRemotePlugin(ctx, { autoStart: false });
+      try {
+        const reloadedSnap = await reloaded.rpc.getState();
+        expect(reloadedSnap.settings.remoteServers).toHaveLength(1);
+        expect(reloadedSnap.settings.remoteServers[0]?.id).toBe("prod-box");
+        expect(reloadedSnap.settings.localServer.enabled).toBe(false);
+        expect(reloadedSnap.settings.localServer.exposeLocalRuntime).toBe(false);
+      } finally {
+        await reloaded.dispose();
+      }
 
       // 2. First probe -> TOFU locks fingerprint & populates agents
       const probedSnap = await plugin.rpc.probeRemoteServer("prod-box");

@@ -117,95 +117,104 @@ export const ProbeRemoteOptionsSchema = z
   })
   .optional();
 
+export interface TypertStrictCodec {
+  mode: "strict";
+  typeSymbol: string;
+  schema: z.ZodType;
+}
+
 export interface TypertParamDescriptor {
   name: string;
-  schema: z.ZodType;
-  acceptsUndefined?: boolean;
+  wire: string;
+  source: "json";
+  acceptsUndefined?: true;
+  codec: TypertStrictCodec;
 }
 
 export interface TypertInvocationDescriptor {
-  name: string;
+  id: string;
+  service: string;
   namespace: string;
-  serviceKey: string;
   method: string;
-  params: readonly TypertParamDescriptor[];
-  returns: z.ZodType;
+  invocation: { kind: "direct" };
+  parameters: readonly TypertParamDescriptor[];
+  result: TypertStrictCodec;
+}
+
+function defineDirectInvocation(
+  method: string,
+  params: ReadonlyArray<{
+    name: string;
+    schema: z.ZodType;
+    acceptsUndefined?: true;
+  }>,
+  resultSchema: z.ZodType,
+): TypertInvocationDescriptor {
+  const baseId = `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${method}`;
+  return Object.freeze({
+    id: baseId,
+    service: TYPERT_NAMESPACE,
+    namespace: TYPERT_NAMESPACE,
+    method,
+    invocation: Object.freeze({ kind: "direct" as const }),
+    parameters: Object.freeze(
+      params.map((p) =>
+        Object.freeze({
+          name: p.name,
+          wire: p.name,
+          source: "json" as const,
+          ...(p.acceptsUndefined ? { acceptsUndefined: true as const } : {}),
+          codec: Object.freeze({
+            mode: "strict" as const,
+            typeSymbol: `${baseId}:${p.name}`,
+            schema: p.schema,
+          }),
+        }),
+      ),
+    ),
+    result: Object.freeze({
+      mode: "strict" as const,
+      typeSymbol: `${baseId}:result`,
+      schema: resultSchema,
+    }),
+  });
 }
 
 export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.freeze([
-  {
-    name: `${TYPERT_NAMESPACE}.getState`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "getState",
-    params: [],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.setBinaryPath`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "setBinaryPath",
-    params: [{ name: "binaryPath", schema: z.string() }],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.ensureBinary`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "ensureBinary",
-    params: [],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.updateLocalServer`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "updateLocalServer",
-    params: [{ name: "patch", schema: LocalServerConfigPatchSchema }],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.probeLocalAgents`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "probeLocalAgents",
-    params: [],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.saveRemoteServer`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "saveRemoteServer",
-    params: [{ name: "input", schema: RemoteServerInputSchema }],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.deleteRemoteServer`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "deleteRemoteServer",
-    params: [{ name: "id", schema: z.string() }],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.toggleRemoteServer`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "toggleRemoteServer",
-    params: [
+  defineDirectInvocation("getState", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "setBinaryPath",
+    [{ name: "binaryPath", schema: z.string() }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation("ensureBinary", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "updateLocalServer",
+    [{ name: "patch", schema: LocalServerConfigPatchSchema }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation("probeLocalAgents", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "saveRemoteServer",
+    [{ name: "input", schema: RemoteServerInputSchema }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "deleteRemoteServer",
+    [{ name: "id", schema: z.string() }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "toggleRemoteServer",
+    [
       { name: "id", schema: z.string() },
       { name: "enabled", schema: z.boolean() },
     ],
-    returns: PluginStateSnapshotSchema,
-  },
-  {
-    name: `${TYPERT_NAMESPACE}.probeRemoteServer`,
-    namespace: TYPERT_NAMESPACE,
-    serviceKey: TYPERT_NAMESPACE,
-    method: "probeRemoteServer",
-    params: [
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "probeRemoteServer",
+    [
       { name: "id", schema: z.string() },
       {
         name: "options",
@@ -213,8 +222,8 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
         acceptsUndefined: true,
       },
     ],
-    returns: PluginStateSnapshotSchema,
-  },
+    PluginStateSnapshotSchema,
+  ),
 ]);
 
 export const TYPERT = Object.freeze({
@@ -239,7 +248,12 @@ export type RemoteResult<T> =
   | { ok: false; error: { code?: string; message: string; details?: unknown } };
 
 export function unwrapRemoteResult<T>(raw: T | RemoteResult<T>): T {
-  if (raw && typeof raw === "object" && "ok" in raw && typeof (raw as { ok: unknown }).ok === "boolean") {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "ok" in raw &&
+    typeof (raw as { ok: unknown }).ok === "boolean"
+  ) {
     const res = raw as RemoteResult<T>;
     if (res.ok) {
       return res.value;

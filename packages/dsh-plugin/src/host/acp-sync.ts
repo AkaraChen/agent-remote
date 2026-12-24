@@ -7,8 +7,10 @@ import {
   ACP_AGENT_ID_PATTERN,
   ACP_ENTRY_PREFIX,
   type AcpAdapterAgentEntry,
+  type ContentBlock,
   type CordisEntryLike,
   type DshPluginContext,
+  type DshSubprocessExit,
   type DshSubprocessHandle,
   type LocalServerConfig,
   type LocalServerState,
@@ -229,6 +231,65 @@ interface JsonRpcMessage {
   error?: { code: number; message: string };
 }
 
+function extractPromptTextBlocks(
+  prompt: SubagentStartRequest["prompt"],
+): Array<{ type: "text"; text: string }> {
+  if (typeof prompt === "string") {
+    return [{ type: "text", text: prompt }];
+  }
+  const blocks: Array<{ type: "text"; text: string }> = [];
+  for (const block of prompt) {
+    if (block && block.type === "text" && typeof block.text === "string") {
+      blocks.push({ type: "text", text: block.text });
+    }
+  }
+  return blocks.length > 0 ? blocks : [{ type: "text", text: "" }];
+}
+
+function toOutputBlocks(text: string): ContentBlock[] {
+  return text.length > 0 ? [{ type: "text", text }] : [];
+}
+
+function spawnFallbackSubprocess(
+  argv: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): DshSubprocessHandle {
+  const [command, ...args] = argv;
+  if (!command) {
+    throw new Error("Subprocess argv must not be empty");
+  }
+  const child = nodeSpawn(command, args, {
+    cwd,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const done = new Promise<DshSubprocessExit>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (exitCode, signal) => {
+      resolve({
+        exitCode: exitCode ?? null,
+        signal: signal ?? null,
+      });
+    });
+  });
+
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    done,
+    terminate() {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore
+      }
+    },
+  };
+}
+
 function createAcpSubagentProvider(
   ctx: DshPluginContext,
   entryId: string,
@@ -254,18 +315,17 @@ function createAcpSubagentProvider(
         ...process.env,
         ...entry.env,
       };
+      const argv = [entry.command, ...entry.args];
 
-      const child: DshSubprocessHandle = ctx.subprocess?.spawn
-        ? ctx.subprocess.spawn(entry.command, [...entry.args], {
+      const handle: DshSubprocessHandle = ctx.subprocess?.spawn
+        ? ctx.subprocess.spawn({
+            argv,
             cwd,
             env: spawnEnv,
-            stdio: ["pipe", "pipe", "pipe"],
+            stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+            graceMs: 3_000,
           })
-        : nodeSpawn(entry.command, [...entry.args], {
-            cwd,
-            env: spawnEnv,
-            stdio: ["pipe", "pipe", "pipe"],
-          });
+        : spawnFallbackSubprocess(argv, cwd, spawnEnv);
 
       let disposed = false;
       let aborted = Boolean(request.signal?.aborted);
@@ -281,12 +341,12 @@ function createAcpSubagentProvider(
         if (disposed) return;
         disposed = true;
         try {
-          child.stdin?.end();
+          handle.stdin?.end();
         } catch {
           // Ignore
         }
         try {
-          child.kill("SIGTERM");
+          handle.terminate();
         } catch {
           // Ignore
         }
@@ -310,12 +370,12 @@ function createAcpSubagentProvider(
       }
 
       const sendRaw = (msg: JsonRpcMessage) => {
-        child.stdin?.write(`${JSON.stringify(msg)}\n`);
+        handle.stdin?.write(`${JSON.stringify(msg)}\n`);
       };
 
-      if (child.stdout) {
+      if (handle.stdout) {
         const rl = readline.createInterface({
-          input: child.stdout,
+          input: handle.stdout,
           crlfDelay: Infinity,
         });
         rl.on("line", (line) => {
@@ -367,11 +427,11 @@ function createAcpSubagentProvider(
         });
       }
 
-      child.stderr?.on("data", (chunk: Buffer | string) => {
+      handle.stderr?.on("data", (chunk: Buffer | string) => {
         stderrChunks.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
       });
 
-      child.once("error", (err) => {
+      void handle.done.catch((err: unknown) => {
         const error = err instanceof Error ? err : new Error(String(err));
         for (const [, waiter] of pending) {
           waiter.reject(error);
@@ -407,7 +467,7 @@ function createAcpSubagentProvider(
           const sessionId = String(newSessionRes.sessionId ?? "");
           const promptRes = await rpcRequest("session/prompt", {
             sessionId,
-            prompt: [{ type: "text", text: request.prompt }],
+            prompt: extractPromptTextBlocks(request.prompt),
           });
 
           const rawStop = String(promptRes.stopReason ?? "end_turn");
@@ -420,20 +480,20 @@ function createAcpSubagentProvider(
 
           return {
             stopReason,
-            output: chunks.join(""),
+            output: toOutputBlocks(chunks.join("")),
           };
         } catch (err) {
           if (aborted) {
             return {
               stopReason: "aborted",
-              output: chunks.join(""),
+              output: toOutputBlocks(chunks.join("")),
             };
           }
           const detail = stderrChunks.join("").trim();
           const baseMsg = err instanceof Error ? err.message : String(err);
           return {
             stopReason: "error",
-            output: chunks.join(""),
+            output: toOutputBlocks(chunks.join("")),
             error: detail ? `${baseMsg} (${detail})` : baseMsg,
           };
         } finally {
