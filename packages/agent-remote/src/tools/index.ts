@@ -1,5 +1,6 @@
 import { spawn as spawnChild } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   serveMcpTools,
@@ -11,7 +12,11 @@ import { createPatch } from "diff";
 import fg from "fast-glob";
 import { z } from "zod";
 import { resolveRipgrepPath } from "../runtime/native-assets.ts";
-import { runInSandbox, type SandboxNetworkMode } from "../sandbox/index.ts";
+import {
+  DEFAULT_SENSITIVE_HOME_SUBDIRS,
+  runInSandbox,
+  type SandboxNetworkMode,
+} from "../sandbox/index.ts";
 import { killProcessTree, resolveWorkspacePath } from "./workspace-path.ts";
 
 export { resolveWorkspacePath, WorkspacePathError } from "./workspace-path.ts";
@@ -292,6 +297,67 @@ async function runHostBash(params: {
   return { stdout, stderr, exitCode, timedOut, aborted };
 }
 
+function safeRealpath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isSameOrWithinPath(ancestor: string, candidate: string): boolean {
+  if (ancestor === candidate) return true;
+  const prefix = ancestor.endsWith(path.sep) ? ancestor : `${ancestor}${path.sep}`;
+  return candidate.startsWith(prefix);
+}
+
+function getEffectiveHomeDirs(): string[] {
+  const dirs = new Set<string>();
+  const envHome = process.env.HOME?.trim();
+  if (envHome) {
+    dirs.add(path.resolve(envHome));
+  }
+  const osHome = os.homedir();
+  if (osHome) {
+    dirs.add(path.resolve(osHome));
+  }
+  return Array.from(dirs);
+}
+
+function buildSandboxToolDeniedPaths(
+  realRoot: string,
+  extraDeniedPaths?: readonly string[],
+): string[] {
+  const denied = new Set<string>();
+
+  const addCandidate = (candidate: string, skipIfCoversRoot: boolean) => {
+    if (!candidate || !candidate.trim()) return;
+    const resolved = path.resolve(candidate);
+    const real = safeRealpath(resolved);
+    if (
+      skipIfCoversRoot &&
+      (isSameOrWithinPath(resolved, realRoot) || isSameOrWithinPath(real, realRoot))
+    ) {
+      return;
+    }
+    denied.add(resolved);
+    denied.add(real);
+  };
+
+  for (const homeDir of getEffectiveHomeDirs()) {
+    for (const sub of DEFAULT_SENSITIVE_HOME_SUBDIRS) {
+      addCandidate(path.join(homeDir, sub), true);
+    }
+  }
+
+  for (const extra of extraDeniedPaths ?? []) {
+    addCandidate(extra, false);
+  }
+
+  return Array.from(denied);
+}
+
 /**
  * Creates the 6 Machine-as-Tool workspace tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`)
  * scoped strictly to `workspaceRoot`.
@@ -299,6 +365,30 @@ async function runHostBash(params: {
 export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): HostTool[] {
   const realRoot = fs.realpathSync(options.workspaceRoot);
   const bashMode = options.bashMode ?? "host";
+  const sandboxDeniedPaths =
+    bashMode === "sandbox"
+      ? buildSandboxToolDeniedPaths(realRoot, options.sandbox?.extraDeniedPaths)
+      : [];
+
+  const isDeniedPath = (targetPath: string): boolean => {
+    if (sandboxDeniedPaths.length === 0) return false;
+    const resolved = path.resolve(targetPath);
+    const real = safeRealpath(resolved);
+    for (const denied of sandboxDeniedPaths) {
+      if (isSameOrWithinPath(denied, resolved) || isSameOrWithinPath(denied, real)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const assertNotDeniedPath = (targetPath: string, displayPath: string): void => {
+    if (isDeniedPath(targetPath)) {
+      throw new Error(
+        `EACCES: permission denied for path "${displayPath}" (blocked by sandbox deny-path policy).`,
+      );
+    }
+  };
 
   const readTool = wrapTool({
     name: "Read",
@@ -308,6 +398,7 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
     authorizeToolCall: options.authorizeToolCall,
     execute: (input) => {
       const targetPath = resolveWorkspacePath(realRoot, input.path);
+      assertNotDeniedPath(targetPath, input.path);
       const stat = fs.statSync(targetPath);
       if (stat.isDirectory()) {
         throw new Error(`Cannot read directory as file: ${input.path}`);
@@ -354,6 +445,7 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
     authorizeToolCall: options.authorizeToolCall,
     execute: (input) => {
       const targetPath = resolveWorkspacePath(realRoot, input.path);
+      assertNotDeniedPath(targetPath, input.path);
       const bytesWritten = atomicWriteUtf8(targetPath, input.content);
       const rel = path.relative(realRoot, targetPath);
       return textResult(`Wrote ${bytesWritten} bytes to ${rel}`);
@@ -368,6 +460,7 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
     authorizeToolCall: options.authorizeToolCall,
     execute: (input) => {
       const targetPath = resolveWorkspacePath(realRoot, input.path);
+      assertNotDeniedPath(targetPath, input.path);
       const raw = fs.readFileSync(targetPath);
       const original = decodeUtf8Strict(raw, input.path);
 
@@ -408,18 +501,34 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
     authorizeToolCall: options.authorizeToolCall,
     execute: async (input) => {
       const baseDir = resolveWorkspacePath(realRoot, input.path ?? ".");
+      assertNotDeniedPath(baseDir, input.path ?? ".");
       const stat = fs.statSync(baseDir);
       if (!stat.isDirectory()) {
         throw new Error(`Glob base path is not a directory: ${input.path ?? "."}`);
       }
 
-      const entries = await fg(input.pattern, {
+      const ignorePatterns = [...(input.ignore ?? DEFAULT_GLOB_IGNORE)];
+      for (const denied of sandboxDeniedPaths) {
+        if (isSameOrWithinPath(baseDir, denied) && denied !== baseDir) {
+          const rel = path.relative(baseDir, denied).replaceAll("\\", "/");
+          if (rel && !rel.startsWith("..")) {
+            ignorePatterns.push(rel, `${rel}/**`);
+          }
+        }
+      }
+
+      const rawEntries = await fg(input.pattern, {
         cwd: baseDir,
         followSymbolicLinks: false,
-        ignore: input.ignore ?? DEFAULT_GLOB_IGNORE,
+        ignore: ignorePatterns,
         onlyFiles: true,
         stats: true,
       });
+
+      const entries =
+        sandboxDeniedPaths.length === 0
+          ? rawEntries
+          : rawEntries.filter((entry) => !isDeniedPath(path.join(baseDir, entry.path)));
 
       entries.sort((a, b) => (b.stats?.mtimeMs ?? 0) - (a.stats?.mtimeMs ?? 0));
       const limit = input.limit ?? 500;
@@ -449,6 +558,8 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
     authorizeToolCall: options.authorizeToolCall,
     execute: async (input, context) => {
       const searchTarget = resolveWorkspacePath(realRoot, input.path ?? ".");
+      assertNotDeniedPath(searchTarget, input.path ?? ".");
+      const searchTargetIsDir = fs.statSync(searchTarget).isDirectory();
       const rgPath = await resolveRipgrepPath();
       const mode = input.outputMode ?? "content";
       const limit = input.limit ?? 200;
@@ -467,6 +578,19 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
       }
       if (input.glob) {
         args.push("--glob", input.glob);
+      }
+
+      if (searchTargetIsDir && sandboxDeniedPaths.length > 0) {
+        const addedExcludes = new Set<string>();
+        for (const denied of sandboxDeniedPaths) {
+          if (isSameOrWithinPath(searchTarget, denied) && denied !== searchTarget) {
+            const rel = path.relative(searchTarget, denied).replaceAll("\\", "/");
+            if (rel && !rel.startsWith("..") && !addedExcludes.has(rel)) {
+              addedExcludes.add(rel);
+              args.push("--glob", `!${rel}`, "--glob", `!${rel}/**`);
+            }
+          }
+        }
       }
 
       args.push("--", input.pattern, searchTarget);
@@ -541,10 +665,38 @@ export function createWorkspaceTools(options: CreateWorkspaceToolsOptions): Host
         return textResult("");
       }
 
-      const lines = rawOutput.split(/\r?\n/).map((line) => {
-        const prefix = `${realRoot}${path.sep}`;
-        return line.startsWith(prefix) ? line.slice(prefix.length) : line;
-      });
+      const extractMatchedFilePath = (line: string): string | null => {
+        if (!searchTargetIsDir) {
+          return searchTarget;
+        }
+        if (mode === "files_with_matches") {
+          return line;
+        }
+        if (mode === "count") {
+          const match = /^(.+):\d+$/.exec(line);
+          return match?.[1] ?? null;
+        }
+        const match = /^(.+?):\d+:/.exec(line);
+        return match?.[1] ?? null;
+      };
+
+      const prefix = `${realRoot}${path.sep}`;
+      const lines = rawOutput
+        .split(/\r?\n/)
+        .filter((line) => {
+          if (sandboxDeniedPaths.length === 0) return true;
+          const matchedFile = extractMatchedFilePath(line);
+          if (!matchedFile) return true;
+          const absMatched = path.isAbsolute(matchedFile)
+            ? matchedFile
+            : path.resolve(realRoot, matchedFile);
+          return !isDeniedPath(absMatched);
+        })
+        .map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : line));
+
+      if (lines.length === 0) {
+        return textResult("");
+      }
 
       const sliced = lines.slice(0, limit);
       if (lines.length > limit || truncatedByBytes) {

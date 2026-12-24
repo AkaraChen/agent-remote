@@ -7,10 +7,7 @@ import {
   probeSandboxCapabilities,
   type SandboxNetworkMode,
 } from "../sandbox/index.ts";
-import {
-  createWorkspaceTools,
-  resolveWorkspacePath,
-} from "../tools/index.ts";
+import { createWorkspaceTools } from "../tools/index.ts";
 
 export type RequestedSandboxNetworkMode = SandboxNetworkMode | "auto";
 
@@ -93,21 +90,6 @@ export function parseSandboxWorkerArgs(argv: readonly string[]): SandboxWorkerCl
     requestedNetworkMode: rawNetwork,
     extraDeniedPaths,
   };
-}
-
-function safeRealpath(targetPath: string): string {
-  const resolved = path.resolve(targetPath);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
-function isSameOrWithin(ancestor: string, candidate: string): boolean {
-  if (ancestor === candidate) return true;
-  const prefix = ancestor.endsWith(path.sep) ? ancestor : `${ancestor}${path.sep}`;
-  return candidate.startsWith(prefix);
 }
 
 function extractResult(result: HostToolResult): { isError: boolean; text: string } {
@@ -212,14 +194,6 @@ export async function runHiddenSandboxWorker(argv: readonly string[]): Promise<n
       : "none";
   }
 
-  // Build normalized denied path pairs (resolved + realpath) for defense-in-depth on file tools.
-  const deniedSet = new Set<string>();
-  for (const denied of options.extraDeniedPaths) {
-    deniedSet.add(path.resolve(denied));
-    deniedSet.add(safeRealpath(denied));
-  }
-  const normalizedDeniedPaths = Array.from(deniedSet);
-
   const tools = createWorkspaceTools({
     workspaceRoot: options.workspaceRoot,
     bashMode: "sandbox",
@@ -228,33 +202,6 @@ export async function runHiddenSandboxWorker(argv: readonly string[]): Promise<n
       sessionTempDir,
       extraDeniedPaths: options.extraDeniedPaths,
     },
-    authorizeToolCall:
-      normalizedDeniedPaths.length === 0
-        ? undefined
-        : async ({ toolName, input }) => {
-            if (toolName === "Bash") {
-              return { allowed: true };
-            }
-            const rawPath = typeof input.path === "string" ? input.path : undefined;
-            if (!rawPath) {
-              return { allowed: true };
-            }
-            try {
-              const target = resolveWorkspacePath(options.workspaceRoot, rawPath);
-              const realTarget = safeRealpath(target);
-              for (const denied of normalizedDeniedPaths) {
-                if (isSameOrWithin(denied, target) || isSameOrWithin(denied, realTarget)) {
-                  return {
-                    allowed: false,
-                    reason: `EACCES: permission denied for path "${rawPath}" (blocked by --deny-path policy).`,
-                  };
-                }
-              }
-            } catch {
-              // Let the tool's own WorkspacePathError handling report escape errors
-            }
-            return { allowed: true };
-          },
   });
 
   const toolMap = new Map<string, HostTool>();

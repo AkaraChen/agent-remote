@@ -167,6 +167,16 @@ describe("__sandbox-worker persistent MXC sandbox NDJSON protocol", () => {
     const wsDeniedFile = path.join(workspace, ".credentials.yaml");
     fs.writeFileSync(wsDeniedFile, "workspace_secret: do-not-read\n", "utf8");
 
+    // Non-dot denied subdirectory inside workspace (e.g. $DSH_HOME/agent-remote)
+    const wsDeniedDir = path.join(workspace, "agent-remote");
+    const wsDeniedNestedFile = path.join(wsDeniedDir, "clients", "card.json");
+    fs.mkdirSync(path.dirname(wsDeniedNestedFile), { recursive: true });
+    fs.writeFileSync(
+      wsDeniedNestedFile,
+      JSON.stringify({ token: "secret_token_123" }),
+      "utf8",
+    );
+
     const worker = new SandboxWorkerClient(
       process.execPath,
       [
@@ -181,6 +191,8 @@ describe("__sandbox-worker persistent MXC sandbox NDJSON protocol", () => {
         credentialsFile,
         "--deny-path",
         wsDeniedFile,
+        "--deny-path",
+        wsDeniedDir,
       ],
       PACKAGE_ROOT,
     );
@@ -290,6 +302,73 @@ describe("__sandbox-worker persistent MXC sandbox NDJSON protocol", () => {
     expect(deniedReadWs.isError).toBe(true);
     expect(deniedReadWs.text).toContain("EACCES");
     expect(deniedReadWs.text).not.toContain("workspace_secret");
+
+    // 10b. Glob & Grep without `path` (or with ancestor `.`) must NOT leak denied subdirectory files/contents
+    const globAllRes = await worker.callTool("call-deny-glob-all", "Glob", {
+      pattern: "**/*",
+    });
+    expect(globAllRes.isError).toBe(false);
+    expect(globAllRes.text).toContain("src/hello.txt");
+    expect(globAllRes.text).not.toContain("agent-remote");
+    expect(globAllRes.text).not.toContain("card.json");
+
+    const globDotRes = await worker.callTool("call-deny-glob-dot", "Glob", {
+      pattern: "**/*",
+      path: ".",
+    });
+    expect(globDotRes.isError).toBe(false);
+    expect(globDotRes.text).not.toContain("card.json");
+
+    const globDirectDenied = await worker.callTool("call-deny-glob-direct", "Glob", {
+      pattern: "**/*",
+      path: "agent-remote",
+    });
+    expect(globDirectDenied.isError).toBe(true);
+    expect(globDirectDenied.text).toContain("EACCES");
+
+    const grepAllRes = await worker.callTool("call-deny-grep-all", "Grep", {
+      pattern: "secret_token_123",
+    });
+    expect(grepAllRes.isError).toBe(false);
+    expect(grepAllRes.text).toBe("");
+    expect(grepAllRes.text).not.toContain("secret_token_123");
+    expect(grepAllRes.text).not.toContain("card.json");
+
+    const grepFilesRes = await worker.callTool("call-deny-grep-files", "Grep", {
+      pattern: "secret_token_123",
+      path: ".",
+      outputMode: "files_with_matches",
+    });
+    expect(grepFilesRes.isError).toBe(false);
+    expect(grepFilesRes.text).toBe("");
+
+    const grepDirectDenied = await worker.callTool("call-deny-grep-direct", "Grep", {
+      pattern: "secret_token_123",
+      path: "agent-remote",
+    });
+    expect(grepDirectDenied.isError).toBe(true);
+    expect(grepDirectDenied.text).toContain("EACCES");
+
+    const writeDeniedDir = await worker.callTool("call-deny-write-dir", "Write", {
+      path: "agent-remote/clients/injected.json",
+      content: "nope",
+    });
+    expect(writeDeniedDir.isError).toBe(true);
+    expect(writeDeniedDir.text).toContain("EACCES");
+
+    const editDeniedDir = await worker.callTool("call-deny-edit-dir", "Edit", {
+      path: "agent-remote/clients/card.json",
+      oldString: "secret_token_123",
+      newString: "tampered",
+    });
+    expect(editDeniedDir.isError).toBe(true);
+    expect(editDeniedDir.text).toContain("EACCES");
+
+    const bashDeniedDir = await worker.callTool("call-deny-bash-dir", "Bash", {
+      command: 'cat "agent-remote/clients/card.json"',
+    });
+    expect(bashDeniedDir.isError).toBe(true);
+    expect(bashDeniedDir.text).not.toContain("secret_token_123");
 
     // 11. abort kills `sleep 60` process tree within 2s
     worker.send({
