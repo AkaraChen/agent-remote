@@ -58,9 +58,17 @@ function createFakeClaudeBin(dir: string): string {
   const script = `#!/usr/bin/env bun
 const args = process.argv.slice(2);
 if (args.includes("--version") || args.includes("-v")) {
-  console.log("2.0.0 (Claude Code)");
+  console.log("2.1.320 (Claude Code)");
   process.exit(0);
 }
+
+function readFlag(flag) {
+  const idx = args.indexOf(flag);
+  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+}
+
+const activeModel = readFlag("--model") ?? "sonnet";
+const activeEffort = readFlag("--effort") ?? null;
 
 const readline = await import("node:readline");
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -81,7 +89,7 @@ function ensureInit() {
     cwd: process.cwd(),
     tools: [],
     mcp_servers: [],
-    model: "claude-test",
+    model: activeModel,
     permissionMode: "default",
   });
 }
@@ -97,6 +105,54 @@ for await (const line of rl) {
   }
 
   if (msg.type === "control_request") {
+    const subtype = msg.request?.subtype;
+    if (subtype === "list_models") {
+      send({
+        type: "control_response",
+        response: {
+          subtype: "success",
+          request_id: msg.request_id,
+          response: {
+            models: [
+              {
+                value: "sonnet",
+                displayName: "Claude Sonnet",
+                resolvedModel: "claude-sonnet-4-6",
+                supportedEffortLevels: ["low", "medium", "high"],
+              },
+              {
+                value: "opus",
+                displayName: "Claude Opus",
+                resolvedModel: "claude-opus-4-6",
+                supportedEffortLevels: ["low", "medium", "high", "max"],
+              },
+              {
+                value: "haiku",
+                displayName: "Claude Haiku",
+                resolvedModel: "claude-haiku-4-5",
+              },
+            ],
+          },
+        },
+      });
+      continue;
+    }
+    if (subtype === "get_settings") {
+      send({
+        type: "control_response",
+        response: {
+          subtype: "success",
+          request_id: msg.request_id,
+          response: {
+            applied: {
+              model: activeModel,
+              effort: activeEffort,
+            },
+          },
+        },
+      });
+      continue;
+    }
     send({
       type: "control_response",
       response: {
@@ -121,7 +177,10 @@ for await (const line of rl) {
         .map((c) => c.text)
         .join("");
     }
-    const reply = "dsh-acp-ok:" + promptText;
+    const suffix = promptText.startsWith("echo-config:")
+      ? "[model=" + activeModel + ",effort=" + (activeEffort ?? "none") + "]"
+      : "";
+    const reply = "dsh-acp-ok:" + promptText + suffix;
     send({
       type: "assistant",
       session_id: sessionId,
@@ -129,7 +188,7 @@ for await (const line of rl) {
         id: "msg_test_1",
         type: "message",
         role: "assistant",
-        model: "claude-test",
+        model: activeModel,
         content: [{ type: "text", text: reply }],
         stop_reason: "end_turn",
       },
@@ -252,7 +311,12 @@ async function runRawEntryAcpRoundTrip(
   workspaceDir: string,
   promptText: string,
   extraPathDir?: string,
-): Promise<string> {
+  configUpdates?: ReadonlyArray<{ configId: string; value: string }>,
+): Promise<{
+  text: string;
+  initialConfigOptions?: Array<Record<string, unknown>>;
+  finalConfigOptions?: Array<Record<string, unknown>>;
+}> {
   const child = spawn(entry.command, entry.args, {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
@@ -281,6 +345,24 @@ async function runRawEntryAcpRoundTrip(
     const sessionId = String(newSessionRes.sessionId ?? "");
     expect(sessionId.length).toBeGreaterThan(0);
 
+    const initialConfigOptions = Array.isArray(newSessionRes.configOptions)
+      ? (newSessionRes.configOptions as Array<Record<string, unknown>>)
+      : undefined;
+
+    let finalConfigOptions = initialConfigOptions;
+    if (configUpdates) {
+      for (const update of configUpdates) {
+        const setRes = await client.request("session/set_config_option", {
+          sessionId,
+          configId: update.configId,
+          value: update.value,
+        });
+        finalConfigOptions = Array.isArray(setRes.configOptions)
+          ? (setRes.configOptions as Array<Record<string, unknown>>)
+          : undefined;
+      }
+    }
+
     const promptRes = await client.request("session/prompt", {
       sessionId,
       prompt: [{ type: "text", text: promptText }],
@@ -302,7 +384,11 @@ async function runRawEntryAcpRoundTrip(
       )
       .map((u) => u!.content!.text!);
 
-    return textChunks.join("");
+    return {
+      text: textChunks.join(""),
+      initialConfigOptions,
+      finalConfigOptions,
+    };
   } finally {
     child.stdin?.end();
     child.kill("SIGTERM");
@@ -467,15 +553,22 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       };
       const entry = syncedAcp.agents["ar-local-claude"]!;
       expect(entry).toBeDefined();
+      expect(entry.catalogId).toBe("claude-acp");
+      expect("runtime" in entry).toBe(false);
 
       // 1. Direct stdio ACP v1 using RAW synced entry
-      const text = await runRawEntryAcpRoundTrip(
+      const localRoundTrip = await runRawEntryAcpRoundTrip(
         entry,
         workspaceDir,
         "hello-dsh-local",
         fakeBinDir,
       );
-      expect(text).toContain("dsh-acp-ok:hello-dsh-local");
+      expect(localRoundTrip.text).toContain("dsh-acp-ok:hello-dsh-local");
+      expect(localRoundTrip.initialConfigOptions).toBeDefined();
+      expect(localRoundTrip.initialConfigOptions?.map((o) => o.id)).toEqual([
+        "model",
+        "reasoning_effort",
+      ]);
 
       // 2. Real SubagentProvider.start() end-to-end with ContentBlock[] prompt & output
       const provider = subagentProviders.get("ar-local-claude")!;
@@ -600,16 +693,46 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       };
       const entry = syncedAcp.agents["ar-ssh-box-claude"]!;
       expect(entry).toBeDefined();
+      expect(entry.catalogId).toBe("claude-acp");
+      expect("runtime" in entry).toBe(false);
       expect(Object.keys(entry.env)).toEqual(["AGENT_REMOTE_CONFIG"]);
       expect(JSON.stringify(acpEntry.options.config)).not.toContain(adminPassword);
 
       // Spawn directly with RAW { command, args, env } — NO resolveEntryEnv!
-      const reply = await runRawEntryAcpRoundTrip(
+      // Verify initialize -> session/new (configOptions) -> session/set_config_option (model + reasoning_effort) -> session/prompt over real SSH!
+      const remoteRoundTrip = await runRawEntryAcpRoundTrip(
         entry,
         workspaceDir,
-        "hello-remote-ssh",
+        "echo-config:hello-remote-ssh",
+        undefined,
+        [
+          { configId: "model", value: "opus" },
+          { configId: "reasoning_effort", value: "max" },
+        ],
       );
-      expect(reply).toContain("dsh-acp-ok:hello-remote-ssh");
+      expect(remoteRoundTrip.initialConfigOptions).toBeDefined();
+      expect(remoteRoundTrip.initialConfigOptions).toHaveLength(2);
+      expect(remoteRoundTrip.initialConfigOptions![0]).toMatchObject({
+        id: "model",
+        category: "model",
+        currentValue: "sonnet",
+      });
+      expect(remoteRoundTrip.initialConfigOptions![1]).toMatchObject({
+        id: "reasoning_effort",
+        category: "thought_level",
+        currentValue: "high",
+      });
+      expect(remoteRoundTrip.finalConfigOptions![0]).toMatchObject({
+        id: "model",
+        currentValue: "opus",
+      });
+      expect(remoteRoundTrip.finalConfigOptions![1]).toMatchObject({
+        id: "reasoning_effort",
+        currentValue: "max",
+      });
+      expect(remoteRoundTrip.text).toContain(
+        "dsh-acp-ok:echo-config:hello-remote-ssh[model=opus,effort=max]",
+      );
     } finally {
       process.env.PATH = origPath;
       await plugin.dispose();

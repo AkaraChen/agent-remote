@@ -40,6 +40,33 @@ export interface BuildManagedEntriesInput {
   getCardClientConfigPath: (serverId: string) => string;
 }
 
+export const ACP_CATALOG_ID_BY_AGENT_ID: Readonly<Record<string, string>> = {
+  antigravity: "antigravity-acp",
+  claude: "claude-acp",
+  codex: "codex-acp",
+  grok: "grok-build",
+  pi: "pi-acp",
+  opencode: "opencode",
+  gemini: "gemini",
+  cursor: "cursor",
+  devin: "devin",
+  qwen: "qwen-code",
+  qoder: "qoder",
+  muse: "muse-code",
+  codebuddy: "codebuddy-code",
+  factory: "factory-droid",
+  amp: "amp-acp",
+  kimi: "kimi-code",
+};
+
+/**
+ * Maps an OAR runtime `agentId` to the corresponding `@zaimokuza/dsh-acp-adapter`
+ * `assets/registry/registry.json` `catalogId` for icon/branding resolution.
+ */
+export function resolveAcpCatalogId(agentId: string): string | undefined {
+  return ACP_CATALOG_ID_BY_AGENT_ID[agentId.trim().toLowerCase()];
+}
+
 export function formatAcpEntryId(...parts: string[]): string {
   const joined = [ACP_ENTRY_PREFIX.replace(/-+$/, ""), ...parts.map(sanitizeIdSlug)]
     .filter((p) => p.length > 0)
@@ -78,7 +105,9 @@ export function buildManagedAcpEntries(
       const placement =
         localConfig.preferSandboxPlacement && supportsInside ? "inside" : "outside";
       const entryId = formatAcpEntryId("local", agent.id);
-      // Omit `catalogId` (defaults to `id` in @zaimokuza/dsh-acp-adapter) and omit `runtime`.
+      const catalogId = resolveAcpCatalogId(agent.id);
+      // Set `catalogId` for DSH registry icon resolution; NEVER set `runtime`
+      // (setting `runtime` triggers single-profile-per-runtime collision in dsh-acp-adapter).
       entries[entryId] = {
         name: `${agent.name} (Local)`,
         command: binaryPath,
@@ -94,6 +123,7 @@ export function buildManagedAcpEntries(
           localDataDir,
         ],
         env: {},
+        ...(catalogId ? { catalogId } : {}),
       };
     }
   }
@@ -126,6 +156,8 @@ export function buildManagedAcpEntries(
 
       // Per-card 0600 client config holds resolved credentials & locked TOFU fingerprint.
       // Zero plaintext passwords and zero unexpanded placeholders in settings/YAML/argv.
+      // Set `catalogId` for DSH registry icon resolution; NEVER set `runtime`.
+      const catalogId = resolveAcpCatalogId(agent.id);
       entries[entryId] = {
         name: `${agent.name} (${card.name})`,
         command: binaryPath,
@@ -133,6 +165,7 @@ export function buildManagedAcpEntries(
         env: {
           AGENT_REMOTE_CONFIG: clientConfigPath,
         },
+        ...(catalogId ? { catalogId } : {}),
       };
     }
   }
@@ -225,6 +258,7 @@ function mergeManagedAgents(
       command: entry.command,
       args: [...entry.args],
       env: { ...entry.env },
+      ...(entry.catalogId ? { catalogId: entry.catalogId } : {}),
     };
   }
   return nextAgents;

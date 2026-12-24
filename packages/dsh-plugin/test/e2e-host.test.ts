@@ -9,8 +9,10 @@ import {
   ACP_AGENT_ID_PATTERN,
   PLUGIN_ID,
   TYPERT_NAMESPACE,
+  buildManagedAcpEntries,
   createAgentRemotePlugin,
   getRemotePasswordCredentialKey,
+  resolveAcpCatalogId,
   type AcpAdapterAgentEntry,
   type CordisEntryLike,
   type DshPluginContext,
@@ -410,7 +412,9 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         expect(entry.command).toBe(COMPILED_BIN);
         expect(entry.args[0]).toBe("local");
         expect(entry.runtime).toBeUndefined();
-        expect(entry.catalogId).toBeUndefined();
+        const agentIdx = entry.args.indexOf("--agent");
+        const agentId = agentIdx >= 0 ? entry.args[agentIdx + 1] ?? "" : "";
+        expect(entry.catalogId).toBe(resolveAcpCatalogId(agentId));
       }
 
       // Verify one real SubagentProvider per synced entry
@@ -589,7 +593,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         const entry = acpConfig.agents[key]!;
         expect(entry).toBeDefined();
         expect(entry.runtime).toBeUndefined();
-        expect(entry.catalogId).toBeUndefined();
+        expect(entry.catalogId).toBe(resolveAcpCatalogId(agent.id));
         expect(entry.env).toEqual({ AGENT_REMOTE_CONFIG: perCardPath });
         const placementIdx = entry.args.indexOf("--placement");
         expect(placementIdx).toBeGreaterThan(-1);
@@ -676,4 +680,156 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       await remoteServer2?.dispose();
     }
   }, 45_000);
+
+  it("maps OAR agentIds to dsh-acp-adapter catalogId icons while omitting runtime on all synced entries", async () => {
+    const expectedMappings: ReadonlyArray<[string, string]> = [
+      ["antigravity", "antigravity-acp"],
+      ["claude", "claude-acp"],
+      ["codex", "codex-acp"],
+      ["grok", "grok-build"],
+      ["pi", "pi-acp"],
+      ["opencode", "opencode"],
+      ["gemini", "gemini"],
+      ["cursor", "cursor"],
+      ["devin", "devin"],
+      ["qwen", "qwen-code"],
+      ["qoder", "qoder"],
+      ["muse", "muse-code"],
+      ["codebuddy", "codebuddy-code"],
+      ["factory", "factory-droid"],
+      ["amp", "amp-acp"],
+      ["kimi", "kimi-code"],
+    ];
+
+    for (const [agentId, expectedCatalogId] of expectedMappings) {
+      expect(resolveAcpCatalogId(agentId)).toBe(expectedCatalogId);
+    }
+    expect(resolveAcpCatalogId("unknown-custom-agent")).toBeUndefined();
+
+    const dshHome = createTempDir("dsh-catalog-id-");
+    const { ctx, acpEntry } = createRealContractDshContext({
+      dshHome,
+      acpAdapterInstalled: true,
+    });
+    const plugin = await createAgentRemotePlugin(ctx, {
+      initialConfig: { binaryPath: COMPILED_BIN },
+      autoStart: false,
+    });
+
+    try {
+      const entries = buildManagedAcpEntries({
+        binaryPath: COMPILED_BIN,
+        localConfig: {
+          enabled: false,
+          baseIp: "127.0.0.1",
+          sshPort: 2222,
+          webPort: 3000,
+          exposeLocalRuntime: true,
+          localTools: "client",
+          preferSandboxPlacement: false,
+        },
+        localState: {
+          status: "stopped",
+          pid: null,
+          webUrl: null,
+          sshAddress: null,
+          sshFingerprint: null,
+          initialAdminPassword: null,
+          error: null,
+          sandboxAvailable: false,
+          agents: [
+            {
+              id: "claude",
+              name: "Claude Code",
+              installed: true,
+              via: "executable",
+              version: "2.0.0",
+              agentPlacement: ["outside"],
+            },
+            {
+              id: "antigravity",
+              name: "Antigravity",
+              installed: true,
+              via: "executable",
+              version: "1.0.0",
+              agentPlacement: ["outside"],
+            },
+            {
+              id: "custom-agent",
+              name: "Custom Agent",
+              installed: true,
+              via: "executable",
+              version: "1.0.0",
+              agentPlacement: ["outside"],
+            },
+          ],
+        },
+        localDataDir: plugin.localServerManager.getDataDir(),
+        remoteCards: [
+          {
+            id: "srv1",
+            name: "Server 1",
+            enabled: true,
+            host: "127.0.0.1",
+            port: 2222,
+            username: "admin",
+            authMode: "password",
+            tools: "client",
+            placement: "outside",
+            agents: [
+              {
+                id: "grok",
+                name: "Grok",
+                installed: true,
+                via: "executable",
+                version: "1.0.0",
+                agentPlacement: ["outside"],
+              },
+              {
+                id: "codex",
+                name: "Codex",
+                installed: true,
+                via: "executable",
+                version: "1.0.0",
+                agentPlacement: ["outside"],
+              },
+              {
+                id: "pi",
+                name: "Pi",
+                installed: true,
+                via: "executable",
+                version: "1.0.0",
+                agentPlacement: ["outside"],
+              },
+            ],
+          },
+        ],
+        getCardClientConfigPath: (id) =>
+          plugin.remoteServersManager.getCardClientConfigPath(id),
+      });
+
+      await plugin.acpSync.sync(entries);
+
+      const syncedAgents = (
+        acpEntry!.options.config as {
+          agents: Record<string, AcpAdapterAgentEntry & { runtime?: unknown }>;
+        }
+      ).agents;
+
+      expect(syncedAgents["ar-local-claude"]?.catalogId).toBe("claude-acp");
+      expect(syncedAgents["ar-local-antigravity"]?.catalogId).toBe("antigravity-acp");
+      expect(syncedAgents["ar-local-custom-agent"]?.catalogId).toBeUndefined();
+      expect(syncedAgents["ar-srv1-grok"]?.catalogId).toBe("grok-build");
+      expect(syncedAgents["ar-srv1-codex"]?.catalogId).toBe("codex-acp");
+      expect(syncedAgents["ar-srv1-pi"]?.catalogId).toBe("pi-acp");
+
+      // Critical: `runtime` must NEVER be set on synced dsh-acp-adapter entries
+      for (const entry of Object.values(syncedAgents)) {
+        expect("runtime" in entry).toBe(false);
+        expect(entry.runtime).toBeUndefined();
+      }
+    } finally {
+      await plugin.dispose();
+    }
+  });
 });

@@ -2,10 +2,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   AcpAdapterSynchronizer,
+  ACP_CATALOG_ID_BY_AGENT_ID,
   buildManagedAcpEntries,
   detectAcpAdapterInstalled,
   findAcpAdapterConfigEntry,
   formatAcpEntryId,
+  resolveAcpCatalogId,
 } from "./host/acp-sync.ts";
 import {
   BinaryManager,
@@ -51,6 +53,7 @@ import {
 
 export * from "./shared/types.ts";
 export {
+  ACP_CATALOG_ID_BY_AGENT_ID,
   AcpAdapterSynchronizer,
   BinaryManager,
   LocalServerManager,
@@ -69,6 +72,7 @@ export {
   mapPlatformAssetName,
   parseFingerprintMismatch,
   parseSha256Sums,
+  resolveAcpCatalogId,
   resolveCredentialSecret,
   resolveDshHome,
   resolveRemoteEffectivePlacement,
