@@ -69,6 +69,7 @@ export interface SshGatewayServer {
   readonly port: number;
   readonly hostKeyFingerprint: string;
   readonly activeConnectionCount: number;
+  injectSocket(stream: Duplex, remoteIp?: string): void;
   close(): Promise<void>;
 }
 
@@ -572,6 +573,25 @@ export async function startSshGatewayServer(
     hostKeyFingerprint,
     get activeConnectionCount() {
       return activeConnections.size;
+    },
+    injectSocket(stream: Duplex, remoteIp?: string) {
+      const socketLike = stream as Duplex & {
+        remoteAddress?: string;
+        remoteFamily?: string;
+        remotePort?: number;
+      };
+      if (remoteIp && !socketLike.remoteAddress) {
+        socketLike.remoteAddress = remoteIp;
+      }
+      if (socketLike.remoteAddress && !socketLike.remoteFamily) {
+        socketLike.remoteFamily = socketLike.remoteAddress.includes(":")
+          ? "IPv6"
+          : "IPv4";
+      }
+      const injectable = server as Ssh2Server & {
+        injectSocket(socket: Duplex): void;
+      };
+      injectable.injectSocket(stream);
     },
     async close() {
       for (const conn of Array.from(activeConnections)) {

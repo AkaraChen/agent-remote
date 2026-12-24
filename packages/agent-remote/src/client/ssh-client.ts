@@ -15,9 +15,11 @@ import { assertSafeClientWorkspaceCwd } from "../tools/workspace-path.ts";
 import {
   getSavedHostProfile,
   parseHostPort,
+  parseRemoteEndpoint,
   resolveClientConfigPath,
   saveHostProfile,
 } from "./config.ts";
+import { openWsSshStream, type WsClientDuplex } from "./ws-stream.ts";
 
 export interface SshAuthOptions {
   host: string;
@@ -37,20 +39,27 @@ export interface LoginResult {
   configPath: string;
 }
 
+const SSH_KEEPALIVE_INTERVAL_MS = 15_000;
+const SSH_KEEPALIVE_COUNT_MAX = 4;
+
 function buildSshConnectConfig(
   options: SshAuthOptions,
   onHostKey: (fingerprint: string) => boolean,
+  wsStream?: WsClientDuplex | null,
 ): ConnectConfig {
-  const { host, port } = parseHostPort(options.host);
+  const endpoint = parseRemoteEndpoint(options.host);
   const config: ConnectConfig = {
-    host,
-    port,
+    ...(wsStream
+      ? { sock: wsStream }
+      : { host: endpoint.host, port: endpoint.port }),
     username: options.username,
     hostVerifier: (key: Buffer) => {
       const fingerprint = computeSshKeyFingerprintFromBlob(key);
       return onHostKey(fingerprint);
     },
     readyTimeout: 15_000,
+    keepaliveInterval: SSH_KEEPALIVE_INTERVAL_MS,
+    keepaliveCountMax: SSH_KEEPALIVE_COUNT_MAX,
   };
 
   if (options.privateKey) {
@@ -66,6 +75,45 @@ function buildSshConnectConfig(
   return config;
 }
 
+async function connectSshClient(
+  sshClient: Ssh2Client,
+  options: SshAuthOptions,
+  onHostKey: (fingerprint: string) => boolean,
+  getHostKeyError: () => Error | null,
+): Promise<WsClientDuplex | null> {
+  const endpoint = parseRemoteEndpoint(options.host);
+  let wsStream: WsClientDuplex | null = null;
+  if (endpoint.transport === "ws") {
+    wsStream = await openWsSshStream(endpoint.url);
+  }
+
+  const connectConfig = buildSshConnectConfig(options, onHostKey, wsStream);
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        sshClient.removeAllListeners("ready");
+        sshClient.removeAllListeners("error");
+      };
+      sshClient.once("ready", () => {
+        cleanup();
+        resolve();
+      });
+      sshClient.once("error", (err) => {
+        cleanup();
+        reject(getHostKeyError() ?? err);
+      });
+      sshClient.connect(connectConfig);
+    });
+    return wsStream;
+  } catch (err) {
+    if (wsStream && !wsStream.destroyed) {
+      wsStream.destroy();
+    }
+    throw err;
+  }
+}
+
 /**
  * Verifies SSH credentials against the remote server, enforces TOFU host key
  * verification, and saves the profile with `0600` permissions.
@@ -79,48 +127,40 @@ export async function loginToRemote(options: SshAuthOptions): Promise<LoginResul
   let hostKeyError: Error | null = null;
 
   const sshClient = new Ssh2Client();
-  const connectConfig = buildSshConnectConfig(options, (fingerprint) => {
-    observedFingerprint = fingerprint;
-    if (
-      options.expectedHostKeyFingerprint &&
-      options.expectedHostKeyFingerprint !== fingerprint
-    ) {
-      hostKeyError = new Error(
-        `SSH host key mismatch for ${canonical}: expected ${options.expectedHostKeyFingerprint}, got ${fingerprint}`,
-      );
-      return false;
-    }
-    if (
-      !options.expectedHostKeyFingerprint &&
-      existing?.hostKeyFingerprint &&
-      existing.hostKeyFingerprint !== fingerprint &&
-      !options.trustNewHostKey
-    ) {
-      hostKeyError = new Error(
-        `SSH host key changed for ${canonical}! Saved: ${existing.hostKeyFingerprint}, Received: ${fingerprint}. Refusing connection.`,
-      );
-      return false;
-    }
-    return true;
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    const cleanup = () => {
-      sshClient.removeAllListeners("ready");
-      sshClient.removeAllListeners("error");
-    };
-    sshClient.once("ready", () => {
-      cleanup();
-      resolve();
-    });
-    sshClient.once("error", (err) => {
-      cleanup();
-      reject(hostKeyError ?? err);
-    });
-    sshClient.connect(connectConfig);
-  });
+  const wsStream = await connectSshClient(
+    sshClient,
+    options,
+    (fingerprint) => {
+      observedFingerprint = fingerprint;
+      if (
+        options.expectedHostKeyFingerprint &&
+        options.expectedHostKeyFingerprint !== fingerprint
+      ) {
+        hostKeyError = new Error(
+          `SSH host key mismatch for ${canonical}: expected ${options.expectedHostKeyFingerprint}, got ${fingerprint}`,
+        );
+        return false;
+      }
+      if (
+        !options.expectedHostKeyFingerprint &&
+        existing?.hostKeyFingerprint &&
+        existing.hostKeyFingerprint !== fingerprint &&
+        !options.trustNewHostKey
+      ) {
+        hostKeyError = new Error(
+          `SSH host key changed for ${canonical}! Saved: ${existing.hostKeyFingerprint}, Received: ${fingerprint}. Refusing connection.`,
+        );
+        return false;
+      }
+      return true;
+    },
+    () => hostKeyError,
+  );
 
   sshClient.end();
+  if (wsStream && !wsStream.destroyed) {
+    wsStream.destroy();
+  }
 
   saveHostProfile(
     {
@@ -192,49 +232,43 @@ export async function fetchRemoteAgents(
   const sshClient = new Ssh2Client();
   let observedFingerprint = "";
   let hostKeyError: Error | null = null;
-
-  const connectConfig = buildSshConnectConfig(resolvedAuth, (fingerprint) => {
-    observedFingerprint = fingerprint;
-    if (options.expectedHostKeyFingerprint) {
-      if (options.expectedHostKeyFingerprint !== fingerprint) {
-        hostKeyError = new Error(
-          `SSH host key mismatch for ${canonical}! Expected ${options.expectedHostKeyFingerprint}, got ${fingerprint}.`,
-        );
-        return false;
-      }
-      return true;
-    }
-    if (
-      saved?.hostKeyFingerprint &&
-      saved.hostKeyFingerprint !== fingerprint &&
-      !options.trustNewHostKey
-    ) {
-      hostKeyError = new Error(
-        `SSH host key mismatch for ${canonical}! Expected ${saved.hostKeyFingerprint}, got ${fingerprint}.`,
-      );
-      return false;
-    }
-    if (!saved?.hostKeyFingerprint && !options.acceptTofu && !options.trustNewHostKey) {
-      hostKeyError = new Error(
-        `Unknown SSH host key for ${canonical} (${fingerprint}). Pass --accept-tofu, --fingerprint ${fingerprint}, or run \`agent-remote login\` first.`,
-      );
-      return false;
-    }
-    return true;
-  });
+  let wsStream: WsClientDuplex | null = null;
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      sshClient.once("ready", () => {
-        sshClient.removeAllListeners("error");
-        resolve();
-      });
-      sshClient.once("error", (err) => {
-        sshClient.removeAllListeners("ready");
-        reject(hostKeyError ?? err);
-      });
-      sshClient.connect(connectConfig);
-    });
+    wsStream = await connectSshClient(
+      sshClient,
+      resolvedAuth,
+      (fingerprint) => {
+        observedFingerprint = fingerprint;
+        if (options.expectedHostKeyFingerprint) {
+          if (options.expectedHostKeyFingerprint !== fingerprint) {
+            hostKeyError = new Error(
+              `SSH host key mismatch for ${canonical}! Expected ${options.expectedHostKeyFingerprint}, got ${fingerprint}.`,
+            );
+            return false;
+          }
+          return true;
+        }
+        if (
+          saved?.hostKeyFingerprint &&
+          saved.hostKeyFingerprint !== fingerprint &&
+          !options.trustNewHostKey
+        ) {
+          hostKeyError = new Error(
+            `SSH host key mismatch for ${canonical}! Expected ${saved.hostKeyFingerprint}, got ${fingerprint}.`,
+          );
+          return false;
+        }
+        if (!saved?.hostKeyFingerprint && !options.acceptTofu && !options.trustNewHostKey) {
+          hostKeyError = new Error(
+            `Unknown SSH host key for ${canonical} (${fingerprint}). Pass --accept-tofu, --fingerprint ${fingerprint}, or run \`agent-remote login\` first.`,
+          );
+          return false;
+        }
+        return true;
+      },
+      () => hostKeyError,
+    );
 
     if (!saved && observedFingerprint && (options.acceptTofu || options.expectedHostKeyFingerprint)) {
       try {
@@ -313,6 +347,9 @@ export async function fetchRemoteAgents(
   } finally {
     sshClient.end();
     sshClient.destroy();
+    if (wsStream && !wsStream.destroyed) {
+      wsStream.destroy();
+    }
   }
 }
 
@@ -385,31 +422,25 @@ export async function openRemoteAcpSession(
   const sshClient = new Ssh2Client();
   let observedFingerprint = "";
   let hostKeyError: Error | null = null;
-
-  const connectConfig = buildSshConnectConfig(resolvedAuth, (fingerprint) => {
-    observedFingerprint = fingerprint;
-    const expected = options.expectedHostKeyFingerprint ?? saved?.hostKeyFingerprint;
-    if (expected && expected !== fingerprint && !options.trustNewHostKey) {
-      hostKeyError = new Error(
-        `SSH host key mismatch for ${canonical}! Expected ${expected}, got ${fingerprint}.`,
-      );
-      return false;
-    }
-    return true;
-  });
+  let wsStream: WsClientDuplex | null = null;
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      sshClient.once("ready", () => {
-        sshClient.removeAllListeners("error");
-        resolve();
-      });
-      sshClient.once("error", (err) => {
-        sshClient.removeAllListeners("ready");
-        reject(hostKeyError ?? err);
-      });
-      sshClient.connect(connectConfig);
-    });
+    wsStream = await connectSshClient(
+      sshClient,
+      resolvedAuth,
+      (fingerprint) => {
+        observedFingerprint = fingerprint;
+        const expected = options.expectedHostKeyFingerprint ?? saved?.hostKeyFingerprint;
+        if (expected && expected !== fingerprint && !options.trustNewHostKey) {
+          hostKeyError = new Error(
+            `SSH host key mismatch for ${canonical}! Expected ${expected}, got ${fingerprint}.`,
+          );
+          return false;
+        }
+        return true;
+      },
+      () => hostKeyError,
+    );
 
     // Save TOFU fingerprint on first connect if not yet saved.
     if (!saved && observedFingerprint) {
@@ -505,6 +536,9 @@ export async function openRemoteAcpSession(
       } catch {
         // Ignore
       }
+      if (wsStream && !wsStream.destroyed) {
+        wsStream.destroy();
+      }
       if (mcpServer) {
         await mcpServer.close().catch(() => {});
       }
@@ -523,6 +557,9 @@ export async function openRemoteAcpSession(
     }
     sshClient.end();
     sshClient.destroy();
+    if (wsStream && !wsStream.destroyed) {
+      wsStream.destroy();
+    }
     if (mcpServer) {
       await mcpServer.close().catch(() => {});
     }

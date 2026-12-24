@@ -7,6 +7,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import type {
   AgentRemoteRpcApi,
+  DshRemoteDeviceInfo,
   PluginStateSnapshot,
   RemoteServerInput,
 } from "../src/shared/types.ts";
@@ -104,7 +105,14 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
         id,
         name: input.name,
         enabled: input.enabled,
+        ...(input.transport ? { transport: input.transport } : {}),
         host: input.host,
+        ...(input.dshRemoteDeviceId
+          ? { dshRemoteDeviceId: input.dshRemoteDeviceId }
+          : {}),
+        ...(input.dshRemoteWebPort !== undefined
+          ? { dshRemoteWebPort: input.dshRemoteWebPort }
+          : {}),
         username: input.username,
         authMode: input.authMode,
         tools: input.tools,
@@ -170,6 +178,29 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
         },
       };
       return ok(structuredClone(state));
+    },
+    async allowLocalPortInDshRemote(): Promise<RemoteResult<PluginStateSnapshot>> {
+      calls.push("allowLocalPortInDshRemote");
+      state = {
+        ...state,
+        dshRemoteHost: {
+          ...state.dshRemoteHost,
+          loopbackPortAllowed: true,
+        },
+      };
+      return ok(structuredClone(state));
+    },
+    async listDshRemoteDevices(): Promise<RemoteResult<DshRemoteDeviceInfo[]>> {
+      calls.push("listDshRemoteDevices");
+      return ok([
+        {
+          id: "dev-p2p-1",
+          name: "Office GPU",
+          online: true,
+          platform: "linux",
+          allowedPorts: [3000, 3100],
+        },
+      ]);
     },
   };
 
@@ -354,6 +385,13 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
         },
         acpAdapterInstalled: false,
         syncedEntryIds: ["ar-local-claude", "ar-gpu-1-claude"],
+        dshRemoteHost: {
+          installed: true,
+          loopbackPortAllowed: false,
+        },
+        dshRemoteClient: {
+          available: true,
+        },
       });
 
       // Mock REAL DSH Client services: ctx.remote ($mount), ctx.slots (inject + register), ctx.locale (register/getLocale/subscribe), ctx.effect (immediate setup!)
@@ -373,7 +411,7 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-plugin-agent-remote");
-            expect(descriptor.descriptors.length).toBe(9);
+            expect(descriptor.descriptors.length).toBe(11);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -519,7 +557,20 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
       expect(calls).toContain("probeRemoteServer:gpu-1:true");
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeNull();
 
-      // 6. Open Add Remote Server modal and close via Escape
+      // 6. Host one-click allowLocalPortInDshRemote button
+      const allowPortBtn = container!.querySelector(
+        '[data-testid="dsh-remote-allow-port-btn"]',
+      ) as HTMLButtonElement;
+      expect(allowPortBtn).toBeTruthy();
+      await act(async () => {
+        allowPortBtn.click();
+      });
+      expect(calls).toContain("allowLocalPortInDshRemote");
+      expect(
+        container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
+      ).toBeTruthy();
+
+      // 7. Open Add Remote Server modal, toggle Direct <-> P2P, pick device & port chip, and close via Escape
       const addBtn = container!.querySelector(
         '[data-testid="add-remote-server-btn"]',
       ) as HTMLButtonElement;
@@ -527,6 +578,46 @@ describe("dist/client.js ModuleLoader bundle & real DSH Client contracts", () =>
         addBtn.click();
       });
       expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeTruthy();
+
+      const p2pToggleBtn = container!.querySelector(
+        '[data-testid="remote-transport-p2p"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        p2pToggleBtn.click();
+      });
+      expect(calls).toContain("listDshRemoteDevices");
+      const deviceSelect = container!.querySelector(
+        '[data-testid="remote-select-dsh-device"]',
+      ) as HTMLSelectElement;
+      expect(deviceSelect).toBeTruthy();
+      expect(deviceSelect.value).toBe("dev-p2p-1");
+
+      const portChip3100 = container!.querySelector(
+        '[data-testid="remote-port-chip-3100"]',
+      ) as HTMLButtonElement;
+      expect(portChip3100).toBeTruthy();
+      await act(async () => {
+        portChip3100.click();
+      });
+      const portInput = container!.querySelector(
+        '[data-testid="remote-input-dsh-web-port"]',
+      ) as HTMLInputElement;
+      expect(portInput.value).toBe("3100");
+
+      const refreshDevicesBtn = container!.querySelector(
+        '[data-testid="remote-refresh-devices-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        refreshDevicesBtn.click();
+      });
+
+      const directToggleBtn = container!.querySelector(
+        '[data-testid="remote-transport-direct"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        directToggleBtn.click();
+      });
+      expect(container!.querySelector('[data-testid="remote-input-host"]')).toBeTruthy();
 
       await act(async () => {
         domWindow!.dispatchEvent(new domWindow!.KeyboardEvent("keydown", { key: "Escape" }));

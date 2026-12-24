@@ -189,11 +189,12 @@ export function buildAcpcConnectSnippets(params: {
   username: string;
   effectiveAgents: readonly EffectiveAgentDto[];
 }): AcpcConnectSnippetsDto {
-  const hostArg = shellQuoteIfNeeded(params.publicSshHost);
+  const publicSshHost = params.publicSshHost.trim();
+  const hostArg = shellQuoteIfNeeded(publicSshHost);
   const userArg = shellQuoteIfNeeded(params.username);
 
   return {
-    publicSshHost: params.publicSshHost,
+    publicSshHost,
     username: params.username,
     install: {
       unix: ACPC_INSTALL_UNIX,

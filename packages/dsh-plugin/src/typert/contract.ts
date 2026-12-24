@@ -4,6 +4,24 @@ import { PLUGIN_ID, TYPERT_NAMESPACE } from "../shared/types.ts";
 export const AgentPlacementSchema = z.enum(["outside", "inside"]);
 export const ToolsLocationSchema = z.enum(["client", "sandbox"]);
 export const RemoteAuthModeSchema = z.enum(["password", "identity"]);
+export const RemoteTransportModeSchema = z.enum(["direct", "dsh-remote-p2p"]);
+
+export const DshRemoteHostStatusSchema = z.strictObject({
+  installed: z.boolean(),
+  loopbackPortAllowed: z.boolean(),
+});
+
+export const DshRemoteClientStatusSchema = z.strictObject({
+  available: z.boolean(),
+});
+
+export const DshRemoteDeviceInfoSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  online: z.boolean(),
+  platform: z.string().optional(),
+  allowedPorts: z.array(z.number()).optional(),
+});
 
 export const BinaryStatusSchema = z.strictObject({
   state: z.enum(["idle", "checking", "downloading", "verifying", "ready", "error"]),
@@ -66,8 +84,11 @@ export const RemoteServerCardSchema = z.strictObject({
   id: z.string(),
   name: z.string(),
   enabled: z.boolean(),
+  transport: RemoteTransportModeSchema.optional(),
   host: z.string(),
   port: z.number().optional(),
+  dshRemoteDeviceId: z.string().optional(),
+  dshRemoteWebPort: z.number().optional(),
   username: z.string(),
   authMode: RemoteAuthModeSchema,
   identityPath: z.string().optional(),
@@ -84,8 +105,11 @@ export const RemoteServerInputSchema = z.strictObject({
   id: z.string().optional(),
   name: z.string(),
   enabled: z.boolean(),
+  transport: RemoteTransportModeSchema.optional(),
   host: z.string(),
   port: z.number().optional(),
+  dshRemoteDeviceId: z.string().optional(),
+  dshRemoteWebPort: z.number().optional(),
   username: z.string(),
   authMode: RemoteAuthModeSchema,
   password: z.string().optional(),
@@ -109,6 +133,8 @@ export const PluginStateSnapshotSchema = z.strictObject({
   localServer: LocalServerStateSchema,
   acpAdapterInstalled: z.boolean(),
   syncedEntryIds: z.array(z.string()),
+  dshRemoteHost: DshRemoteHostStatusSchema,
+  dshRemoteClient: DshRemoteClientStatusSchema,
 });
 
 export const ProbeRemoteOptionsSchema = z
@@ -230,6 +256,16 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
       },
     ],
     PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "allowLocalPortInDshRemote",
+    [],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "listDshRemoteDevices",
+    [],
+    z.array(DshRemoteDeviceInfoSchema),
   ),
 ]);
 

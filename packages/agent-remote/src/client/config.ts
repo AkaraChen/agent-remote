@@ -29,14 +29,73 @@ export function resolveClientConfigPath(overridePath?: string): string {
   return path.join(baseDir, "agent-remote", "config.json");
 }
 
+export const DEFAULT_WS_SSH_PATH = "/api/ws-ssh";
+
+export type RemoteEndpoint =
+  | {
+      transport: "tcp";
+      host: string;
+      port: number;
+      canonical: string;
+    }
+  | {
+      transport: "ws";
+      protocol: "ws:" | "wss:";
+      host: string;
+      port: number;
+      url: string;
+      canonical: string;
+    };
+
 export function normalizeHostKey(host: string, port: number): string {
   return `${host.trim().toLowerCase()}:${port}`;
 }
 
-export function parseHostPort(rawHost: string): { host: string; port: number; canonical: string } {
+export function isWebSocketHostInput(rawHost: string): boolean {
+  return /^wss?:\/\//i.test(rawHost.trim());
+}
+
+export function parseRemoteEndpoint(rawHost: string): RemoteEndpoint {
   const trimmed = rawHost.trim();
   if (!trimmed) {
     throw new Error("Host must not be empty");
+  }
+
+  if (isWebSocketHostInput(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(`Invalid WebSocket URL: "${rawHost}"`);
+    }
+
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+      throw new Error(`Unsupported WebSocket protocol in "${rawHost}"`);
+    }
+    if (!parsed.hostname) {
+      throw new Error(`Missing hostname in WebSocket URL: "${rawHost}"`);
+    }
+
+    const defaultPort = parsed.protocol === "wss:" ? 443 : 80;
+    const port = parsed.port ? Number(parsed.port) : defaultPort;
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      throw new Error(`Invalid WebSocket port in "${rawHost}"`);
+    }
+
+    if (!parsed.pathname || parsed.pathname === "/") {
+      parsed.pathname = DEFAULT_WS_SSH_PATH;
+    }
+    parsed.hash = "";
+
+    const canonical = parsed.toString();
+    return {
+      transport: "ws",
+      protocol: parsed.protocol,
+      host: parsed.hostname,
+      port,
+      url: canonical,
+      canonical,
+    };
   }
 
   if (trimmed.startsWith("[")) {
@@ -47,7 +106,7 @@ export function parseHostPort(rawHost: string): { host: string; port: number; ca
     const host = trimmed.slice(1, closeIdx);
     const rest = trimmed.slice(closeIdx + 1);
     if (!rest) {
-      return { host, port: 2222, canonical: `[${host}]:2222` };
+      return { transport: "tcp", host, port: 2222, canonical: `[${host}]:2222` };
     }
     if (!rest.startsWith(":")) {
       throw new Error(`Invalid host:port format: "${rawHost}"`);
@@ -56,12 +115,17 @@ export function parseHostPort(rawHost: string): { host: string; port: number; ca
     if (!Number.isInteger(port) || port <= 0 || port > 65535) {
       throw new Error(`Invalid SSH port in "${rawHost}"`);
     }
-    return { host, port, canonical: `[${host}]:${port}` };
+    return { transport: "tcp", host, port, canonical: `[${host}]:${port}` };
   }
 
   const colonIdx = trimmed.lastIndexOf(":");
   if (colonIdx === -1) {
-    return { host: trimmed, port: 2222, canonical: normalizeHostKey(trimmed, 2222) };
+    return {
+      transport: "tcp",
+      host: trimmed,
+      port: 2222,
+      canonical: normalizeHostKey(trimmed, 2222),
+    };
   }
 
   const host = trimmed.slice(0, colonIdx);
@@ -69,7 +133,16 @@ export function parseHostPort(rawHost: string): { host: string; port: number; ca
   if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
     throw new Error(`Invalid host:port format: "${rawHost}"`);
   }
-  return { host, port, canonical: normalizeHostKey(host, port) };
+  return {
+    transport: "tcp",
+    host,
+    port,
+    canonical: normalizeHostKey(host, port),
+  };
+}
+
+export function parseHostPort(rawHost: string): RemoteEndpoint {
+  return parseRemoteEndpoint(rawHost);
 }
 
 export function readClientConfig(configPath = resolveClientConfigPath()): ClientConfigFile {

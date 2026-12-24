@@ -120,7 +120,7 @@ export function AdminAgentsPage() {
             <Input
               id="public-ssh-host"
               className="font-mono text-sm"
-              placeholder="例如 ssh.example.com:2222"
+              placeholder="例如 ssh.example.com:2222 或 wss://example.com/api/ws-ssh"
               disabled={settingsLoading}
               {...hostForm.register("publicSshHost")}
             />

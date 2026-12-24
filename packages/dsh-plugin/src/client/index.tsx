@@ -3,6 +3,7 @@ import {
   PLUGIN_ID,
   TYPERT_NAMESPACE,
   type AgentRemoteRpcApi,
+  type DshRemoteDeviceInfo,
   type LocalServerConfig,
   type PluginStateSnapshot,
   type RemoteServerInput,
@@ -129,6 +130,12 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
       options?: { trustNewFingerprint?: boolean },
     ): Promise<PluginStateSnapshot> {
       return unwrapRemoteResult(await raw.probeRemoteServer(id, options));
+    },
+    async allowLocalPortInDshRemote(): Promise<PluginStateSnapshot> {
+      return unwrapRemoteResult(await raw.allowLocalPortInDshRemote());
+    },
+    async listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]> {
+      return unwrapRemoteResult(await raw.listDshRemoteDevices());
     },
   };
 }
