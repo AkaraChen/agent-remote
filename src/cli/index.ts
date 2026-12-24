@@ -3,7 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as clack from "@clack/prompts";
 import { defineCommand, runMain } from "citty";
-import { createAuth } from "../auth/index.ts";
+import {
+  createAuth,
+  isLoopbackIp,
+  parseTrustedOriginsEnv,
+} from "../auth/index.ts";
 import type { ConnectRemoteAcpOptions } from "../client/index.ts";
 import type { AgentPlacement } from "../contracts/index.ts";
 import { ensureDefaultAdmin } from "../db/bootstrap.ts";
@@ -76,6 +80,13 @@ const serveCommand = defineCommand({
       description: "Port for the SSH ACP gateway",
       default: process.env.AGENT_REMOTE_SSH_PORT ?? "2222",
     },
+    "trust-proxy": {
+      type: "boolean",
+      description: "Trust X-Forwarded-* headers from a reverse proxy",
+      default:
+        process.env.AGENT_REMOTE_TRUST_PROXY === "1" ||
+        process.env.AGENT_REMOTE_TRUST_PROXY === "true",
+    },
   },
   async run({ args }) {
     ensureNativeAssetsExtracted();
@@ -85,26 +96,46 @@ const serveCommand = defineCommand({
     const sshPort = parsePort(args["ssh-port"], "--ssh-port");
     const webHost = args["web-host"];
     const sshHost = args["ssh-host"];
+    const trustProxy = Boolean(args["trust-proxy"]);
     const dataDir = path.resolve(args["data-dir"]);
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     if (process.platform !== "win32") {
       fs.chmodSync(dataDir, 0o700);
     }
     const baseURL = process.env.AGENT_REMOTE_BASE_URL ?? `http://${webHost}:${webPort}`;
+    const trustedOrigins = parseTrustedOriginsEnv(process.env.AGENT_REMOTE_TRUSTED_ORIGINS);
+    try {
+      const baseOrigin = new URL(baseURL).origin;
+      if (!trustedOrigins.includes(baseOrigin)) {
+        trustedOrigins.push(baseOrigin);
+      }
+    } catch {
+      // Ignore malformed baseURL
+    }
+
+    let webServer: ReturnType<typeof Bun.serve> | undefined;
+    const isLoopbackRequest = (req: Request): boolean =>
+      isLoopbackIp(webServer?.requestIP(req)?.address);
 
     const dbCtx = openDatabase(args.db);
     const auth = createAuth({
       db: dbCtx.db,
       baseURL,
+      trustedOrigins,
+      trustProxy,
+      isLoopbackRequest,
     });
 
     await ensureDefaultAdmin(dbCtx.db, auth);
 
-    let webServer: ReturnType<typeof Bun.serve> | undefined;
     const webApp = createWebApp({
       db: dbCtx.db,
       auth,
+      trustedOrigins,
+      trustProxy,
+      isLoopbackRequest,
       loginRateLimit: {
+        trustProxy,
         resolveClientIp: (c) => {
           const srv =
             (c.env as { requestIP?: (req: Request) => { address: string } | null } | undefined) ??

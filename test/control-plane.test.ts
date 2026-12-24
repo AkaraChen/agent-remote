@@ -796,6 +796,174 @@ describe("Stage 1: Control Plane End-to-End", () => {
         body: JSON.stringify({ publicSshHost: "safe.example:2222" }),
       });
       expect(sameOriginSettings.status).toBe(200);
+
+      // Origin: "null" MUST return 403
+      const nullOriginSettings = await app.request("http://127.0.0.1:3000/api/admin/settings", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          cookie: adminCookie,
+          origin: "null",
+        },
+        body: JSON.stringify({ publicSshHost: "evil.example:2222" }),
+      });
+      expect(nullOriginSettings.status).toBe(403);
+    } finally {
+      dbCtx.close();
+    }
+  });
+
+  test("reverse-proxy / tunnel CSRF & better-auth dynamic trustedOrigins allow zero-config cloudflared and loopback tailscale serve while blocking spoofed X-Forwarded-Host", async () => {
+    const dbPath = createTempDbPath();
+    const dbCtx = openDatabase(dbPath);
+    try {
+      // 1. Zero-config cloudflared style (TLS-terminating tunnel preserving Host)
+      const cfAuth = createAuth({
+        db: dbCtx.db,
+        baseURL: "http://127.0.0.1:3000",
+      });
+      await ensureDefaultAdmin(dbCtx.db, cfAuth, { adminPassword: "AdminPassword123!" });
+
+      const cfApp = createWebApp({
+        db: dbCtx.db,
+        auth: cfAuth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+      });
+
+      const cfSignInRes = await cfApp.request(
+        "http://my-tunnel.trycloudflare.com/api/auth/sign-in/username",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://my-tunnel.trycloudflare.com",
+            "sec-fetch-site": "same-origin",
+          },
+          body: JSON.stringify({ username: "admin", password: "AdminPassword123!" }),
+        },
+      );
+      expect(cfSignInRes.status).toBe(200);
+      const cfCookie = extractCookieHeader(cfSignInRes);
+      expect(cfCookie).toContain("better-auth.session_token=");
+
+      const cfSettingsRes = await cfApp.request(
+        "http://my-tunnel.trycloudflare.com/api/admin/settings",
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            cookie: cfCookie,
+            origin: "https://my-tunnel.trycloudflare.com",
+            "sec-fetch-site": "same-origin",
+          },
+          body: JSON.stringify({ publicSshHost: "tunnel.example:2222" }),
+        },
+      );
+      expect(cfSettingsRes.status).toBe(200);
+
+      const cfSignOutRes = await cfApp.request(
+        "http://my-tunnel.trycloudflare.com/api/auth/sign-out",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            cookie: cfCookie,
+            origin: "https://my-tunnel.trycloudflare.com",
+            "sec-fetch-site": "same-origin",
+          },
+          body: "{}",
+        },
+      );
+      expect(cfSignOutRes.status).toBe(200);
+
+      // 2. Zero-config tailscale serve style (loopback peer rewriting Host: 127.0.0.1:3000 + X-Forwarded-Host/Proto)
+      const tsAuth = createAuth({
+        db: dbCtx.db,
+        baseURL: "http://127.0.0.1:3000",
+        isLoopbackRequest: () => true,
+      });
+      const tsApp = createWebApp({
+        db: dbCtx.db,
+        auth: tsAuth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+        isLoopbackRequest: () => true,
+      });
+
+      const tsSignInRes = await tsApp.request(
+        "http://127.0.0.1:3000/api/auth/sign-in/username",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-forwarded-host": "mybox.tail1234.ts.net",
+            "x-forwarded-proto": "https",
+            origin: "https://mybox.tail1234.ts.net",
+            "sec-fetch-site": "same-origin",
+          },
+          body: JSON.stringify({ username: "admin", password: "AdminPassword123!" }),
+        },
+      );
+      expect(tsSignInRes.status).toBe(200);
+      const tsCookie = extractCookieHeader(tsSignInRes);
+      expect(tsCookie).toContain("better-auth.session_token=");
+
+      const tsSettingsRes = await tsApp.request("http://127.0.0.1:3000/api/admin/settings", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          cookie: tsCookie,
+          "x-forwarded-host": "mybox.tail1234.ts.net",
+          "x-forwarded-proto": "https",
+          origin: "https://mybox.tail1234.ts.net",
+          "sec-fetch-site": "same-origin",
+        },
+        body: JSON.stringify({ publicSshHost: "mybox.tail1234.ts.net:2222" }),
+      });
+      expect(tsSettingsRes.status).toBe(200);
+
+      const tsSignOutRes = await tsApp.request("http://127.0.0.1:3000/api/auth/sign-out", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: tsCookie,
+          "x-forwarded-host": "mybox.tail1234.ts.net",
+          "x-forwarded-proto": "https",
+          origin: "https://mybox.tail1234.ts.net",
+          "sec-fetch-site": "same-origin",
+        },
+        body: "{}",
+      });
+      expect(tsSignOutRes.status).toBe(200);
+
+      // 3. Untrusted external peer (isLoopbackRequest: false, trustProxy: false) spoofing X-Forwarded-Host -> 403
+      const extAuth = createAuth({
+        db: dbCtx.db,
+        baseURL: "http://127.0.0.1:3000",
+        trustProxy: false,
+        isLoopbackRequest: () => false,
+      });
+      const extApp = createWebApp({
+        db: dbCtx.db,
+        auth: extAuth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+        trustProxy: false,
+        isLoopbackRequest: () => false,
+      });
+
+      const spoofedSignIn = await extApp.request(
+        "http://127.0.0.1:3000/api/auth/sign-in/username",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-forwarded-host": "evil.example",
+            "x-forwarded-proto": "https",
+            origin: "https://evil.example",
+          },
+          body: JSON.stringify({ username: "admin", password: "AdminPassword123!" }),
+        },
+      );
+      expect(spoofedSignIn.status).toBe(403);
     } finally {
       dbCtx.close();
     }

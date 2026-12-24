@@ -5,6 +5,8 @@ import { secureHeaders } from "hono/secure-headers";
 import { probeHostAgents, type AgentProbeFn } from "../agents/index.ts";
 import {
   createLoginRateLimiter,
+  isLoopbackIp,
+  isOriginAllowedForRequest,
   type AppAuth,
   type LoginRateLimitOptions,
 } from "../auth/index.ts";
@@ -22,6 +24,8 @@ export interface CreateWebAppOptions {
   resolveHostApiKey?: HostApiKeyResolverFn;
   loginRateLimit?: LoginRateLimitOptions;
   trustedOrigins?: readonly string[];
+  trustProxy?: boolean;
+  isLoopbackRequest?: (req: Request) => boolean;
 }
 
 const DISK_CONTENT_TYPES: Record<string, string> = {
@@ -114,9 +118,7 @@ export function createWebApp(options: CreateWebAppOptions) {
   });
 
   const hasEmbeddedAssets = Object.keys(EMBEDDED_WEB_ASSETS).length > 0;
-  const trustedOriginSet = new Set(
-    (options.trustedOrigins ?? []).map((origin) => origin.trim()).filter(Boolean),
-  );
+  const trustProxy = options.trustProxy ?? options.loginRateLimit?.trustProxy ?? false;
 
   const sameOriginCsrfGuard: MiddlewareHandler = async (c, next) => {
     const method = c.req.method.toUpperCase();
@@ -130,15 +132,18 @@ export function createWebApp(options: CreateWebAppOptions) {
       return c.json({ error: "Cross-site request forbidden" }, 403);
     }
 
-    const originHeader = c.req.header("origin")?.trim();
-    if (originHeader) {
-      let expectedOrigin: string;
-      try {
-        expectedOrigin = new URL(c.req.url).origin;
-      } catch {
-        return c.json({ error: "Cross-origin request forbidden" }, 403);
-      }
-      if (originHeader !== expectedOrigin && !trustedOriginSet.has(originHeader)) {
+    const originHeader = c.req.header("origin");
+    if (originHeader !== undefined) {
+      const allowed = isOriginAllowedForRequest(c.req.raw, originHeader, {
+        trustedOrigins: options.trustedOrigins,
+        trustProxy,
+        isLoopbackRequest:
+          options.isLoopbackRequest ??
+          (options.loginRateLimit?.resolveClientIp
+            ? () => isLoopbackIp(options.loginRateLimit?.resolveClientIp?.(c))
+            : undefined),
+      });
+      if (!allowed) {
         return c.json({ error: "Cross-origin request forbidden" }, 403);
       }
     }
