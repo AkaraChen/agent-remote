@@ -1,0 +1,613 @@
+import { spawn as nodeSpawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import * as readline from "node:readline";
+import {
+  ACP_ADAPTER_NAMESPACE,
+  ACP_ADAPTER_PACKAGE,
+  ACP_AGENT_ID_PATTERN,
+  ACP_ENTRY_PREFIX,
+  type AcpAdapterAgentEntry,
+  type ContentBlock,
+  type CordisEntryLike,
+  type DshPluginContext,
+  type DshSubprocessExit,
+  type DshSubprocessHandle,
+  type LocalServerConfig,
+  type LocalServerState,
+  type RemoteServerCard,
+  type SubagentProvider,
+  type SubagentRun,
+  type SubagentRunResult,
+  type SubagentStartRequest,
+} from "../shared/types.ts";
+import {
+  formatRemoteHostAddress,
+  resolveRemoteEffectivePlacement,
+  sanitizeIdSlug,
+} from "./remote-servers.ts";
+
+export interface BuildManagedEntriesInput {
+  binaryPath: string | null;
+  localConfig: LocalServerConfig;
+  localState: LocalServerState;
+  localDataDir: string;
+  remoteCards: RemoteServerCard[];
+  getCardClientConfigPath: (serverId: string) => string;
+}
+
+export function formatAcpEntryId(...parts: string[]): string {
+  const joined = [ACP_ENTRY_PREFIX.replace(/-+$/, ""), ...parts.map(sanitizeIdSlug)]
+    .filter((p) => p.length > 0)
+    .join("-")
+    .replace(/-+/g, "-")
+    .replace(/-+$/g, "");
+  if (!ACP_AGENT_ID_PATTERN.test(joined)) {
+    throw new Error(`Invalid ACP entry ID "${joined}"`);
+  }
+  return joined;
+}
+
+export function buildManagedAcpEntries(
+  input: BuildManagedEntriesInput,
+): Record<string, AcpAdapterAgentEntry> {
+  const entries: Record<string, AcpAdapterAgentEntry> = {};
+  const {
+    binaryPath,
+    localConfig,
+    localState,
+    localDataDir,
+    remoteCards,
+    getCardClientConfigPath,
+  } = input;
+
+  if (!binaryPath) {
+    return entries;
+  }
+
+  // 1. Local sandboxed runtime entries: ar-local-<agentId>
+  if (localConfig.exposeLocalRuntime) {
+    for (const agent of localState.agents) {
+      if (agent.installed === false) continue;
+      const supportsInside =
+        localState.sandboxAvailable && agent.agentPlacement.includes("inside");
+      const placement =
+        localConfig.preferSandboxPlacement && supportsInside ? "inside" : "outside";
+      const entryId = formatAcpEntryId("local", agent.id);
+      // Omit `catalogId` (defaults to `id` in @zaimokuza/dsh-acp-adapter) and omit `runtime`.
+      entries[entryId] = {
+        name: `${agent.name} (Local)`,
+        command: binaryPath,
+        args: [
+          "local",
+          "--agent",
+          agent.id,
+          "--tools",
+          localConfig.localTools,
+          "--placement",
+          placement,
+          "--data-dir",
+          localDataDir,
+        ],
+        env: {},
+      };
+    }
+  }
+
+  // 2. Remote server entries: ar-<serverId>-<agentId>
+  for (const card of remoteCards) {
+    if (!card.enabled) continue;
+    const hostAddr = formatRemoteHostAddress(card.host, card.port);
+    const clientConfigPath = getCardClientConfigPath(card.id);
+    for (const agent of card.agents) {
+      const placement = resolveRemoteEffectivePlacement(card, agent);
+      const entryId = formatAcpEntryId(card.id, agent.id);
+      const args = [
+        "connect",
+        "--host",
+        hostAddr,
+        "--user",
+        card.username,
+        "--agent",
+        agent.id,
+        "--tools",
+        card.tools,
+        "--placement",
+        placement,
+      ];
+
+      if (card.authMode === "identity" && card.identityPath) {
+        args.push("--identity", card.identityPath);
+      }
+
+      // Per-card 0600 client config holds resolved credentials & locked TOFU fingerprint.
+      // Zero plaintext passwords and zero unexpanded placeholders in settings/YAML/argv.
+      entries[entryId] = {
+        name: `${agent.name} (${card.name})`,
+        command: binaryPath,
+        args,
+        env: {
+          AGENT_REMOTE_CONFIG: clientConfigPath,
+        },
+      };
+    }
+  }
+
+  return entries;
+}
+
+function isAcpAdapterEntry(entry: CordisEntryLike): boolean {
+  if (entry.options?.disabled) return false;
+  return (
+    entry.options?.name === ACP_ADAPTER_PACKAGE ||
+    entry.options?.id === ACP_ADAPTER_NAMESPACE ||
+    entry.id === ACP_ADAPTER_NAMESPACE
+  );
+}
+
+export function findAcpAdapterConfigEntry(ctx: DshPluginContext): CordisEntryLike | undefined {
+  const fromConfigEditor = ctx.configEditor?.entries?.();
+  if (fromConfigEditor) {
+    for (const entry of fromConfigEditor) {
+      if (isAcpAdapterEntry(entry)) return entry;
+    }
+  }
+  return undefined;
+}
+
+export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
+  if (findAcpAdapterConfigEntry(ctx)) {
+    return true;
+  }
+
+  const loaderEntries =
+    ctx.loader?.entries?.() ?? ctx.root?.loader?.entries?.();
+  if (loaderEntries) {
+    for (const entry of loaderEntries) {
+      if (isAcpAdapterEntry(entry)) return true;
+    }
+  }
+
+  if (ctx.get?.("dshAcp") !== undefined) {
+    return true;
+  }
+
+  // Unit-test convenience fallback
+  if (ctx.plugins?.has) {
+    if (
+      ctx.plugins.has(ACP_ADAPTER_PACKAGE) ||
+      ctx.plugins.has(ACP_ADAPTER_NAMESPACE)
+    ) {
+      return true;
+    }
+  }
+  if (ctx.plugins?.list) {
+    for (const item of ctx.plugins.list()) {
+      const name = typeof item === "string" ? item : item?.name;
+      if (name === ACP_ADAPTER_PACKAGE || name === ACP_ADAPTER_NAMESPACE) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function mergeManagedAgents(
+  existingAgentsRaw: unknown,
+  entries: Record<string, AcpAdapterAgentEntry>,
+): Record<string, unknown> {
+  const existingAgents: Record<string, unknown> =
+    existingAgentsRaw &&
+    typeof existingAgentsRaw === "object" &&
+    !Array.isArray(existingAgentsRaw)
+      ? (existingAgentsRaw as Record<string, unknown>)
+      : {};
+
+  const nextAgents: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(existingAgents)) {
+    if (!key.startsWith(ACP_ENTRY_PREFIX)) {
+      nextAgents[key] = value;
+    }
+  }
+  for (const [key, entry] of Object.entries(entries)) {
+    if (!key.startsWith(ACP_ENTRY_PREFIX) || !ACP_AGENT_ID_PATTERN.test(key)) {
+      continue;
+    }
+    nextAgents[key] = {
+      name: entry.name,
+      command: entry.command,
+      args: [...entry.args],
+      env: { ...entry.env },
+    };
+  }
+  return nextAgents;
+}
+
+interface JsonRpcMessage {
+  jsonrpc: "2.0";
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string };
+}
+
+function extractPromptTextBlocks(
+  prompt: SubagentStartRequest["prompt"],
+): Array<{ type: "text"; text: string }> {
+  if (typeof prompt === "string") {
+    return [{ type: "text", text: prompt }];
+  }
+  const blocks: Array<{ type: "text"; text: string }> = [];
+  for (const block of prompt) {
+    if (block && block.type === "text" && typeof block.text === "string") {
+      blocks.push({ type: "text", text: block.text });
+    }
+  }
+  return blocks.length > 0 ? blocks : [{ type: "text", text: "" }];
+}
+
+function toOutputBlocks(text: string): ContentBlock[] {
+  return text.length > 0 ? [{ type: "text", text }] : [];
+}
+
+function spawnFallbackSubprocess(
+  argv: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): DshSubprocessHandle {
+  const [command, ...args] = argv;
+  if (!command) {
+    throw new Error("Subprocess argv must not be empty");
+  }
+  const child = nodeSpawn(command, args, {
+    cwd,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const done = new Promise<DshSubprocessExit>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (exitCode, signal) => {
+      resolve({
+        exitCode: exitCode ?? null,
+        signal: signal ?? null,
+      });
+    });
+  });
+
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    done,
+    terminate() {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore
+      }
+    },
+  };
+}
+
+function createAcpSubagentProvider(
+  ctx: DshPluginContext,
+  entryId: string,
+  entry: AcpAdapterAgentEntry,
+): SubagentProvider {
+  return {
+    name: entryId,
+    capabilities: {
+      outputSchema: false,
+      depthLimit: false,
+      toolFilter: false,
+      persona: false,
+    },
+    inheritsParentContext: false,
+    async start(request: SubagentStartRequest): Promise<SubagentRun> {
+      const runId = `ar-run-${randomUUID()}`;
+      const cwd =
+        request.cwd ??
+        request.parent?.session?.header?.cwd ??
+        process.cwd();
+
+      const spawnEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...entry.env,
+      };
+      const argv = [entry.command, ...entry.args];
+
+      const handle: DshSubprocessHandle = ctx.subprocess?.spawn
+        ? ctx.subprocess.spawn({
+            argv,
+            cwd,
+            env: spawnEnv,
+            stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+            graceMs: 3_000,
+          })
+        : spawnFallbackSubprocess(argv, cwd, spawnEnv);
+
+      let disposed = false;
+      let aborted = Boolean(request.signal?.aborted);
+      let nextId = 1;
+      const chunks: string[] = [];
+      const stderrChunks: string[] = [];
+      const pending = new Map<
+        number,
+        { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
+      >();
+
+      const killChild = async (): Promise<void> => {
+        if (disposed) return;
+        disposed = true;
+        try {
+          handle.stdin?.end();
+        } catch {
+          // Ignore
+        }
+        try {
+          handle.terminate();
+        } catch {
+          // Ignore
+        }
+      };
+
+      const onAbort = () => {
+        aborted = true;
+        void killChild();
+        for (const [, waiter] of pending) {
+          waiter.reject(new Error("Subagent run aborted"));
+        }
+        pending.clear();
+      };
+
+      if (request.signal) {
+        if (request.signal.aborted) {
+          onAbort();
+        } else {
+          request.signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }
+
+      const sendRaw = (msg: JsonRpcMessage) => {
+        handle.stdin?.write(`${JSON.stringify(msg)}\n`);
+      };
+
+      if (handle.stdout) {
+        const rl = readline.createInterface({
+          input: handle.stdout,
+          crlfDelay: Infinity,
+        });
+        rl.on("line", (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          let msg: JsonRpcMessage;
+          try {
+            msg = JSON.parse(trimmed) as JsonRpcMessage;
+          } catch {
+            return;
+          }
+
+          if (msg.method && msg.id !== undefined) {
+            if (msg.method === "session/request_permission") {
+              sendRaw({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { outcome: { outcome: "selected", optionId: "allow_once" } },
+              });
+            }
+            return;
+          }
+
+          if (msg.method === "session/update" && msg.params) {
+            const update = msg.params.update as
+              | { sessionUpdate?: string; content?: { type?: string; text?: string } }
+              | undefined;
+            if (
+              update?.sessionUpdate === "agent_message_chunk" &&
+              update.content?.type === "text" &&
+              typeof update.content.text === "string"
+            ) {
+              chunks.push(update.content.text);
+            }
+            return;
+          }
+
+          if (typeof msg.id === "number") {
+            const waiter = pending.get(msg.id);
+            if (waiter) {
+              pending.delete(msg.id);
+              if (msg.error) {
+                waiter.reject(new Error(`ACP error ${msg.error.code}: ${msg.error.message}`));
+              } else {
+                waiter.resolve(msg.result ?? {});
+              }
+            }
+          }
+        });
+      }
+
+      handle.stderr?.on("data", (chunk: Buffer | string) => {
+        stderrChunks.push(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+      });
+
+      void handle.done.catch((err: unknown) => {
+        const error = err instanceof Error ? err : new Error(String(err));
+        for (const [, waiter] of pending) {
+          waiter.reject(error);
+        }
+        pending.clear();
+      });
+
+      const rpcRequest = (
+        method: string,
+        params: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        if (aborted) {
+          return Promise.reject(new Error("Subagent run aborted"));
+        }
+        const id = nextId++;
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          sendRaw({ jsonrpc: "2.0", id, method, params });
+        });
+      };
+
+      const result: Promise<SubagentRunResult> = (async () => {
+        try {
+          await rpcRequest("initialize", {
+            protocolVersion: 1,
+            clientInfo: { name: "dsh-plugin-agent-remote", version: "0.1.0" },
+            clientCapabilities: {},
+          });
+          const newSessionRes = await rpcRequest("session/new", {
+            cwd,
+            mcpServers: [],
+          });
+          const sessionId = String(newSessionRes.sessionId ?? "");
+          const promptRes = await rpcRequest("session/prompt", {
+            sessionId,
+            prompt: extractPromptTextBlocks(request.prompt),
+          });
+
+          const rawStop = String(promptRes.stopReason ?? "end_turn");
+          const stopReason: SubagentRunResult["stopReason"] =
+            aborted || rawStop === "cancelled"
+              ? "aborted"
+              : rawStop === "end_turn"
+                ? "completed"
+                : "error";
+
+          return {
+            stopReason,
+            output: toOutputBlocks(chunks.join("")),
+          };
+        } catch (err) {
+          if (aborted) {
+            return {
+              stopReason: "aborted",
+              output: toOutputBlocks(chunks.join("")),
+            };
+          }
+          const detail = stderrChunks.join("").trim();
+          const baseMsg = err instanceof Error ? err.message : String(err);
+          return {
+            stopReason: "error",
+            output: toOutputBlocks(chunks.join("")),
+            error: detail ? `${baseMsg} (${detail})` : baseMsg,
+          };
+        } finally {
+          request.signal?.removeEventListener("abort", onAbort);
+          await killChild();
+        }
+      })();
+
+      return {
+        id: runId,
+        localAgent: undefined,
+        result,
+        dispose: killChild,
+      };
+    },
+  };
+}
+
+export interface AcpSyncResult {
+  syncedEntryIds: string[];
+  acpAdapterInstalled: boolean;
+}
+
+export class AcpAdapterSynchronizer {
+  private readonly ctx: DshPluginContext;
+  private currentEntries: Record<string, AcpAdapterAgentEntry> = {};
+  private subagentDisposers: Array<() => void> = [];
+
+  constructor(ctx: DshPluginContext) {
+    this.ctx = ctx;
+  }
+
+  getSyncedEntryIds(): string[] {
+    return Object.keys(this.currentEntries);
+  }
+
+  getEntries(): Record<string, AcpAdapterAgentEntry> {
+    return { ...this.currentEntries };
+  }
+
+  async sync(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+    this.currentEntries = { ...entries };
+
+    // 1. Primary path: hot-sync via ctx.configEditor.edit(acpEntry, ...)
+    const acpEntry = findAcpAdapterConfigEntry(this.ctx);
+    if (acpEntry && this.ctx.configEditor) {
+      await this.ctx.configEditor.edit<Record<string, unknown>>(acpEntry, (current) => {
+        const base = current && typeof current === "object" ? { ...current } : {};
+        return {
+          ...base,
+          agents: mergeManagedAgents(base.agents, entries),
+        };
+      });
+    } else if (this.ctx.settings) {
+      // Fallback when configEditor entry is absent
+      const existingRaw = await this.ctx.settings.get<Record<string, unknown>>(
+        ACP_ADAPTER_NAMESPACE,
+      );
+      const existing: Record<string, unknown> =
+        existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
+      const nextValue = {
+        ...existing,
+        agents: mergeManagedAgents(existing.agents, entries),
+      };
+
+      if (typeof this.ctx.settings.replace === "function") {
+        await this.ctx.settings.replace(ACP_ADAPTER_NAMESPACE, nextValue);
+      } else if (typeof this.ctx.settings.update === "function") {
+        await this.ctx.settings.update(ACP_ADAPTER_NAMESPACE, nextValue);
+      } else if (typeof this.ctx.settings.set === "function") {
+        await this.ctx.settings.set(ACP_ADAPTER_NAMESPACE, nextValue);
+      }
+    }
+
+    // 2. Fallback path B: register one real SubagentProvider per ar-* entry
+    this.syncSubagentProviders();
+
+    return {
+      syncedEntryIds: Object.keys(this.currentEntries),
+      acpAdapterInstalled: detectAcpAdapterInstalled(this.ctx),
+    };
+  }
+
+  private syncSubagentProviders(): void {
+    if (!this.ctx.subagents) {
+      return;
+    }
+
+    this.disposeSubagents();
+
+    for (const [entryId, entry] of Object.entries(this.currentEntries)) {
+      const provider = createAcpSubagentProvider(this.ctx, entryId, entry);
+      const disposer = this.ctx.subagents.registerProvider(provider);
+      if (typeof disposer === "function") {
+        this.subagentDisposers.push(disposer);
+      } else if (typeof this.ctx.subagents.unregisterProvider === "function") {
+        const subagents = this.ctx.subagents;
+        this.subagentDisposers.push(() => subagents.unregisterProvider?.(entryId));
+      }
+    }
+  }
+
+  private disposeSubagents(): void {
+    while (this.subagentDisposers.length > 0) {
+      const dispose = this.subagentDisposers.pop()!;
+      try {
+        dispose();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  dispose(): void {
+    this.disposeSubagents();
+  }
+}

@@ -1,0 +1,264 @@
+import { z } from "zod";
+import { PLUGIN_ID, TYPERT_NAMESPACE } from "../shared/types.ts";
+
+export const AgentPlacementSchema = z.enum(["outside", "inside"]);
+export const ToolsLocationSchema = z.enum(["client", "sandbox"]);
+export const RemoteAuthModeSchema = z.enum(["password", "identity"]);
+
+export const BinaryStatusSchema = z.strictObject({
+  state: z.enum(["idle", "checking", "downloading", "verifying", "ready", "error"]),
+  binaryPath: z.string().nullable(),
+  version: z.string(),
+  source: z.enum(["custom", "env", "cache", "download"]).nullable(),
+  downloadedBytes: z.number(),
+  totalBytes: z.number().nullable(),
+  percent: z.number().nullable(),
+  error: z.string().nullable(),
+});
+
+export const LocalServerConfigSchema = z.strictObject({
+  enabled: z.boolean(),
+  baseIp: z.string(),
+  sshPort: z.number(),
+  webPort: z.number(),
+  exposeLocalRuntime: z.boolean(),
+  localTools: ToolsLocationSchema,
+  preferSandboxPlacement: z.boolean(),
+});
+
+export const LocalServerConfigPatchSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  baseIp: z.string().optional(),
+  sshPort: z.number().optional(),
+  webPort: z.number().optional(),
+  exposeLocalRuntime: z.boolean().optional(),
+  localTools: ToolsLocationSchema.optional(),
+  preferSandboxPlacement: z.boolean().optional(),
+});
+
+export const ProbedAgentInfoSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  installed: z.boolean().optional(),
+  via: z.enum(["executable", "bundled"]).nullable(),
+  version: z.string().nullable(),
+  agentPlacement: z.array(AgentPlacementSchema),
+});
+
+export const LocalServerStateSchema = z.strictObject({
+  status: z.enum(["stopped", "starting", "running", "error"]),
+  pid: z.number().nullable(),
+  webUrl: z.string().nullable(),
+  sshAddress: z.string().nullable(),
+  sshFingerprint: z.string().nullable(),
+  initialAdminPassword: z.string().nullable(),
+  error: z.string().nullable(),
+  agents: z.array(ProbedAgentInfoSchema),
+  sandboxAvailable: z.boolean(),
+});
+
+export const FingerprintMismatchSchema = z.strictObject({
+  expected: z.string(),
+  observed: z.string(),
+});
+
+export const RemoteServerCardSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  enabled: z.boolean(),
+  host: z.string(),
+  port: z.number().optional(),
+  username: z.string(),
+  authMode: RemoteAuthModeSchema,
+  identityPath: z.string().optional(),
+  fingerprint: z.string().optional(),
+  tools: ToolsLocationSchema,
+  placement: AgentPlacementSchema,
+  agents: z.array(ProbedAgentInfoSchema),
+  lastProbedAt: z.string().optional(),
+  lastError: z.string().nullable().optional(),
+  fingerprintMismatch: FingerprintMismatchSchema.nullable().optional(),
+});
+
+export const RemoteServerInputSchema = z.strictObject({
+  id: z.string().optional(),
+  name: z.string(),
+  enabled: z.boolean(),
+  host: z.string(),
+  port: z.number().optional(),
+  username: z.string(),
+  authMode: RemoteAuthModeSchema,
+  password: z.string().optional(),
+  identityPath: z.string().optional(),
+  fingerprint: z.string().optional(),
+  tools: ToolsLocationSchema,
+  placement: AgentPlacementSchema,
+});
+
+export const PluginSettingsStateSchema = z.strictObject({
+  binaryPath: z.string().optional(),
+  binaryVersion: z.string().optional(),
+  releaseBaseUrl: z.string().optional(),
+  localServer: LocalServerConfigSchema,
+  remoteServers: z.array(RemoteServerCardSchema),
+});
+
+export const PluginStateSnapshotSchema = z.strictObject({
+  settings: PluginSettingsStateSchema,
+  binary: BinaryStatusSchema,
+  localServer: LocalServerStateSchema,
+  acpAdapterInstalled: z.boolean(),
+  syncedEntryIds: z.array(z.string()),
+});
+
+export const ProbeRemoteOptionsSchema = z
+  .strictObject({
+    trustNewFingerprint: z.boolean().optional(),
+  })
+  .optional();
+
+export interface TypertStrictCodec {
+  mode: "strict";
+  typeSymbol: string;
+  schema: z.ZodType;
+}
+
+export interface TypertParamDescriptor {
+  name: string;
+  wire: string;
+  source: "json";
+  acceptsUndefined?: true;
+  codec: TypertStrictCodec;
+}
+
+export interface TypertInvocationDescriptor {
+  id: string;
+  service: string;
+  namespace: string;
+  method: string;
+  invocation: { kind: "direct" };
+  parameters: readonly TypertParamDescriptor[];
+  result: TypertStrictCodec;
+}
+
+function defineDirectInvocation(
+  method: string,
+  params: ReadonlyArray<{
+    name: string;
+    schema: z.ZodType;
+    acceptsUndefined?: true;
+  }>,
+  resultSchema: z.ZodType,
+): TypertInvocationDescriptor {
+  const baseId = `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${method}`;
+  return Object.freeze({
+    id: baseId,
+    service: TYPERT_NAMESPACE,
+    namespace: TYPERT_NAMESPACE,
+    method,
+    invocation: Object.freeze({ kind: "direct" as const }),
+    parameters: Object.freeze(
+      params.map((p) =>
+        Object.freeze({
+          name: p.name,
+          wire: p.name,
+          source: "json" as const,
+          ...(p.acceptsUndefined ? { acceptsUndefined: true as const } : {}),
+          codec: Object.freeze({
+            mode: "strict" as const,
+            typeSymbol: `${baseId}:${p.name}`,
+            schema: p.schema,
+          }),
+        }),
+      ),
+    ),
+    result: Object.freeze({
+      mode: "strict" as const,
+      typeSymbol: `${baseId}:result`,
+      schema: resultSchema,
+    }),
+  });
+}
+
+export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.freeze([
+  defineDirectInvocation("getState", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "setBinaryPath",
+    [{ name: "binaryPath", schema: z.string() }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation("ensureBinary", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "updateLocalServer",
+    [{ name: "patch", schema: LocalServerConfigPatchSchema }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation("probeLocalAgents", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "saveRemoteServer",
+    [{ name: "input", schema: RemoteServerInputSchema }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "deleteRemoteServer",
+    [{ name: "id", schema: z.string() }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "toggleRemoteServer",
+    [
+      { name: "id", schema: z.string() },
+      { name: "enabled", schema: z.boolean() },
+    ],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "probeRemoteServer",
+    [
+      { name: "id", schema: z.string() },
+      {
+        name: "options",
+        schema: ProbeRemoteOptionsSchema,
+        acceptsUndefined: true,
+      },
+    ],
+    PluginStateSnapshotSchema,
+  ),
+]);
+
+export const TYPERT = Object.freeze({
+  package: PLUGIN_ID,
+  face: "host" as const,
+  schemas: Object.freeze([] as const),
+  invocations: TYPERT_INVOCATIONS,
+  model: Object.freeze({
+    services: Object.freeze([] as const),
+    events: Object.freeze([] as const),
+    objects: Object.freeze([] as const),
+  }),
+});
+
+export const TYPERT_REMOTE = Object.freeze({
+  package: PLUGIN_ID,
+  descriptors: TYPERT_INVOCATIONS,
+});
+
+export type RemoteResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code?: string; message: string; details?: unknown } };
+
+export function unwrapRemoteResult<T>(raw: T | RemoteResult<T>): T {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "ok" in raw &&
+    typeof (raw as { ok: unknown }).ok === "boolean"
+  ) {
+    const res = raw as RemoteResult<T>;
+    if (res.ok) {
+      return res.value;
+    }
+    throw new Error(res.error?.message || "Remote RPC call failed");
+  }
+  return raw as T;
+}

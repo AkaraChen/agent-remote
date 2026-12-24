@@ -1,0 +1,640 @@
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "bun:test";
+import {
+  ACP_ADAPTER_NAMESPACE,
+  ACP_ADAPTER_PACKAGE,
+  ACP_AGENT_ID_PATTERN,
+  PLUGIN_ID,
+  TYPERT_NAMESPACE,
+  createAgentRemotePlugin,
+  getRemotePasswordCredentialKey,
+  type AcpAdapterAgentEntry,
+  type CordisEntryLike,
+  type DshPluginContext,
+  type SubagentProvider,
+} from "../src/index.ts";
+import { LocalServerManager } from "../src/host/local-server.ts";
+
+const PKG_DIR = path.resolve(import.meta.dirname, "..");
+const COMPILED_BIN = path.resolve(
+  import.meta.dirname,
+  "../../agent-remote/dist/agent-remote",
+);
+
+const tempDirs: string[] = [];
+
+function createTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function getFreePort(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close();
+        reject(new Error("Failed to allocate port"));
+        return;
+      }
+      const { port } = addr;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Simulates real `@deepseek-ai/dsh@0.3.0-rc.4` + Cordis host context:
+ * - `ctx.effect(setup)` IMMEDIATELY runs `setup()` and collects its returned cleanup
+ * - `ctx.configEditor` (`entries()` + `edit(entry, updater)`)
+ * - `ctx.credentials` (`resolve`, `set`, `unset` — NO `.get()` or `.delete()`)
+ * - `ctx.subagents` (`registerProvider` with real `SubagentProvider` shape)
+ * - `ctx.dshHomePath()`
+ * - `ctx.on("credentials/updated", ...)`
+ */
+function createRealContractDshContext(options: {
+  dshHome: string;
+  acpAdapterInstalled?: boolean;
+  initialAcpConfig?: Record<string, unknown>;
+}) {
+  const ownEntry: CordisEntryLike = {
+    id: PLUGIN_ID,
+    options: {
+      id: PLUGIN_ID,
+      name: PLUGIN_ID,
+      config: {},
+    },
+  };
+
+  const acpEntry: CordisEntryLike | null = options.acpAdapterInstalled
+    ? {
+        id: ACP_ADAPTER_NAMESPACE,
+        options: {
+          id: ACP_ADAPTER_NAMESPACE,
+          name: ACP_ADAPTER_PACKAGE,
+          config: structuredClone(options.initialAcpConfig ?? {}),
+        },
+      }
+    : null;
+
+  const entries: CordisEntryLike[] = acpEntry ? [ownEntry, acpEntry] : [ownEntry];
+  const credentialsStore = new Map<string, string>();
+  const subagentProviders = new Map<string, SubagentProvider>();
+  const effectCleanups: Array<() => void | Promise<void>> = [];
+  const eventListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const providedServices = new Set<string>();
+  const registeredTypertManifests: unknown[] = [];
+
+  const ctx: DshPluginContext = {
+    dshHomePath: () => options.dshHome,
+    fiber: { entry: ownEntry },
+    provide(serviceName: string) {
+      providedServices.add(serviceName);
+    },
+    configEditor: {
+      entries() {
+        return entries;
+      },
+      edit<T = Record<string, unknown>>(
+        entry: CordisEntryLike,
+        updater: (current: T) => T,
+      ) {
+        const current = structuredClone((entry.options.config ?? {}) as T);
+        entry.options.config = structuredClone(updater(current)) as Record<string, unknown>;
+      },
+    },
+    credentials: {
+      async resolve(ref: string) {
+        const value = credentialsStore.get(ref);
+        return value !== undefined ? { value, source: "dsh-test-vault" } : undefined;
+      },
+      async set(ref: string, value: string) {
+        credentialsStore.set(ref, value);
+      },
+      async unset(ref: string) {
+        credentialsStore.delete(ref);
+      },
+    },
+    subagents: {
+      registerProvider(provider: SubagentProvider) {
+        subagentProviders.set(provider.name, provider);
+        return () => {
+          subagentProviders.delete(provider.name);
+        };
+      },
+      unregisterProvider(providerName: string) {
+        subagentProviders.delete(providerName);
+      },
+    },
+    typert: {
+      has: () => false,
+      register(manifest: unknown) {
+        registeredTypertManifests.push(manifest);
+        return () => {
+          const idx = registeredTypertManifests.indexOf(manifest);
+          if (idx >= 0) registeredTypertManifests.splice(idx, 1);
+        };
+      },
+    },
+    on(event: string, listener: (...args: unknown[]) => void) {
+      let set = eventListeners.get(event);
+      if (!set) {
+        set = new Set();
+        eventListeners.set(event, set);
+      }
+      set.add(listener);
+      return () => {
+        set?.delete(listener);
+      };
+    },
+    effect(setup: () => (() => void | Promise<void>) | void) {
+      // Real Cordis semantics: execute `setup()` IMMEDIATELY, save returned cleanup for unload
+      const cleanup = setup();
+      if (typeof cleanup === "function") {
+        effectCleanups.push(cleanup);
+      }
+    },
+  };
+
+  const emitEvent = (event: string, ...args: unknown[]) => {
+    for (const fn of eventListeners.get(event) ?? []) {
+      fn(...args);
+    }
+  };
+
+  const unloadViaCordisEffect = async () => {
+    while (effectCleanups.length > 0) {
+      const cleanup = effectCleanups.pop()!;
+      await cleanup();
+    }
+  };
+
+  return {
+    ctx,
+    ownEntry,
+    acpEntry,
+    credentialsStore,
+    subagentProviders,
+    providedServices,
+    registeredTypertManifests,
+    emitEvent,
+    unloadViaCordisEffect,
+  };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("Real DSH package & Typert manifest contracts", () => {
+  it("exports no default export from dist/index.js, has valid entry-patch array cordis.patch.yml, and valid Typert host manifest", async () => {
+    // 1. No `export default` and no non-function `Config` in built host bundle
+    const distHost = await import(path.join(PKG_DIR, "dist/index.js"));
+    expect("default" in distHost).toBe(false);
+    expect("Config" in distHost).toBe(false);
+    expect(distHost.name).toBe(PLUGIN_ID);
+    expect(typeof distHost.apply).toBe("function");
+    expect(distHost.inject).toBeDefined();
+
+    // 2. cordis.patch.yml is a legal YAML entry-patch array with `- insert:`
+    const patchRaw = fs.readFileSync(path.join(PKG_DIR, "cordis.patch.yml"), "utf8");
+    const parsedPatch = Bun.YAML.parse(patchRaw) as Array<{
+      insert?: Array<{ id?: string; name?: string; config?: Record<string, unknown> }>;
+    }>;
+    expect(Array.isArray(parsedPatch)).toBe(true);
+    expect(parsedPatch.length).toBeGreaterThan(0);
+    expect(Array.isArray(parsedPatch[0]?.insert)).toBe(true);
+    expect(parsedPatch[0]!.insert![0]).toEqual({
+      id: PLUGIN_ID,
+      name: PLUGIN_ID,
+      config: {},
+    });
+
+    // 3. dist/typert.host.js passes dsh-typert-loader manifest structure & Zod v4 codec checks
+    const typertHost = await import(path.join(PKG_DIR, "dist/typert.host.js"));
+    expect(typertHost.TYPERT).toBeDefined();
+    expect(typertHost.TYPERT.package).toBe(PLUGIN_ID);
+    expect(typertHost.TYPERT.face).toBe("host");
+    expect(typertHost.TYPERT.schemas).toEqual([]);
+    expect(typertHost.TYPERT.model).toEqual({
+      services: [],
+      events: [],
+      objects: [],
+    });
+    expect(typertHost.TYPERT.invocations.length).toBe(9);
+
+    for (const inv of typertHost.TYPERT.invocations) {
+      expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
+      expect(inv.service).toBe(TYPERT_NAMESPACE);
+      expect(inv.namespace).toBe(TYPERT_NAMESPACE);
+      expect(inv.invocation).toEqual({ kind: "direct" });
+      expect(inv.result.mode).toBe("strict");
+      expect(inv.result.typeSymbol).toBe(
+        `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}:result`,
+      );
+      expect(typeof inv.result.schema.parse).toBe("function");
+      expect("_zod" in inv.result.schema).toBe(true);
+      expect(Array.isArray(inv.parameters)).toBe(true);
+      for (const param of inv.parameters) {
+        expect(typeof param.name).toBe("string");
+        expect(param.wire).toBe(param.name);
+        expect(param.source).toBe("json");
+        expect(param.codec.mode).toBe("strict");
+        expect(param.codec.typeSymbol).toBe(
+          `${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}:${param.name}`,
+        );
+        expect(typeof param.codec.schema.parse).toBe("function");
+        expect("_zod" in param.codec.schema).toBe(true);
+      }
+    }
+
+    const probeInv = typertHost.TYPERT.invocations.find(
+      (i: { method: string }) => i.method === "probeRemoteServer",
+    );
+    expect(probeInv.parameters[1].acceptsUndefined).toBe(true);
+    expect(probeInv.parameters[1].codec.schema.parse(undefined)).toBeUndefined();
+  });
+});
+
+describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote binary", () => {
+  it("mounts without ctx.effect self-destruction, serves /api/health 200, hot-syncs via configEditor.edit + real SubagentProviders, and cleanly exits on Cordis unload", async () => {
+    expect(fs.existsSync(COMPILED_BIN)).toBe(true);
+
+    const dshHome = createTempDir("dsh-local-e2e-");
+    const webPort = await getFreePort();
+    const sshPort = await getFreePort();
+
+    const {
+      ctx,
+      ownEntry,
+      acpEntry,
+      subagentProviders,
+      providedServices,
+      registeredTypertManifests,
+      unloadViaCordisEffect,
+    } = createRealContractDshContext({
+      dshHome,
+      acpAdapterInstalled: true,
+      initialAcpConfig: {
+        defaultAgent: "user-custom-agent",
+        agents: {
+          "user-custom-agent": {
+            name: "User Custom",
+            command: "/usr/bin/custom-agent",
+            args: ["--stdio"],
+            env: {},
+          },
+        },
+      },
+    });
+
+    const plugin = await createAgentRemotePlugin(ctx, {
+      initialConfig: {
+        binaryPath: COMPILED_BIN,
+        localServer: {
+          enabled: true,
+          baseIp: "127.0.0.1",
+          sshPort,
+          webPort,
+          exposeLocalRuntime: true,
+          localTools: "client",
+          preferSandboxPlacement: true,
+        },
+      },
+      autoStart: true,
+    });
+
+    let serverPid: number | null = null;
+    try {
+      // Verify ctx.effect did NOT self-destruct on mount!
+      expect(providedServices.has(TYPERT_NAMESPACE)).toBe(true);
+      expect(ctx.agentRemote).toBeDefined();
+      expect(ctx.agentRemote?.typertRemote?.serviceKey).toBe(TYPERT_NAMESPACE);
+      expect(registeredTypertManifests).toHaveLength(1);
+
+      const snap = await plugin.rpc.getState();
+      expect(snap.acpAdapterInstalled).toBe(true);
+      expect(snap.binary.state).toBe("ready");
+      expect(snap.localServer.status).toBe("running");
+      expect(snap.localServer.webUrl).toBe(`http://127.0.0.1:${webPort}`);
+      expect(snap.localServer.sshAddress).toBe(`127.0.0.1:${sshPort}`);
+      expect(snap.localServer.sshFingerprint).toMatch(/^SHA256:/);
+      expect(snap.localServer.initialAdminPassword).toBeTruthy();
+      serverPid = snap.localServer.pid;
+      expect(serverPid).toBeGreaterThan(0);
+
+      // Initial admin password MUST NOT be persisted to configEditor entries
+      const serializedConfigs = JSON.stringify({
+        own: ownEntry.options.config,
+        acp: acpEntry!.options.config,
+      });
+      expect(serializedConfigs).not.toContain(snap.localServer.initialAdminPassword!);
+
+      // Verify /api/health returns 200
+      const healthRes = await fetch(`${snap.localServer.webUrl}/api/health`);
+      expect(healthRes.status).toBe(200);
+
+      // Verify ar-local-* hot-sync via ctx.configEditor.edit
+      const acpConfig = acpEntry!.options.config as {
+        defaultAgent?: string;
+        agents: Record<string, AcpAdapterAgentEntry & { runtime?: unknown; catalogId?: unknown }>;
+      };
+      expect(acpConfig.defaultAgent).toBe("user-custom-agent");
+      expect(acpConfig.agents["user-custom-agent"]).toBeDefined();
+
+      const localEntryKeys = Object.keys(acpConfig.agents).filter((k) =>
+        k.startsWith("ar-local-"),
+      );
+      expect(localEntryKeys.length).toBe(snap.localServer.agents.length);
+      for (const key of localEntryKeys) {
+        expect(ACP_AGENT_ID_PATTERN.test(key)).toBe(true);
+        const entry = acpConfig.agents[key]!;
+        expect(entry.command).toBe(COMPILED_BIN);
+        expect(entry.args[0]).toBe("local");
+        expect(entry.runtime).toBeUndefined();
+        expect(entry.catalogId).toBeUndefined();
+      }
+
+      // Verify one real SubagentProvider per synced entry
+      expect(subagentProviders.size).toBe(localEntryKeys.length);
+      for (const key of localEntryKeys) {
+        const provider = subagentProviders.get(key)!;
+        expect(provider).toBeDefined();
+        expect(provider.name).toBe(key);
+        expect(provider.inheritsParentContext).toBe(false);
+        expect(provider.capabilities).toEqual({
+          outputSchema: false,
+          depthLimit: false,
+          toolFilter: false,
+          persona: false,
+        });
+      }
+    } finally {
+      // Unload via real Cordis ctx.effect cleanup
+      await unloadViaCordisEffect();
+    }
+
+    // Verify server exited cleanly, subagent providers unregistered, and ctx.agentRemote removed
+    expect(subagentProviders.size).toBe(0);
+    expect(ctx.agentRemote).toBeUndefined();
+    expect(registeredTypertManifests).toHaveLength(0);
+    if (serverPid) {
+      await Bun.sleep(100);
+      expect(isPidAlive(serverPid)).toBe(false);
+    }
+  }, 30_000);
+
+  it("manages remote server CRUD with real ctx.credentials (resolve/set/unset), per-card 0600 client config, SSH TOFU/mismatch/re-trust, and clean deletion", async () => {
+    expect(fs.existsSync(COMPILED_BIN)).toBe(true);
+
+    const remoteHome1 = createTempDir("dsh-remote-srv1-");
+    const remoteHome2 = createTempDir("dsh-remote-srv2-");
+    const pluginHome = createTempDir("dsh-plugin-home-");
+    const sshPort = await getFreePort();
+    const webPort1 = await getFreePort();
+    const webPort2 = await getFreePort();
+
+    const remoteServer1 = new LocalServerManager({
+      dshHome: remoteHome1,
+      ensureBinary: async () => COMPILED_BIN,
+      config: {
+        enabled: true,
+        baseIp: "127.0.0.1",
+        sshPort,
+        webPort: webPort1,
+        exposeLocalRuntime: false,
+      },
+    });
+    let remoteServer2: LocalServerManager | null = null;
+
+    const {
+      ctx,
+      ownEntry,
+      acpEntry,
+      credentialsStore,
+      emitEvent,
+      unloadViaCordisEffect,
+    } = createRealContractDshContext({
+      dshHome: pluginHome,
+      acpAdapterInstalled: true,
+      initialAcpConfig: {
+        keepMe: true,
+        agents: {
+          "manual-agent": {
+            name: "Manual Agent",
+            command: "echo",
+            args: ["hi"],
+            env: {},
+          },
+        },
+      },
+    });
+
+    const plugin = await createAgentRemotePlugin(ctx, {
+      initialConfig: {
+        binaryPath: COMPILED_BIN,
+        localServer: {
+          enabled: false,
+          baseIp: "127.0.0.1",
+          sshPort: 2222,
+          webPort: 3000,
+          exposeLocalRuntime: false,
+          localTools: "client",
+          preferSandboxPlacement: true,
+        },
+      },
+      autoStart: true,
+    });
+
+    try {
+      await remoteServer1.start();
+      const srv1State = remoteServer1.getState();
+      const adminPassword1 = srv1State.initialAdminPassword!;
+      expect(adminPassword1).toBeTruthy();
+
+      // 1. Add remote server card with password
+      const savedSnap = await plugin.rpc.saveRemoteServer({
+        id: "prod-box",
+        name: "Prod Box",
+        enabled: true,
+        host: `127.0.0.1:${sshPort}`,
+        username: "admin",
+        authMode: "password",
+        password: adminPassword1,
+        tools: "client",
+        placement: "inside",
+      });
+
+      const credKey = getRemotePasswordCredentialKey("prod-box");
+      expect(credKey).toBe("AGENT_REMOTE_PASSWORD_PROD_BOX");
+      expect(credentialsStore.get(credKey)).toBe(adminPassword1);
+
+      // Per-card 0600 runtime config file exists with strict permissions
+      const perCardPath = plugin.remoteServersManager.getCardClientConfigPath("prod-box");
+      expect(fs.existsSync(perCardPath)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(perCardPath).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(path.dirname(perCardPath)).mode & 0o777).toBe(0o700);
+      }
+
+      // Security iron rule: zero plaintext password in ownEntry, acpEntry, & plugin-settings.json
+      const pluginSettingsPath = plugin.settingsFilePath;
+      expect(fs.existsSync(pluginSettingsPath)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(fs.statSync(pluginSettingsPath).mode & 0o777).toBe(0o600);
+      }
+      // Own Cordis entry must NOT be edited (prevents HMR self-restart)
+      expect(ownEntry.options.config).toEqual({});
+
+      const pluginSettingsRaw = fs.readFileSync(pluginSettingsPath, "utf8");
+      const allConfigsJson = JSON.stringify({
+        own: ownEntry.options.config,
+        acp: acpEntry!.options.config,
+        pluginSettingsFile: pluginSettingsRaw,
+      });
+      expect(allConfigsJson).not.toContain(adminPassword1);
+      expect(savedSnap.settings.remoteServers).toHaveLength(1);
+
+      // Verify a second plugin instance pointing to the same dshHome restores saved settings cleanly
+      const reloaded = await createAgentRemotePlugin(ctx, { autoStart: false });
+      try {
+        const reloadedSnap = await reloaded.rpc.getState();
+        expect(reloadedSnap.settings.remoteServers).toHaveLength(1);
+        expect(reloadedSnap.settings.remoteServers[0]?.id).toBe("prod-box");
+        expect(reloadedSnap.settings.localServer.enabled).toBe(false);
+        expect(reloadedSnap.settings.localServer.exposeLocalRuntime).toBe(false);
+      } finally {
+        await reloaded.dispose();
+      }
+
+      // 2. First probe -> TOFU locks fingerprint & populates agents
+      const probedSnap = await plugin.rpc.probeRemoteServer("prod-box");
+      const cardAfterProbe = probedSnap.settings.remoteServers[0]!;
+      expect(cardAfterProbe.fingerprint).toBe(srv1State.sshFingerprint ?? undefined);
+      expect(cardAfterProbe.fingerprintMismatch).toBeNull();
+      expect(cardAfterProbe.lastError).toBeNull();
+
+      // Verify synced ar-prod-box-* entries: ONLY AGENT_REMOTE_CONFIG in env, zero `${...}` placeholders, zero `runtime`, zero `catalogId`
+      const acpConfig = acpEntry!.options.config as {
+        keepMe?: boolean;
+        agents: Record<string, AcpAdapterAgentEntry & { runtime?: unknown; catalogId?: unknown }>;
+      };
+      expect(acpConfig.keepMe).toBe(true);
+      expect(acpConfig.agents["manual-agent"]).toBeDefined();
+
+      const remoteKeys = Object.keys(acpConfig.agents).filter((k) =>
+        k.startsWith("ar-prod-box-"),
+      );
+      expect(remoteKeys.length).toBe(cardAfterProbe.agents.length);
+      for (const agent of cardAfterProbe.agents) {
+        const key = `ar-prod-box-${agent.id.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+        expect(ACP_AGENT_ID_PATTERN.test(key)).toBe(true);
+        const entry = acpConfig.agents[key]!;
+        expect(entry).toBeDefined();
+        expect(entry.runtime).toBeUndefined();
+        expect(entry.catalogId).toBeUndefined();
+        expect(entry.env).toEqual({ AGENT_REMOTE_CONFIG: perCardPath });
+        const placementIdx = entry.args.indexOf("--placement");
+        expect(placementIdx).toBeGreaterThan(-1);
+        const expectedPlacement = agent.agentPlacement.includes("inside")
+          ? "inside"
+          : "outside";
+        expect(entry.args[placementIdx + 1]).toBe(expectedPlacement);
+      }
+
+      // 3. Test credentials/updated event re-materializes 0600 file
+      credentialsStore.set(credKey, "rotated-temp-pw");
+      emitEvent("credentials/updated", { key: credKey });
+      await Bun.sleep(50);
+      expect(fs.readFileSync(perCardPath, "utf8")).toContain("rotated-temp-pw");
+
+      // 4. Swap server on SAME SSH port with new host key -> mismatch MUST fail closed
+      await remoteServer1.stop();
+      remoteServer2 = new LocalServerManager({
+        dshHome: remoteHome2,
+        ensureBinary: async () => COMPILED_BIN,
+        config: {
+          enabled: true,
+          baseIp: "127.0.0.1",
+          sshPort,
+          webPort: webPort2,
+          exposeLocalRuntime: false,
+        },
+      });
+      await remoteServer2.start();
+      const srv2State = remoteServer2.getState();
+      const adminPassword2 = srv2State.initialAdminPassword!;
+      expect(srv2State.sshFingerprint).not.toBe(srv1State.sshFingerprint);
+
+      await plugin.rpc.saveRemoteServer({
+        id: "prod-box",
+        name: "Prod Box",
+        enabled: true,
+        host: `127.0.0.1:${sshPort}`,
+        username: "admin",
+        authMode: "password",
+        password: adminPassword2,
+        tools: "client",
+        placement: "outside",
+      });
+
+      await expect(plugin.rpc.probeRemoteServer("prod-box")).rejects.toThrow(
+        /SSH host key mismatch/i,
+      );
+
+      const mismatchSnap = await plugin.rpc.getState();
+      expect(mismatchSnap.settings.remoteServers[0]?.fingerprintMismatch).toEqual({
+        expected: srv1State.sshFingerprint!,
+        observed: srv2State.sshFingerprint!,
+      });
+
+      // 5. Explicit "Trust New Fingerprint" updates fingerprint & 0600 client file
+      const trustedSnap = await plugin.rpc.probeRemoteServer("prod-box", {
+        trustNewFingerprint: true,
+      });
+      expect(trustedSnap.settings.remoteServers[0]?.fingerprint).toBe(
+        srv2State.sshFingerprint ?? undefined,
+      );
+      expect(trustedSnap.settings.remoteServers[0]?.fingerprintMismatch).toBeNull();
+      expect(fs.readFileSync(perCardPath, "utf8")).toContain(srv2State.sshFingerprint!);
+
+      // 6. Deleting card unsets credential, deletes 0600 file, and cleans up ar-prod-box-* entries
+      const deletedSnap = await plugin.rpc.deleteRemoteServer("prod-box");
+      expect(deletedSnap.settings.remoteServers).toHaveLength(0);
+      expect(credentialsStore.has(credKey)).toBe(false);
+      expect(fs.existsSync(perCardPath)).toBe(false);
+
+      const acpAfterDelete = acpEntry!.options.config as {
+        keepMe?: boolean;
+        agents: Record<string, unknown>;
+      };
+      expect(acpAfterDelete.keepMe).toBe(true);
+      expect(acpAfterDelete.agents["manual-agent"]).toBeDefined();
+      expect(
+        Object.keys(acpAfterDelete.agents).filter((k) => k.startsWith("ar-prod-box-")),
+      ).toEqual([]);
+    } finally {
+      await unloadViaCordisEffect();
+      await remoteServer1.dispose();
+      await remoteServer2?.dispose();
+    }
+  }, 45_000);
+});

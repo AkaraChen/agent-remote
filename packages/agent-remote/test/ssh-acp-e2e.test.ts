@@ -2012,7 +2012,7 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
       return;
     }
 
-    const compiledBin = path.resolve(process.cwd(), "dist/agent-remote");
+    const compiledBin = path.resolve(import.meta.dirname, "../dist/agent-remote");
     if (!fs.existsSync(compiledBin)) {
       return;
     }
