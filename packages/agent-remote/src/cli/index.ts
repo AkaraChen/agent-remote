@@ -190,6 +190,14 @@ const serveCommand = defineCommand({
       `[agent-remote] SSH ACP gateway listening on ${sshServer.host}:${sshServer.port} (fingerprint: ${sshServer.hostKeyFingerprint})`,
     );
 
+    // Non-blocking background model catalog warmup so DSH model-picker probes
+    // hit the warm in-memory cache in <50ms without delaying HTTP/SSH readiness.
+    void import("../acp/model-catalog.ts")
+      .then(({ warmModelCatalogsInBackground }) =>
+        warmModelCatalogsInBackground({ dataDir }),
+      )
+      .catch(() => {});
+
     let shuttingDown = false;
     const shutdown = () => {
       if (shuttingDown) return;

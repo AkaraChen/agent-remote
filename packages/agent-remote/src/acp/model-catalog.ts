@@ -4,17 +4,18 @@ import type {
   SessionConfigOption,
   SessionConfigSelectOption,
 } from "@agentclientprotocol/sdk";
-import type {
-  AvailableInstallation,
-  ModelEntry,
-  Runtime,
-  SessionOptions,
+import {
+  defaultRuntimes,
+  type AvailableInstallation,
+  type ModelEntry,
+  type Runtime,
+  type SessionOptions,
 } from "@botiverse/oar";
 import type { AgentPlacement } from "../contracts/index.ts";
 
 export const MODEL_CONFIG_ID = "model";
 export const REASONING_EFFORT_CONFIG_ID = "reasoning_effort";
-export const DEFAULT_MODEL_CACHE_TTL_MS = 60_000;
+export const DEFAULT_MODEL_CACHE_TTL_MS = 300_000;
 const MAX_IN_MEMORY_CACHE_ENTRIES = 64;
 
 const EFFORT_SCALE = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -185,7 +186,43 @@ export interface DiscoverRuntimeModelsOptions {
 }
 
 /**
- * Queries `runtime.listModels` with a bounded 60s TTL cache (in-memory per
+ * Non-blocking background pre-warmer for `agent-remote serve`: probes installed
+ * runtimes and populates the in-memory model catalog cache so the first DSH
+ * model-picker probe returns in <50ms. Silently ignores all errors.
+ */
+export async function warmModelCatalogsInBackground(options: {
+  dataDir: string;
+  runtimes?: readonly Runtime[];
+  timeoutMs?: number;
+}): Promise<void> {
+  const runtimeList = options.runtimes ?? defaultRuntimes.list();
+  await Promise.allSettled(
+    runtimeList.map(async (runtime) => {
+      if (typeof runtime.installation !== "function" || typeof runtime.listModels !== "function") {
+        return;
+      }
+      try {
+        const snap = await runtime.installation({ timeoutMs: 3_000 });
+        if (snap.kind !== "available") return;
+        await discoverRuntimeModels({
+          runtime,
+          installation: snap,
+          agentId: runtime.id,
+          placement: "outside",
+          cwd: options.dataDir,
+          dataDir: options.dataDir,
+          useDiskCache: false,
+          timeoutMs: options.timeoutMs ?? 15_000,
+        });
+      } catch {
+        // Best-effort background warmup; never surface errors
+      }
+    }),
+  );
+}
+
+/**
+ * Queries `runtime.listModels` with a bounded 5-minute TTL cache (in-memory per
  * `${agentId}:${placement}:${version ?? ""}` plus optional 0600 disk cache for
  * short-lived `local` probes) and returns only usable (`!m.disabled`) models.
  * Never throws: absent/unsupported/unauthenticated/failing calls return `[]`.

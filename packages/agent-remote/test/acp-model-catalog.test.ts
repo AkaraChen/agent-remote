@@ -22,14 +22,16 @@ import {
   type SessionOptions,
 } from "@botiverse/oar";
 import {
+  DEFAULT_MODEL_CACHE_TTL_MS,
   buildSessionConfigOptions,
   clearModelCatalogCache,
   discoverRuntimeModels,
   resolveEffectiveOarModelAndEffort,
   serveAcpOverChannel,
+  warmModelCatalogsInBackground,
   type AuthenticatedSshUser,
 } from "../src/acp/index.ts";
-import { openDatabase, user as userTable, type DatabaseContext } from "../src/db/index.ts";
+import { acpSessions, openDatabase, user as userTable, type DatabaseContext } from "../src/db/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -99,6 +101,7 @@ function createCatalogTestRuntime(params: {
   omitListModels?: boolean;
   configureMode?: "none" | "accept" | "reject";
   failResumeOnce?: boolean;
+  failOnEffort?: boolean;
   delayPromptMs?: number;
   onPromptStarted?: () => void;
   recordedOpens: RecordedSessionOpen[];
@@ -130,6 +133,9 @@ function createCatalogTestRuntime(params: {
         }
       : {}),
     session: async (_installation: unknown, options: SessionOptions): Promise<OarSession> => {
+      if (params.failOnEffort && options.effort !== undefined) {
+        throw new Error(`claude sends no effort for ${options.model ?? "model"}`);
+      }
       if (options.resume && params.failResumeOnce && !resumeFailedOnce) {
         resumeFailedOnce = true;
         throw new Error("Simulated resume failure");
@@ -493,7 +499,8 @@ describe("ACP model catalog unit logic", () => {
     expect(first.map((m) => m.id)).toEqual(["usable-1"]);
     expect(listCalls).toBe(1);
 
-    // Memory cache hit within 60s
+    // Memory cache hit within 5-minute default TTL
+    expect(DEFAULT_MODEL_CACHE_TTL_MS).toBe(300_000);
     const second = await discoverRuntimeModels({
       runtime: rt,
       installation: inst,
@@ -501,12 +508,12 @@ describe("ACP model catalog unit logic", () => {
       placement: "outside",
       dataDir,
       useDiskCache: true,
-      now: 30_000,
+      now: 120_000,
     });
     expect(second.map((m) => m.id)).toEqual(["usable-1"]);
     expect(listCalls).toBe(1);
 
-    // Clear memory cache -> should hit 0600 disk cache within 60s
+    // Clear memory cache -> should hit 0600 disk cache within 5-minute TTL
     clearModelCatalogCache();
     const cacheFile = path.join(dataDir, "model-cache", "cache-agent.json");
     expect(fs.existsSync(cacheFile)).toBe(true);
@@ -521,12 +528,12 @@ describe("ACP model catalog unit logic", () => {
       placement: "outside",
       dataDir,
       useDiskCache: true,
-      now: 45_000,
+      now: 200_000,
     });
     expect(fromDisk.map((m) => m.id)).toEqual(["usable-1"]);
     expect(listCalls).toBe(1);
 
-    // Expired after 60s -> re-queries runtime
+    // Expired after 5-minute TTL -> re-queries runtime
     const refreshed = await discoverRuntimeModels({
       runtime: rt,
       installation: inst,
@@ -534,10 +541,25 @@ describe("ACP model catalog unit logic", () => {
       placement: "outside",
       dataDir,
       useDiskCache: true,
-      now: 70_000,
+      now: 310_000,
     });
     expect(refreshed.map((m) => m.id)).toEqual(["usable-1"]);
     expect(listCalls).toBe(2);
+
+    // warmModelCatalogsInBackground populates in-memory cache non-blockingly
+    clearModelCatalogCache();
+    await warmModelCatalogsInBackground({ dataDir, runtimes: [rt] });
+    expect(listCalls).toBe(3);
+    const afterWarm = await discoverRuntimeModels({
+      runtime: rt,
+      installation: inst,
+      agentId: rt.id,
+      placement: "outside",
+      dataDir,
+      useDiskCache: false,
+    });
+    expect(afterWarm.map((m) => m.id)).toEqual(["usable-1"]);
+    expect(listCalls).toBe(3);
 
     // Unauthenticated returns []
     const unauthRt = createCatalogTestRuntime({
@@ -609,13 +631,10 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
         currentValue: "high",
       });
 
-      // Initial eager open received default model + effort
-      expect(recordedOpens).toHaveLength(1);
-      expect(recordedOpens[0]!.options.model).toBe("gemini-neon");
-      expect(recordedOpens[0]!.options.effort).toBe("high");
-      expect(recordedOpens[0]!.options.resume).toBeUndefined();
+      // Lazy spawn: session/new does NOT spawn runtime.session yet
+      expect(recordedOpens).toHaveLength(0);
 
-      // Switch effort to xhigh BEFORE Turn 1 -> reopens WITHOUT resume
+      // Switch effort to xhigh BEFORE Turn 1 -> still 0 runtime.session opens
       const setEffortRes = await conn1.clientConn.request("session/set_config_option", {
         sessionId,
         configId: "reasoning_effort",
@@ -625,13 +644,9 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
         id: "reasoning_effort",
         currentValue: "xhigh",
       });
-      expect(recordedOpens).toHaveLength(2);
-      expect(recordedOpens[0]!.disposed).toBe(true);
-      expect(recordedOpens[1]!.options.model).toBe("gemini-neon");
-      expect(recordedOpens[1]!.options.effort).toBe("xhigh");
-      expect(recordedOpens[1]!.options.resume).toBeUndefined();
+      expect(recordedOpens).toHaveLength(0);
 
-      // Switch model to claude-opus while effort is xhigh -> clamps OAR effort to high,
+      // Switch model to claude-opus while effort is xhigh -> still 0 opens,
       // keeps union options (including xhigh) in reasoning_effort so DSH convergeConfig never rolls back!
       const setModelClampRes = await conn1.clientConn.request("session/set_config_option", {
         sessionId,
@@ -653,21 +668,28 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
         "high",
         "xhigh",
       ]);
-      expect(recordedOpens).toHaveLength(3);
-      expect(recordedOpens[2]!.options.model).toBe("claude-opus");
-      expect(recordedOpens[2]!.options.effort).toBe("high");
-      expect(recordedOpens[2]!.options.resume).toBeUndefined();
+      expect(recordedOpens).toHaveLength(0);
 
-      // Run Turn 1
+      // Run Turn 1 -> triggers ONLY 1 runtime.session open with final converged { model: claude-opus, effort: high, effortFallback: "any" } and NO resume!
       const prompt1 = await conn1.clientConn.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "turn1" }],
       });
       expect(prompt1.stopReason).toBe("end_turn");
+      expect(recordedOpens).toHaveLength(1);
+      expect(recordedOpens[0]!.options.model).toBe("claude-opus");
+      expect(recordedOpens[0]!.options.effort).toBe("high");
+      expect(recordedOpens[0]!.options.effortFallback).toBe("any");
+      expect(recordedOpens[0]!.options.resume).toBeUndefined();
 
-      // Between Turn 1 and Turn 2: switch to orchestrator (no effortLevels) ->
-      // reopens WITH resume = native session id from Turn 1, and omits OAR effort!
-      const turn1NativeId = recordedOpens[2]!.sessionId;
+      // Between Turn 1 and Turn 2: consecutive switches (effort -> low, model -> orchestrator)
+      // coalesce without spawning until Turn 2 session/prompt!
+      const turn1NativeId = recordedOpens[0]!.sessionId;
+      await conn1.clientConn.request("session/set_config_option", {
+        sessionId,
+        configId: "reasoning_effort",
+        value: "low",
+      });
       const setNoEffortRes = await conn1.clientConn.request("session/set_config_option", {
         sessionId,
         configId: "model",
@@ -679,24 +701,27 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       });
       expect(setNoEffortRes.configOptions[1]).toMatchObject({
         id: "reasoning_effort",
-        currentValue: "xhigh",
+        currentValue: "low",
       });
-      expect(recordedOpens).toHaveLength(4);
-      expect(recordedOpens[3]!.options.model).toBe("orchestrator");
-      expect(recordedOpens[3]!.options.effort).toBeUndefined();
-      expect(recordedOpens[3]!.options.resume).toBe(turn1NativeId);
+      // Still only 1 open until Turn 2 prompt!
+      expect(recordedOpens).toHaveLength(1);
 
-      // Run Turn 2 on reopened session
+      // Run Turn 2 -> coalesces into 1 reopen WITH resume = turn1NativeId, omitting OAR effort!
       const prompt2 = await conn1.clientConn.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "turn2" }],
       });
       expect(prompt2.stopReason).toBe("end_turn");
+      expect(recordedOpens).toHaveLength(2);
+      expect(recordedOpens[0]!.disposed).toBe(true);
+      expect(recordedOpens[1]!.options.model).toBe("orchestrator");
+      expect(recordedOpens[1]!.options.effort).toBeUndefined();
+      expect(recordedOpens[1]!.options.resume).toBe(turn1NativeId);
     } finally {
       await conn1.close();
     }
 
-    // Reconnect on a new ACP connection and call session/load -> restores persisted model & effort
+    // Reconnect on a new ACP connection and call session/load -> restores persisted model & effort lazily
     const conn2 = await connectAcpClient(runtime, dbCtx, user, dataDir);
     try {
       const loaded = await conn2.clientConn.request("session/load", {
@@ -711,11 +736,19 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       });
       expect(loaded.configOptions![1]).toMatchObject({
         id: "reasoning_effort",
-        currentValue: "xhigh",
+        currentValue: "low",
       });
-      expect(recordedOpens).toHaveLength(5);
-      expect(recordedOpens[4]!.options.model).toBe("orchestrator");
-      expect(recordedOpens[4]!.options.effort).toBeUndefined();
+      // Lazy on session/load too: still 2 opens until prompt
+      expect(recordedOpens).toHaveLength(2);
+
+      const prompt3 = await conn2.clientConn.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "turn3" }],
+      });
+      expect(prompt3.stopReason).toBe("end_turn");
+      expect(recordedOpens).toHaveLength(3);
+      expect(recordedOpens[2]!.options.model).toBe("orchestrator");
+      expect(recordedOpens[2]!.options.effort).toBeUndefined();
     } finally {
       await conn2.close();
       dbCtx.close();
@@ -787,6 +820,13 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       expect(rejectedOpens[0]!.configureCalls).toEqual([
         { model: "claude-opus", effort: "high" },
       ]);
+      // Deferred reopen until next session/prompt
+      expect(rejectedOpens).toHaveLength(1);
+
+      await connReject.clientConn.request("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "t2" }],
+      });
       expect(rejectedOpens).toHaveLength(2);
       expect(rejectedOpens[0]!.disposed).toBe(true);
       expect(rejectedOpens[1]!.options.model).toBe("claude-opus");
@@ -795,6 +835,81 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       expect(rejectedOpens[1]!.options.resume).toBeUndefined();
     } finally {
       await connReject.close();
+      dbCtx.close();
+    }
+  });
+
+  it("validates localMode cwd BEFORE listModels and retries without effort if runtime refuses effort at open", async () => {
+    const dataDir = createTempDir("acp-cfg-safety-");
+    const { dbCtx, user } = createTestDbAndUser();
+
+    // 1. localMode with unsafe $HOME must reject BEFORE calling listModels or writing acp_sessions
+    let listCalls = 0;
+    const guardRuntime = createCatalogTestRuntime({
+      id: "guard-agent",
+      listModelsResult: async () => {
+        listCalls++;
+        return { kind: "ok", models: sampleModels };
+      },
+      recordedOpens: [],
+    });
+    const { serverChannel, clientReadable, clientWritable } = createInMemoryDuplexPair();
+    const gw = await serveAcpOverChannel({
+      channel: serverChannel,
+      db: dbCtx.db,
+      user,
+      execCommand: { agentId: guardRuntime.id, placement: "outside", tools: "client" },
+      dataDir,
+      localMode: { allowHome: false },
+      runtimes: [guardRuntime],
+    });
+    const cli = createAcpClientApp({ name: "guard-cli" }).connect(
+      ndJsonStream(
+        Writable.toWeb(clientWritable) as unknown as WritableStream<Uint8Array>,
+        Readable.toWeb(clientReadable) as unknown as ReadableStream<Uint8Array>,
+      ),
+    );
+    try {
+      await cli.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
+      let caught: unknown;
+      try {
+        await cli.agent.request("session/new", { cwd: os.homedir(), mcpServers: [] });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeDefined();
+      expect((caught as { code?: number })?.code).toBe(-32602);
+      expect(listCalls).toBe(0);
+      expect(dbCtx.db.select().from(acpSessions).all()).toHaveLength(0);
+    } finally {
+      clientWritable.end();
+      await gw.dispose();
+    }
+
+    // 2. Runtime that refuses effort at open -> ensureLiveOarSession retries without effort keeping model
+    const fallbackOpens: RecordedSessionOpen[] = [];
+    const effortRefusalRuntime = createCatalogTestRuntime({
+      id: "effort-refusal-agent",
+      listModelsResult: { kind: "ok", models: sampleModels },
+      failOnEffort: true,
+      recordedOpens: fallbackOpens,
+    });
+    const connFallback = await connectAcpClient(effortRefusalRuntime, dbCtx, user, dataDir);
+    try {
+      const created = await connFallback.clientConn.request("session/new", {
+        cwd: dataDir,
+        mcpServers: [],
+      });
+      const promptRes = await connFallback.clientConn.request("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "fallback-check" }],
+      });
+      expect(promptRes.stopReason).toBe("end_turn");
+      expect(fallbackOpens).toHaveLength(1);
+      expect(fallbackOpens[0]!.options.model).toBe("gemini-neon");
+      expect(fallbackOpens[0]!.options.effort).toBeUndefined();
+    } finally {
+      await connFallback.close();
       dbCtx.close();
     }
   });

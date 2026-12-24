@@ -1895,6 +1895,12 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
         mcpServers: [],
       });
 
+      const promptRes = await conn.agent.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "READ_VIA_STDIO" }],
+      });
+      expect(promptRes.stopReason).toBe("end_turn");
+
       expect(observedMcpArgs).toContain("__mcp-remote");
       expect(observedMcpArgs).toContain("--token-file");
       expect(observedMcpArgs).toContain("--no-oauth");
@@ -1906,12 +1912,6 @@ exec "${process.execPath}" "${agentScriptPath}" "$@"
       if (tokenFilePath && process.platform !== "win32") {
         expect(fs.statSync(tokenFilePath).mode & 0o777).toBe(0o600);
       }
-
-      const promptRes = await conn.agent.request("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: "READ_VIA_STDIO" }],
-      });
-      expect(promptRes.stopReason).toBe("end_turn");
 
       const outText = updates
         .filter((u) => u.update.sessionUpdate === "agent_message_chunk")

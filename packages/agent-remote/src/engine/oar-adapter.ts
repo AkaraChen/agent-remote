@@ -140,11 +140,14 @@ export function buildOarSessionOptions(params: {
     }
   }
 
+  const hasEffort = !refusedAny.effort && Boolean(params.effort);
+
   return {
     cwd: params.cwd,
     ...(params.resumeNativeSessionId ? { resume: params.resumeNativeSessionId } : {}),
     ...(!refusedAny.model && params.model ? { model: params.model } : {}),
-    ...(!refusedAny.effort && params.effort ? { effort: params.effort } : {}),
+    ...(hasEffort ? { effort: params.effort } : {}),
+    ...(hasEffort && !refused.effortFallback ? { effortFallback: "any" as const } : {}),
     ...(mcpServers ? { mcpServers } : {}),
     ...(!refused.disallowedTools && mcpServers
       ? { disallowedTools: [...CONFLICTING_BUILTIN_TOOLS] }
