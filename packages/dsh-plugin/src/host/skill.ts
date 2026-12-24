@@ -1,0 +1,378 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { z } from "zod";
+import {
+  buildDirectShareUri,
+  buildP2pShareUri,
+  parseAgentRemoteShareUri,
+} from "../shared/share-uri.ts";
+import {
+  PLUGIN_ID,
+  readCtxService,
+  type AgentRemoteRpcApi,
+  type DshPluginContext,
+  type DshSkillsService,
+  type DshToolDefinition,
+  type DshToolsService,
+  type PluginStateSnapshot,
+} from "../shared/types.ts";
+
+export const AGENT_REMOTE_SKILL_NAME = "agent-remote";
+export const AGENT_REMOTE_SKILL_RANK = 600;
+export const AGENT_REMOTE_MANAGE_TOOL_NAME = "agent_remote_manage";
+
+const FALLBACK_SKILL_CONTENT = [
+  "# Agent Remote (`/agent-remote`)",
+  "",
+  "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway or P2P loopback port, and import passwordless `agent-remote://` share URIs.",
+].join("\n");
+
+export function loadBuiltinSkillMarkdown(): string {
+  const candidates = [
+    path.resolve(import.meta.dirname, "../../docs/SKILL.md"),
+    path.resolve(import.meta.dirname, "../docs/SKILL.md"),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return fs.readFileSync(candidate, "utf8");
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return FALLBACK_SKILL_CONTENT;
+}
+
+const ManageOutputSchema = z.object({
+  text: z.string(),
+  data: z.unknown().optional(),
+  isError: z.boolean().optional(),
+});
+
+const ManageParamsSchema = z.object({
+  action: z
+    .enum([
+      "status",
+      "list_interfaces",
+      "share_uri",
+      "probe_local",
+      "probe_remote",
+      "toggle_gateway",
+      "allow_p2p_port",
+      "import_uri",
+    ])
+    .describe("Management or diagnostic action to perform"),
+  serverId: z.string().optional().describe("Remote server card ID (for probe_remote)"),
+  trustNewFingerprint: z
+    .boolean()
+    .optional()
+    .describe("Explicitly trust a changed SSH host key fingerprint (for probe_remote)"),
+  enabled: z.boolean().optional().describe("Enable or disable local gateway (for toggle_gateway)"),
+  baseIp: z.string().optional().describe("Bind IP address (for toggle_gateway)"),
+  sshPort: z.number().int().min(1).max(65535).optional().describe("SSH port (for toggle_gateway)"),
+  webPort: z.number().int().min(1).max(65535).optional().describe("Web port (for toggle_gateway)"),
+  host: z.string().optional().describe("Preferred host IP or MagicDNS name (for share_uri)"),
+  transport: z
+    .enum(["direct", "dsh-remote-p2p"])
+    .optional()
+    .describe("Share URI transport mode (for share_uri)"),
+  deviceId: z.string().optional().describe("DSH Remote device ID (for P2P share_uri)"),
+  username: z.string().optional().describe("Username to include in share URI (default admin)"),
+  uri: z.string().optional().describe("Passwordless agent-remote:// share URI (for import_uri)"),
+  name: z.string().optional().describe("Optional display name override (for import_uri)"),
+  identityPath: z
+    .string()
+    .optional()
+    .describe("Optional SSH private key path when importing with identity auth"),
+});
+
+type ManageInput = z.infer<typeof ManageParamsSchema>;
+
+function redactSnapshotForTool(snapshot: PluginStateSnapshot) {
+  return {
+    binary: snapshot.binary,
+    acpAdapterInstalled: snapshot.acpAdapterInstalled,
+    syncedEntryIds: snapshot.syncedEntryIds,
+    dshRemoteHost: snapshot.dshRemoteHost,
+    dshRemoteClient: snapshot.dshRemoteClient,
+    sandboxCapabilities: snapshot.sandboxCapabilities,
+    networkInterfaces: snapshot.networkInterfaces,
+    localServer: {
+      status: snapshot.localServer.status,
+      pid: snapshot.localServer.pid,
+      webUrl: snapshot.localServer.webUrl,
+      sshAddress: snapshot.localServer.sshAddress,
+      sshFingerprint: snapshot.localServer.sshFingerprint,
+      // Explicitly omit initialAdminPassword from model-visible tool output
+      hasInitialAdminPassword: Boolean(snapshot.localServer.initialAdminPassword),
+      error: snapshot.localServer.error,
+      agents: snapshot.localServer.agents,
+      sandboxAvailable: snapshot.localServer.sandboxAvailable,
+    },
+    remoteServers: snapshot.settings.remoteServers.map((card) => ({
+      id: card.id,
+      name: card.name,
+      enabled: card.enabled,
+      transport: card.transport ?? "direct",
+      host: card.host,
+      dshRemoteDeviceId: card.dshRemoteDeviceId,
+      dshRemoteWebPort: card.dshRemoteWebPort,
+      username: card.username,
+      authMode: card.authMode,
+      fingerprint: card.fingerprint,
+      tools: card.tools,
+      placement: card.placement,
+      agents: card.agents,
+      lastProbedAt: card.lastProbedAt,
+      lastError: card.lastError,
+      fingerprintMismatch: card.fingerprintMismatch,
+    })),
+  };
+}
+
+export function createAgentRemoteManageTool(
+  rpc: AgentRemoteRpcApi,
+): DshToolDefinition<ManageInput, { text: string; data?: unknown; isError?: boolean }> {
+  return {
+    name: AGENT_REMOTE_MANAGE_TOOL_NAME,
+    description:
+      "Passwordless diagnostic and management tool for agent-remote: query status and Tailscale/NIC IPs, build share URIs, probe local or remote nodes, toggle the local gateway or P2P port, and import passwordless agent-remote:// URIs.",
+    parameters: ManageParamsSchema,
+    output: {
+      schema: ManageOutputSchema,
+      render: (out) => out.text,
+    },
+    async execute(input: ManageInput) {
+      try {
+        switch (input.action) {
+          case "status": {
+            const snap = await rpc.getState();
+            const redacted = redactSnapshotForTool(snap);
+            return {
+              text: JSON.stringify(redacted, null, 2),
+              data: redacted,
+            };
+          }
+
+          case "list_interfaces": {
+            const snap = await rpc.getState();
+            return {
+              text: JSON.stringify(snap.networkInterfaces, null, 2),
+              data: snap.networkInterfaces,
+            };
+          }
+
+          case "share_uri": {
+            const snap = await rpc.getState();
+            const cfg = snap.settings.localServer;
+            const username = input.username?.trim() || "admin";
+            if (input.transport === "dsh-remote-p2p") {
+              const deviceId = input.deviceId?.trim();
+              if (!deviceId) {
+                return {
+                  text: "deviceId is required when generating a P2P share URI.",
+                  isError: true,
+                };
+              }
+              const uri = buildP2pShareUri({
+                deviceId,
+                webPort: cfg.webPort,
+                username,
+                fingerprint: snap.localServer.sshFingerprint,
+              });
+              return { text: uri, data: { uri } };
+            }
+
+            let targetHost = input.host?.trim();
+            if (!targetHost) {
+              if (cfg.baseIp && cfg.baseIp !== "0.0.0.0") {
+                targetHost = cfg.baseIp;
+              } else {
+                const preferred =
+                  snap.networkInterfaces.find((n) => n.kind === "tailscale") ??
+                  snap.networkInterfaces.find((n) => n.kind === "lan") ??
+                  snap.networkInterfaces.find((n) => n.kind === "wan") ??
+                  snap.networkInterfaces.find((n) => n.kind === "loopback");
+                targetHost = preferred?.address ?? "127.0.0.1";
+              }
+            }
+
+            const uri = buildDirectShareUri({
+              host: targetHost,
+              sshPort: cfg.sshPort,
+              username,
+              fingerprint: snap.localServer.sshFingerprint,
+            });
+            return { text: uri, data: { uri, host: targetHost, sshPort: cfg.sshPort } };
+          }
+
+          case "probe_local": {
+            const snap = await rpc.probeLocalAgents();
+            const redacted = redactSnapshotForTool(snap);
+            return {
+              text: JSON.stringify(
+                {
+                  agents: redacted.localServer.agents,
+                  sandboxCapabilities: redacted.sandboxCapabilities,
+                },
+                null,
+                2,
+              ),
+              data: redacted,
+            };
+          }
+
+          case "probe_remote": {
+            if (!input.serverId?.trim()) {
+              return { text: "serverId is required for probe_remote.", isError: true };
+            }
+            const snap = await rpc.probeRemoteServer(input.serverId.trim(), {
+              trustNewFingerprint: input.trustNewFingerprint,
+            });
+            const card = snap.settings.remoteServers.find(
+              (c) => c.id === input.serverId?.trim(),
+            );
+            return {
+              text: JSON.stringify(card ?? null, null, 2),
+              data: card ?? null,
+            };
+          }
+
+          case "toggle_gateway": {
+            const patch: Partial<PluginStateSnapshot["settings"]["localServer"]> = {};
+            if (input.enabled !== undefined) patch.enabled = input.enabled;
+            if (input.baseIp !== undefined) patch.baseIp = input.baseIp;
+            if (input.sshPort !== undefined) patch.sshPort = input.sshPort;
+            if (input.webPort !== undefined) patch.webPort = input.webPort;
+            const snap = await rpc.updateLocalServer(patch);
+            const redacted = redactSnapshotForTool(snap);
+            return {
+              text: JSON.stringify(redacted.localServer, null, 2),
+              data: redacted.localServer,
+            };
+          }
+
+          case "allow_p2p_port": {
+            const snap = await rpc.allowLocalPortInDshRemote();
+            return {
+              text: JSON.stringify(snap.dshRemoteHost, null, 2),
+              data: snap.dshRemoteHost,
+            };
+          }
+
+          case "import_uri": {
+            if (!input.uri?.trim()) {
+              return { text: "uri is required for import_uri.", isError: true };
+            }
+            const parsed = parseAgentRemoteShareUri(input.uri);
+            if (!parsed) {
+              return {
+                text: "Invalid agent-remote:// URI. Expected agent-remote://user@host:port?fp=... or agent-remote://p2p/<deviceId>:<webPort>?user=...",
+                isError: true,
+              };
+            }
+            const authMode = input.identityPath?.trim() ? "identity" : "password";
+            const snap = await rpc.saveRemoteServer({
+              name: input.name?.trim() || parsed.name || parsed.dshRemoteDeviceId || parsed.host,
+              enabled: true,
+              transport: parsed.transport,
+              host: parsed.host,
+              ...(parsed.port !== undefined ? { port: parsed.port } : {}),
+              ...(parsed.dshRemoteDeviceId
+                ? { dshRemoteDeviceId: parsed.dshRemoteDeviceId }
+                : {}),
+              ...(parsed.dshRemoteWebPort !== undefined
+                ? { dshRemoteWebPort: parsed.dshRemoteWebPort }
+                : {}),
+              username: parsed.username,
+              authMode,
+              ...(authMode === "identity" && input.identityPath?.trim()
+                ? { identityPath: input.identityPath.trim() }
+                : {}),
+              ...(parsed.fingerprint ? { fingerprint: parsed.fingerprint } : {}),
+              tools: parsed.tools ?? "client",
+              placement: parsed.placement ?? "outside",
+            });
+            const created = snap.settings.remoteServers.at(-1);
+            return {
+              text: JSON.stringify(
+                {
+                  imported: created,
+                  note:
+                    authMode === "password"
+                      ? "Imported without password. Enter the password in DSH Settings -> Agent Remote -> Edit server."
+                      : "Imported with SSH identity path.",
+                },
+                null,
+                2,
+              ),
+              data: created,
+            };
+          }
+        }
+      } catch (err) {
+        return {
+          text: err instanceof Error ? err.message : String(err),
+          isError: true,
+        };
+      }
+    },
+  };
+}
+
+export function registerAgentRemoteSkillAndTool(
+  ctx: DshPluginContext,
+  rpc: AgentRemoteRpcApi,
+): () => void {
+  const disposers: Array<() => void> = [];
+
+  // 1. Register built-in `/agent-remote` skill
+  const skillsSvc = readCtxService<DshSkillsService>(ctx, "skills");
+  if (skillsSvc?.registerProvider) {
+    const content = loadBuiltinSkillMarkdown();
+    const skillEntry = {
+      name: AGENT_REMOTE_SKILL_NAME,
+      description:
+        "Manage agent-remote gateways, Tailscale/NIC addresses, share links, P2P ports, and session sandboxes.",
+      modelInvocable: true,
+      userInvocable: true,
+      content,
+    };
+    const offSkill = skillsSvc.registerProvider({
+      id: `${PLUGIN_ID}#skill`,
+      name: AGENT_REMOTE_SKILL_NAME,
+      rank: AGENT_REMOTE_SKILL_RANK,
+      modelInvocable: true,
+      userInvocable: true,
+      list: () => [skillEntry],
+      get: (name: string) => (name === AGENT_REMOTE_SKILL_NAME ? skillEntry : undefined),
+      resolve: (name: string) =>
+        name === AGENT_REMOTE_SKILL_NAME ? skillEntry : undefined,
+      load: async () => [skillEntry],
+    });
+    if (typeof offSkill === "function") {
+      disposers.push(offSkill);
+    }
+  }
+
+  // 2. Register passwordless `agent_remote_manage` tool
+  const toolsSvc = readCtxService<DshToolsService>(ctx, "tools");
+  if (toolsSvc?.register) {
+    const offTool = toolsSvc.register(createAgentRemoteManageTool(rpc));
+    if (typeof offTool === "function") {
+      disposers.push(offTool);
+    }
+  }
+
+  return () => {
+    while (disposers.length > 0) {
+      const fn = disposers.pop()!;
+      try {
+        fn();
+      } catch {
+        // Ignore
+      }
+    }
+  };
+}

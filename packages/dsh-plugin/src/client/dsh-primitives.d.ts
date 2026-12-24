@@ -1,6 +1,7 @@
 declare module "@deepseek-ai/dsh-client-ui-primitives/client" {
   import type {
     ButtonHTMLAttributes,
+    ComponentType,
     ForwardRefExoticComponent,
     InputHTMLAttributes,
     JSX,
@@ -8,6 +9,7 @@ declare module "@deepseek-ai/dsh-client-ui-primitives/client" {
     ReactNode,
     ReactPortal,
     RefAttributes,
+    SVGAttributes,
   } from "react";
 
   export type ButtonVariant = "primary" | "ghost" | "outline" | "toolbar";
@@ -112,4 +114,49 @@ declare module "@deepseek-ai/dsh-client-ui-primitives/client" {
     className?: string | undefined;
     appearance?: "dot" | "step";
   }): JSX.Element;
+
+  export type MenuEntry =
+    | {
+        kind?: "item";
+        key: string;
+        label: ReactNode;
+        description?: ReactNode;
+        icon?: ReactNode;
+        checked?: boolean;
+        selected?: boolean;
+        disabled?: boolean;
+        danger?: boolean;
+        title?: string;
+        onSelect?: () => void;
+      }
+    | {
+        kind: "separator";
+        key?: string;
+      }
+    | {
+        kind: "label" | "header";
+        key?: string;
+        label: ReactNode;
+      };
+
+  export function Menu(props: {
+    trigger: ReactNode;
+    items: readonly MenuEntry[];
+    portal?: boolean;
+    side?: "top" | "bottom" | "left" | "right";
+    align?: "start" | "center" | "end";
+    className?: string;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }): JSX.Element;
+
+  export type DshIconProps = SVGAttributes<SVGSVGElement> & {
+    size?: number | string;
+  };
+
+  export const IconChevronDownOutlineRegular: ComponentType<DshIconProps>;
+  export const IconGlobeOutlineRegular: ComponentType<DshIconProps>;
+  export const IconCopyOutlineRegular: ComponentType<DshIconProps>;
+  export const IconLinkOutlineRegular: ComponentType<DshIconProps>;
+  export const IconCheckOutlineRegular: ComponentType<DshIconProps>;
 }

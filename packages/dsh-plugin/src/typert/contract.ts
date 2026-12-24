@@ -5,6 +5,60 @@ export const AgentPlacementSchema = z.enum(["outside", "inside"]);
 export const ToolsLocationSchema = z.enum(["client", "sandbox"]);
 export const RemoteAuthModeSchema = z.enum(["password", "identity"]);
 export const RemoteTransportModeSchema = z.enum(["direct", "dsh-remote-p2p"]);
+export const SandboxNetworkModeSchema = z.enum(["public-only", "none"]);
+export const NetworkInterfaceKindSchema = z.enum([
+  "loopback",
+  "any",
+  "tailscale",
+  "lan",
+  "wan",
+  "other",
+]);
+
+export const NetworkInterfaceOptionSchema = z.strictObject({
+  address: z.string(),
+  label: z.string(),
+  interfaceName: z.string(),
+  kind: NetworkInterfaceKindSchema,
+  dnsName: z.string().optional(),
+});
+
+export const SandboxCapabilitiesSummarySchema = z.strictObject({
+  canEnforceNoneNetwork: z.boolean(),
+  canEnforcePublicOnlyNetwork: z.boolean().optional(),
+  backends: z.array(z.strictObject({ backend: z.string() })).optional(),
+  publicOnlyUnavailableReason: z.string().nullable().optional(),
+});
+
+export const SessionSandboxAuditEventSchema = z.strictObject({
+  id: z.string(),
+  timestamp: z.string(),
+  tool: z.string(),
+  summary: z.string(),
+  durationMs: z.number(),
+  status: z.enum(["ok", "error", "denied"]),
+});
+
+export const SessionSandboxStateSchema = z.strictObject({
+  sessionId: z.string(),
+  enabled: z.boolean(),
+  networkMode: SandboxNetworkModeSchema,
+  effectiveNetworkMode: SandboxNetworkModeSchema,
+  workspacePath: z.string().nullable(),
+  workerStatus: z.enum(["idle", "starting", "running", "error"]),
+  workerError: z.string().nullable(),
+  backend: z.string().nullable(),
+  canEnforceNoneNetwork: z.boolean(),
+  canEnforcePublicOnlyNetwork: z.boolean(),
+  publicOnlyUnavailableReason: z.string().nullable(),
+  auditEvents: z.array(SessionSandboxAuditEventSchema),
+  updatedAt: z.string(),
+});
+
+export const UpdateSessionSandboxInputSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  networkMode: SandboxNetworkModeSchema.optional(),
+});
 
 export const DshRemoteHostStatusSchema = z.strictObject({
   installed: z.boolean(),
@@ -135,6 +189,8 @@ export const PluginStateSnapshotSchema = z.strictObject({
   syncedEntryIds: z.array(z.string()),
   dshRemoteHost: DshRemoteHostStatusSchema,
   dshRemoteClient: DshRemoteClientStatusSchema,
+  networkInterfaces: z.array(NetworkInterfaceOptionSchema),
+  sandboxCapabilities: SandboxCapabilitiesSummarySchema,
 });
 
 export const ProbeRemoteOptionsSchema = z
@@ -266,6 +322,25 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
     "listDshRemoteDevices",
     [],
     z.array(DshRemoteDeviceInfoSchema),
+  ),
+  defineDirectInvocation("installAcpAdapter", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "getSessionSandbox",
+    [{ name: "sessionId", schema: z.string() }],
+    SessionSandboxStateSchema,
+  ),
+  defineDirectInvocation(
+    "setSessionSandbox",
+    [
+      { name: "sessionId", schema: z.string() },
+      { name: "patch", schema: UpdateSessionSandboxInputSchema },
+    ],
+    SessionSandboxStateSchema,
+  ),
+  defineDirectInvocation(
+    "clearSessionSandboxAudit",
+    [{ name: "sessionId", schema: z.string() }],
+    SessionSandboxStateSchema,
   ),
 ]);
 

@@ -2,6 +2,54 @@ export type AgentPlacement = "outside" | "inside";
 export type ToolsLocation = "client" | "sandbox";
 export type RemoteAuthMode = "password" | "identity";
 export type RemoteTransportMode = "direct" | "dsh-remote-p2p";
+export type SandboxNetworkMode = "public-only" | "none";
+export type NetworkInterfaceKind =
+  | "loopback"
+  | "any"
+  | "tailscale"
+  | "lan"
+  | "wan"
+  | "other";
+
+export interface NetworkInterfaceOption {
+  address: string;
+  label: string;
+  interfaceName: string;
+  kind: NetworkInterfaceKind;
+  dnsName?: string;
+}
+
+export type SessionSandboxAuditStatus = "ok" | "error" | "denied";
+
+export interface SessionSandboxAuditEvent {
+  id: string;
+  timestamp: string;
+  tool: string;
+  summary: string;
+  durationMs: number;
+  status: SessionSandboxAuditStatus;
+}
+
+export interface SessionSandboxState {
+  sessionId: string;
+  enabled: boolean;
+  networkMode: SandboxNetworkMode;
+  effectiveNetworkMode: SandboxNetworkMode;
+  workspacePath: string | null;
+  workerStatus: "idle" | "starting" | "running" | "error";
+  workerError: string | null;
+  backend: string | null;
+  canEnforceNoneNetwork: boolean;
+  canEnforcePublicOnlyNetwork: boolean;
+  publicOnlyUnavailableReason: string | null;
+  auditEvents: SessionSandboxAuditEvent[];
+  updatedAt: string;
+}
+
+export interface UpdateSessionSandboxInput {
+  enabled?: boolean;
+  networkMode?: SandboxNetworkMode;
+}
 
 export interface DshRemoteHostStatus {
   installed: boolean;
@@ -72,6 +120,7 @@ export interface ProbedAgentInfo {
 
 export interface SandboxCapabilitiesSummary {
   canEnforceNoneNetwork: boolean;
+  canEnforcePublicOnlyNetwork?: boolean;
   backends?: Array<{ backend: string }>;
   publicOnlyUnavailableReason?: string | null;
 }
@@ -156,6 +205,8 @@ export interface PluginStateSnapshot {
   syncedEntryIds: string[];
   dshRemoteHost: DshRemoteHostStatus;
   dshRemoteClient: DshRemoteClientStatus;
+  networkInterfaces: NetworkInterfaceOption[];
+  sandboxCapabilities: SandboxCapabilitiesSummary;
 }
 
 export interface AgentRemoteRpcApi {
@@ -173,6 +224,13 @@ export interface AgentRemoteRpcApi {
   ): Promise<PluginStateSnapshot>;
   allowLocalPortInDshRemote(): Promise<PluginStateSnapshot>;
   listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]>;
+  installAcpAdapter(): Promise<PluginStateSnapshot>;
+  getSessionSandbox(sessionId: string): Promise<SessionSandboxState>;
+  setSessionSandbox(
+    sessionId: string,
+    patch: UpdateSessionSandboxInput,
+  ): Promise<SessionSandboxState>;
+  clearSessionSandboxAudit(sessionId: string): Promise<SessionSandboxState>;
 }
 
 export interface DshSettingsScope {
@@ -315,6 +373,79 @@ export interface DshTypertService {
   local?: { get?(endpoint: string): unknown };
 }
 
+export interface DshPluginManagerService {
+  installBundle?(spec: string): Promise<unknown> | unknown;
+}
+
+export interface DshToolOutputDefinition<TOutput = { text: string; isError?: boolean }> {
+  schema: unknown;
+  render(output: TOutput): string | ContentBlock[];
+}
+
+export interface DshToolExecuteContext {
+  signal?: AbortSignal;
+  sessionId?: string;
+}
+
+export interface DshToolDefinition<TInput = Record<string, unknown>, TOutput = { text: string; isError?: boolean }> {
+  name: string;
+  description: string;
+  parameters: unknown;
+  output: DshToolOutputDefinition<TOutput>;
+  execute(
+    input: TInput,
+    context?: DshToolExecuteContext,
+  ): Promise<TOutput> | TOutput;
+}
+
+export interface DshToolsService {
+  register(definition: DshToolDefinition<any, any>): (() => void) | void;
+  restrict?(rule: {
+    deny?: readonly string[];
+    allow?: readonly string[];
+  }): (() => void) | void;
+}
+
+export interface DshSystemPromptService {
+  context?(entry: unknown): (() => void) | void;
+}
+
+export interface DshAgentContextLike {
+  tools?: DshToolsService;
+  systemPrompt?: DshSystemPromptService;
+  get?(name: string): unknown;
+  on?(
+    event: string,
+    listener: (...args: unknown[]) => unknown,
+  ): (() => void) | void;
+}
+
+export interface DshAgentLike {
+  session: {
+    id: string;
+    header?: {
+      cwd?: string;
+    };
+  };
+  ctx: DshAgentContextLike;
+}
+
+export interface DshAgentsService {
+  list?(): Iterable<DshAgentLike> | DshAgentLike[];
+}
+
+export interface DshWorkingDirectoryService {
+  get?(session: unknown): string | undefined;
+}
+
+export interface DshCommandsService {
+  register?(command: Record<string, unknown>): (() => void) | void;
+}
+
+export interface DshSkillsService {
+  registerProvider?(provider: Record<string, unknown>): (() => void) | void;
+}
+
 export interface DshPluginContext {
   settings?: DshSettingsService;
   configEditor?: DshConfigEditorService;
@@ -322,6 +453,12 @@ export interface DshPluginContext {
   subagents?: DshSubagentsService;
   subprocess?: DshSubprocessService;
   typert?: DshTypertService;
+  pluginManager?: DshPluginManagerService;
+  tools?: DshToolsService;
+  agents?: DshAgentsService;
+  workingDirectory?: DshWorkingDirectoryService;
+  commands?: DshCommandsService;
+  skills?: DshSkillsService;
   agentRemote?: AgentRemoteRpcApi & {
     typertRemote?: Readonly<{
       service: AgentRemoteRpcApi;

@@ -18,6 +18,12 @@ import {
 } from "./host/binary-manager.ts";
 import { LocalServerManager } from "./host/local-server.ts";
 import {
+  detectNetworkInterfaces,
+  isPrivateLanIp,
+  isTailscaleIp,
+  parseTailscaleStatusJson,
+} from "./host/network-interfaces.ts";
+import {
   DshRemoteP2pBridgeManager,
   allowLocalPortInDshRemoteConfig,
   findDshRemoteConfigEntry,
@@ -36,6 +42,31 @@ import {
   unsetCredentialSecret,
 } from "./host/remote-servers.ts";
 import {
+  HOST_UNSANDBOXED_TOOLS,
+  SANDBOX_TOOL_NAMES,
+  SessionSandboxController,
+  getSessionSandboxesFilePath,
+  spawnNdjsonSandboxWorker,
+  type SandboxWorkerFactory,
+  type SandboxWorkerHandle,
+} from "./host/session-sandbox.ts";
+import {
+  AGENT_REMOTE_MANAGE_TOOL_NAME,
+  AGENT_REMOTE_SKILL_NAME,
+  AGENT_REMOTE_SKILL_RANK,
+  createAgentRemoteManageTool,
+  loadBuiltinSkillMarkdown,
+  registerAgentRemoteSkillAndTool,
+} from "./host/skill.ts";
+import {
+  buildDirectShareUri,
+  buildP2pShareUri,
+  isAgentRemoteShareUri,
+  parseAgentRemoteShareUri,
+  type ParsedShareUri,
+} from "./shared/share-uri.ts";
+import {
+  ACP_ADAPTER_PACKAGE,
   DEFAULT_BINARY_VERSION,
   DEFAULT_LOCAL_SERVER_CONFIG,
   DEFAULT_RELEASE_BASE_URL,
@@ -45,12 +76,16 @@ import {
   type AgentRemoteRpcApi,
   type DshCredentialsService,
   type DshPluginContext,
+  type DshPluginManagerService,
   type DshTypertService,
   type LocalServerConfig,
+  type NetworkInterfaceOption,
   type PluginSettingsState,
   type PluginStateSnapshot,
   type RemoteServerCard,
   type RemoteServerInput,
+  type SandboxCapabilitiesSummary,
+  type UpdateSessionSandboxInput,
 } from "./shared/types.ts";
 import {
   PluginSettingsStateSchema,
@@ -62,18 +97,28 @@ import {
 export * from "./shared/types.ts";
 export {
   ACP_CATALOG_ID_BY_AGENT_ID,
+  AGENT_REMOTE_MANAGE_TOOL_NAME,
+  AGENT_REMOTE_SKILL_NAME,
+  AGENT_REMOTE_SKILL_RANK,
   AcpAdapterSynchronizer,
   BinaryManager,
   DshRemoteP2pBridgeManager,
+  HOST_UNSANDBOXED_TOOLS,
   LocalServerManager,
   PluginSettingsStateSchema,
   RemoteServersManager,
+  SANDBOX_TOOL_NAMES,
+  SessionSandboxController,
   TYPERT,
   TYPERT_INVOCATIONS,
   TYPERT_REMOTE,
   allowLocalPortInDshRemoteConfig,
+  buildDirectShareUri,
   buildManagedAcpEntries,
+  buildP2pShareUri,
+  createAgentRemoteManageTool,
   detectAcpAdapterInstalled,
+  detectNetworkInterfaces,
   findAcpAdapterConfigEntry,
   findDshRemoteConfigEntry,
   formatAcpEntryId,
@@ -82,16 +127,28 @@ export {
   getDshRemoteClientStatus,
   getDshRemoteHostStatus,
   getRemotePasswordCredentialKey,
+  getSessionSandboxesFilePath,
+  isAgentRemoteShareUri,
+  isPrivateLanIp,
+  isTailscaleIp,
   listDshRemoteDevices,
+  loadBuiltinSkillMarkdown,
   mapPlatformAssetName,
+  parseAgentRemoteShareUri,
   parseFingerprintMismatch,
   parseSha256Sums,
+  parseTailscaleStatusJson,
+  registerAgentRemoteSkillAndTool,
   resolveAcpCatalogId,
   resolveCredentialSecret,
   resolveDshHome,
   resolveRemoteEffectivePlacement,
   sanitizeCardForStorage,
+  spawnNdjsonSandboxWorker,
   unsetCredentialSecret,
+  type ParsedShareUri,
+  type SandboxWorkerFactory,
+  type SandboxWorkerHandle,
 };
 
 export const DSH_PLUGIN_PACKAGE = PLUGIN_ID;
@@ -112,6 +169,9 @@ export interface AgentRemotePluginOptions {
   env?: NodeJS.ProcessEnv;
   initialConfig?: Partial<PluginSettingsState>;
   autoStart?: boolean;
+  sandboxWorkerFactory?: SandboxWorkerFactory;
+  sandboxCapabilitiesOverride?: SandboxCapabilitiesSummary;
+  detectNetworkInterfacesFn?: () => Promise<NetworkInterfaceOption[]>;
 }
 
 export interface AgentRemotePluginController {
@@ -121,6 +181,7 @@ export interface AgentRemotePluginController {
   readonly remoteServersManager: RemoteServersManager;
   readonly p2pBridgeManager: DshRemoteP2pBridgeManager;
   readonly acpSync: AcpAdapterSynchronizer;
+  readonly sessionSandbox: SessionSandboxController;
   readonly settingsFilePath: string;
   init(): Promise<PluginStateSnapshot>;
   syncNow(): Promise<PluginStateSnapshot>;
@@ -243,6 +304,32 @@ export async function createAgentRemotePlugin(
 
   const acpSync = new AcpAdapterSynchronizer(ctx);
   const p2pBridgeManager = new DshRemoteP2pBridgeManager(ctx);
+  let cachedNetworkInterfaces: NetworkInterfaceOption[] = [
+    { address: "127.0.0.1", label: "127.0.0.1", interfaceName: "lo", kind: "loopback" },
+    { address: "0.0.0.0", label: "0.0.0.0", interfaceName: "any", kind: "any" },
+  ];
+
+  const refreshNetworkInterfaces = async (): Promise<NetworkInterfaceOption[]> => {
+    try {
+      const fn = options.detectNetworkInterfacesFn ?? detectNetworkInterfaces;
+      cachedNetworkInterfaces = await fn();
+    } catch {
+      // Keep last known interfaces
+    }
+    return cachedNetworkInterfaces;
+  };
+
+  const getSandboxCapabilities = (): SandboxCapabilitiesSummary =>
+    options.sandboxCapabilitiesOverride ?? localServerManager.getSandboxCapabilities();
+
+  const sessionSandbox = new SessionSandboxController({
+    ctx,
+    dshHome,
+    ensureBinary: () => binaryManager.ensureBinary(),
+    getCapabilities: getSandboxCapabilities,
+    workerFactory: options.sandboxWorkerFactory,
+  });
+  sessionSandbox.init();
 
   const persistSettings = async () => {
     settings = {
@@ -309,10 +396,13 @@ export async function createAgentRemotePlugin(
     syncedEntryIds: acpSync.getSyncedEntryIds(),
     dshRemoteHost: getDshRemoteHostStatus(ctx, localServerManager.getConfig().webPort),
     dshRemoteClient: getDshRemoteClientStatus(ctx),
+    networkInterfaces: cachedNetworkInterfaces.map((n) => ({ ...n })),
+    sandboxCapabilities: getSandboxCapabilities(),
   });
 
   const rpc: AgentRemoteRpcApi = {
     async getState() {
+      await refreshNetworkInterfaces();
       return getSnapshot();
     },
 
@@ -377,7 +467,36 @@ export async function createAgentRemotePlugin(
     async listDshRemoteDevices() {
       return await listDshRemoteDevices(ctx);
     },
+
+    async installAcpAdapter() {
+      const pluginManager = readCtxService<DshPluginManagerService>(
+        ctx,
+        "pluginManager",
+      );
+      if (!pluginManager?.installBundle) {
+        throw new Error(
+          `pluginManager.installBundle is unavailable; run "dsh plugin add ${ACP_ADAPTER_PACKAGE}" manually.`,
+        );
+      }
+      await pluginManager.installBundle(ACP_ADAPTER_PACKAGE);
+      await syncAcp();
+      return getSnapshot();
+    },
+
+    async getSessionSandbox(sessionId: string) {
+      return sessionSandbox.getState(sessionId);
+    },
+
+    async setSessionSandbox(sessionId: string, patch: UpdateSessionSandboxInput) {
+      return await sessionSandbox.setState(sessionId, patch);
+    },
+
+    async clearSessionSandboxAudit(sessionId: string) {
+      return sessionSandbox.clearAudit(sessionId);
+    },
   };
+
+  const disposeSkillAndTool = registerAgentRemoteSkillAndTool(ctx, rpc);
 
   // Expose Cordis service `agentRemote` for `@deepseek-ai/dsh-typert-loader`
   const serviceWithTypert = Object.assign(rpc, {
@@ -460,6 +579,12 @@ export async function createAgentRemotePlugin(
         // Ignore
       }
     }
+    try {
+      disposeSkillAndTool();
+    } catch {
+      // Ignore
+    }
+    await sessionSandbox.dispose();
     acpSync.dispose();
     await p2pBridgeManager.dispose();
     await localServerManager.dispose();
@@ -475,6 +600,7 @@ export async function createAgentRemotePlugin(
   }
 
   const init = async (): Promise<PluginStateSnapshot> => {
+    await refreshNetworkInterfaces();
     await p2pBridgeManager.syncCards(remoteServersManager.listCards()).catch(() => {});
     await remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
 
@@ -514,6 +640,7 @@ export async function createAgentRemotePlugin(
     remoteServersManager,
     p2pBridgeManager,
     acpSync,
+    sessionSandbox,
     settingsFilePath,
     init,
     syncNow: async () => {

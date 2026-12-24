@@ -7,6 +7,8 @@ import {
   type LocalServerConfig,
   type PluginStateSnapshot,
   type RemoteServerInput,
+  type SessionSandboxState,
+  type UpdateSessionSandboxInput,
 } from "../shared/types.ts";
 import {
   TYPERT_REMOTE,
@@ -18,6 +20,13 @@ import {
   LOCALE_BUNDLES,
   getLocaleBundle,
 } from "./i18n.ts";
+import {
+  SANDBOX_SIDEBAR_TAB_KIND,
+  SandboxPill,
+  ShieldIcon,
+  type DshSidebarRightServiceLike,
+} from "./sandbox-pill.tsx";
+import { SandboxSidebarPanel } from "./sandbox-sidebar.tsx";
 import {
   AgentRemoteSettingsPage,
   type AgentRemoteSettingsPageProps,
@@ -56,6 +65,10 @@ export interface DshClientRemoteService {
   [key: string]: unknown;
 }
 
+export interface DshSidebarRightTabsServiceLike {
+  register?(tab: Record<string, unknown>): (() => void) | void;
+}
+
 export interface DshClientSlotsService {
   inject(
     slotName: string,
@@ -63,7 +76,7 @@ export interface DshClientSlotsService {
   ): (() => void) | void;
   register(
     options: Record<string, unknown>,
-    component: React.ComponentType<SlotViewProps>,
+    component: React.ComponentType<any>,
   ): (() => void) | void;
 }
 
@@ -71,6 +84,8 @@ export interface DshClientContext {
   locale?: DshClientLocaleService;
   remote?: DshClientRemoteService;
   slots?: DshClientSlotsService;
+  sidebarRight?: DshSidebarRightServiceLike;
+  sidebarRightTabs?: DshSidebarRightTabsServiceLike;
   get?(name: string): unknown;
   /** Real Cordis `ctx.effect(setup)`: runs `setup()` immediately and invokes returned disposer on unload. */
   effect?(setup: () => (() => void | Promise<void>) | void): void;
@@ -78,6 +93,9 @@ export interface DshClientContext {
 
 export interface SlotViewProps extends Partial<AgentRemoteSettingsPageProps> {
   view?: "summary" | "page";
+  sessionId?: string;
+  tab?: { kind?: string; sessionId?: string };
+  kind?: string;
 }
 
 export const name = PLUGIN_ID;
@@ -137,6 +155,21 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
     async listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]> {
       return unwrapRemoteResult(await raw.listDshRemoteDevices());
     },
+    async installAcpAdapter(): Promise<PluginStateSnapshot> {
+      return unwrapRemoteResult(await raw.installAcpAdapter());
+    },
+    async getSessionSandbox(sessionId: string): Promise<SessionSandboxState> {
+      return unwrapRemoteResult(await raw.getSessionSandbox(sessionId));
+    },
+    async setSessionSandbox(
+      sessionId: string,
+      patch: UpdateSessionSandboxInput,
+    ): Promise<SessionSandboxState> {
+      return unwrapRemoteResult(await raw.setSessionSandbox(sessionId, patch));
+    },
+    async clearSessionSandboxAudit(sessionId: string): Promise<SessionSandboxState> {
+      return unwrapRemoteResult(await raw.clearSessionSandboxAudit(sessionId));
+    },
   };
 }
 
@@ -154,6 +187,45 @@ function resolveRemoteApi(ctx: DshClientContext): AgentRemoteRpcApi | null {
   }
   if (!raw) return null;
   return wrapRemoteNamespace(raw);
+}
+
+function readOptionalClientService<T>(
+  ctx: DshClientContext,
+  key: string,
+): T | undefined {
+  if (typeof ctx.get === "function") {
+    const val = ctx.get(key) as T | undefined;
+    if (val !== undefined) return val;
+  }
+  if (Object.prototype.hasOwnProperty.call(ctx, key)) {
+    return (ctx as Record<string, unknown>)[key] as T | undefined;
+  }
+  return undefined;
+}
+
+function useActiveLocale(ctx: DshClientContext, override?: string): string {
+  const [activeLocale, setActiveLocale] = React.useState<string>(() =>
+    override ?? readActiveLocale(ctx),
+  );
+
+  React.useEffect(() => {
+    if (override) {
+      setActiveLocale(override);
+      return;
+    }
+    setActiveLocale(readActiveLocale(ctx));
+    if (typeof ctx.locale?.subscribe !== "function") {
+      return;
+    }
+    const unsub = ctx.locale.subscribe(() => {
+      setActiveLocale(readActiveLocale(ctx));
+    });
+    return () => {
+      if (typeof unsub === "function") unsub();
+    };
+  }, [ctx, override]);
+
+  return activeLocale;
 }
 
 export async function apply(
@@ -177,26 +249,7 @@ export async function apply(
   }
 
   const SlotComponent = (props: SlotViewProps) => {
-    const [activeLocale, setActiveLocale] = React.useState<string>(() =>
-      props.locale ?? readActiveLocale(ctx),
-    );
-
-    React.useEffect(() => {
-      if (props.locale) {
-        setActiveLocale(props.locale);
-        return;
-      }
-      setActiveLocale(readActiveLocale(ctx));
-      if (typeof ctx.locale?.subscribe !== "function") {
-        return;
-      }
-      const unsub = ctx.locale.subscribe(() => {
-        setActiveLocale(readActiveLocale(ctx));
-      });
-      return () => {
-        if (typeof unsub === "function") unsub();
-      };
-    }, [props.locale]);
+    const activeLocale = useActiveLocale(ctx, props.locale);
 
     const api = React.useMemo(
       () => props.api ?? resolveRemoteApi(ctx),
@@ -229,6 +282,76 @@ export async function apply(
     });
   };
 
+  const SandboxPillSlot = (props: SlotViewProps) => {
+    const activeLocale = useActiveLocale(ctx, props.locale);
+    const api = React.useMemo(
+      () => props.api ?? resolveRemoteApi(ctx),
+      [props.api],
+    );
+    const sidebarRight = readOptionalClientService<DshSidebarRightServiceLike>(
+      ctx,
+      "sidebarRight",
+    );
+    if (!api) return null;
+    return React.createElement(SandboxPill, {
+      api,
+      sessionId: props.sessionId,
+      locale: activeLocale,
+      sidebarRight,
+    });
+  };
+
+  const SandboxSidebarTabSlot = (props: SlotViewProps) => {
+    const tabKind = props.tab?.kind ?? props.kind;
+    if (tabKind && tabKind !== SANDBOX_SIDEBAR_TAB_KIND) {
+      return null;
+    }
+    const activeLocale = useActiveLocale(ctx, props.locale);
+    const api = React.useMemo(
+      () => props.api ?? resolveRemoteApi(ctx),
+      [props.api],
+    );
+    if (!api) {
+      return React.createElement(
+        "div",
+        { "data-testid": "sandbox-sidebar-no-rpc" },
+        "Agent Remote host RPC is unavailable.",
+      );
+    }
+    return React.createElement(SandboxSidebarPanel, {
+      api,
+      sessionId: props.sessionId ?? props.tab?.sessionId,
+      locale: activeLocale,
+    });
+  };
+
+  const sidebarRightTabs = readOptionalClientService<DshSidebarRightTabsServiceLike>(
+    ctx,
+    "sidebarRightTabs",
+  );
+  if (typeof sidebarRightTabs?.register === "function") {
+    const disposeTab = sidebarRightTabs.register({
+      id: `${PLUGIN_ID}#sandbox`,
+      kind: SANDBOX_SIDEBAR_TAB_KIND,
+      multiple: false,
+      priority: "builtin",
+      title: () => getLocaleBundle(readActiveLocale(ctx)).sandbox.panelTitle,
+      guide: [
+        {
+          id: "sandbox",
+          order: 30,
+          title: () => getLocaleBundle(readActiveLocale(ctx)).sandbox.guideTitle,
+          description: () =>
+            getLocaleBundle(readActiveLocale(ctx)).sandbox.guideDescription,
+          icon: () => React.createElement(ShieldIcon, { size: 16 }),
+        },
+      ],
+    });
+    if (typeof disposeTab === "function") {
+      disposers.push(disposeTab);
+    }
+  }
+
   if (ctx.slots) {
     const disposeBundleConfig = ctx.slots.inject("plugins.bundle.config", () =>
       ctx.slots!.register(
@@ -241,6 +364,33 @@ export async function apply(
     );
     if (typeof disposeBundleConfig === "function") {
       disposers.push(disposeBundleConfig);
+    }
+
+    const disposeInputLeft = ctx.slots.inject("conversation.input.left", () =>
+      ctx.slots!.register(
+        {
+          name: "conversation.input.left",
+          key: `${PLUGIN_ID}#sandbox-pill`,
+        },
+        SandboxPillSlot,
+      ),
+    );
+    if (typeof disposeInputLeft === "function") {
+      disposers.push(disposeInputLeft);
+    }
+
+    const disposeSidebarTab = ctx.slots.inject("sidebar.right.pane.tab", () =>
+      ctx.slots!.register(
+        {
+          name: "sidebar.right.pane.tab",
+          key: `${PLUGIN_ID}#sandbox-tab`,
+          kind: SANDBOX_SIDEBAR_TAB_KIND,
+        },
+        SandboxSidebarTabSlot,
+      ),
+    );
+    if (typeof disposeSidebarTab === "function") {
+      disposers.push(disposeSidebarTab);
     }
   }
 
@@ -277,6 +427,9 @@ export {
   AgentRemoteSettingsPage,
   FLAT_LOCALE_BUNDLES,
   LOCALE_BUNDLES,
+  SANDBOX_SIDEBAR_TAB_KIND,
+  SandboxPill,
+  SandboxSidebarPanel,
   TYPERT_REMOTE,
   getLocaleBundle,
 };

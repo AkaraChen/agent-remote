@@ -18,6 +18,8 @@ import type {
   DshRemoteDeviceInfo,
   PluginStateSnapshot,
   RemoteServerInput,
+  SessionSandboxState,
+  UpdateSessionSandboxInput,
 } from "../src/shared/types.ts";
 import type { RemoteResult } from "../src/typert/contract.ts";
 
@@ -240,6 +242,83 @@ function createMockDshPrimitives() {
     });
   }
 
+  function Menu({
+    trigger,
+    items,
+  }: {
+    trigger: React.ReactNode;
+    items: readonly {
+      kind?: string;
+      key?: string;
+      label?: React.ReactNode;
+      description?: React.ReactNode;
+      disabled?: boolean;
+      title?: string;
+      onSelect?: () => void;
+    }[];
+  }) {
+    const [open, setOpen] = React.useState(false);
+    return React.createElement(
+      "div",
+      { "data-dsh-primitive": "Menu", "data-open": open ? "true" : "false" },
+      React.createElement(
+        "span",
+        {
+          "data-testid": "mock-menu-trigger-wrap",
+          onClick: () => setOpen((prev) => !prev),
+        },
+        trigger,
+      ),
+      open
+        ? React.createElement(
+            "div",
+            { role: "menu", "data-testid": "mock-menu-content" },
+            items.map((item, idx) => {
+              if (item.kind === "separator") {
+                return React.createElement("hr", { key: item.key ?? `sep-${idx}` });
+              }
+              if (item.kind === "label" || item.kind === "header") {
+                return React.createElement(
+                  "div",
+                  { key: item.key ?? `lbl-${idx}`, "data-menu-label": "true" },
+                  item.label,
+                );
+              }
+              return React.createElement(
+                "button",
+                {
+                  key: item.key ?? `item-${idx}`,
+                  type: "button",
+                  role: "menuitem",
+                  "data-menu-key": item.key,
+                  disabled: item.disabled,
+                  title: item.title,
+                  onClick: () => {
+                    if (item.disabled) return;
+                    item.onSelect?.();
+                    setOpen(false);
+                  },
+                },
+                item.label,
+                item.description
+                  ? React.createElement("span", { "data-menu-desc": "true" }, item.description)
+                  : null,
+              );
+            }),
+          )
+        : null,
+    );
+  }
+
+  const makeMockIcon = (iconName: string) =>
+    function MockIcon({ size = 14 }: { size?: number | string }) {
+      return React.createElement("svg", {
+        "data-dsh-icon": iconName,
+        width: size,
+        height: size,
+      });
+    };
+
   return {
     Button,
     Switch,
@@ -248,6 +327,12 @@ function createMockDshPrimitives() {
     Tag,
     Modal,
     StateDot,
+    Menu,
+    IconChevronDownOutlineRegular: makeMockIcon("ChevronDown"),
+    IconGlobeOutlineRegular: makeMockIcon("Globe"),
+    IconCopyOutlineRegular: makeMockIcon("Copy"),
+    IconLinkOutlineRegular: makeMockIcon("Link"),
+    IconCheckOutlineRegular: makeMockIcon("Check"),
   };
 }
 
@@ -279,6 +364,43 @@ function ok<T>(value: T): RemoteResult<T> {
 function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
   let state: PluginStateSnapshot = structuredClone(initial);
   const calls: string[] = [];
+  const sessionSandboxes = new Map<string, SessionSandboxState>();
+
+  const getOrCreateSandbox = (sessionId: string): SessionSandboxState => {
+    let s = sessionSandboxes.get(sessionId);
+    if (!s) {
+      s = {
+        sessionId,
+        enabled: false,
+        networkMode: "none",
+        effectiveNetworkMode: "none",
+        workspacePath: "/workspace/demo",
+        workerStatus: "idle",
+        workerError: null,
+        backend: "bubblewrap",
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: Boolean(
+          state.sandboxCapabilities?.canEnforcePublicOnlyNetwork,
+        ),
+        publicOnlyUnavailableReason:
+          state.sandboxCapabilities?.publicOnlyUnavailableReason ??
+          "slirp4netns is required",
+        auditEvents: [
+          {
+            id: "ev-1",
+            timestamp: new Date().toISOString(),
+            tool: "sandbox_bash",
+            summary: "ls -la",
+            durationMs: 14,
+            status: "ok",
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+      sessionSandboxes.set(sessionId, s);
+    }
+    return s;
+  };
 
   const namespace = {
     async getState(): Promise<RemoteResult<PluginStateSnapshot>> {
@@ -347,6 +469,7 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
           : {}),
         username: input.username,
         authMode: input.authMode,
+        ...(input.fingerprint ? { fingerprint: input.fingerprint } : {}),
         tools: input.tools,
         placement: input.placement,
         agents: [],
@@ -433,6 +556,54 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
           allowedPorts: [3000, 3100],
         },
       ]);
+    },
+    async installAcpAdapter(): Promise<RemoteResult<PluginStateSnapshot>> {
+      calls.push("installAcpAdapter");
+      state = {
+        ...state,
+        acpAdapterInstalled: true,
+      };
+      return ok(structuredClone(state));
+    },
+    async getSessionSandbox(
+      sessionId: string,
+    ): Promise<RemoteResult<SessionSandboxState>> {
+      calls.push(`getSessionSandbox:${sessionId}`);
+      return ok(structuredClone(getOrCreateSandbox(sessionId)));
+    },
+    async setSessionSandbox(
+      sessionId: string,
+      patch: UpdateSessionSandboxInput,
+    ): Promise<RemoteResult<SessionSandboxState>> {
+      calls.push(`setSessionSandbox:${sessionId}:${JSON.stringify(patch)}`);
+      const cur = getOrCreateSandbox(sessionId);
+      const nextMode = patch.networkMode ?? cur.networkMode;
+      const effectiveMode =
+        nextMode === "public-only" && !cur.canEnforcePublicOnlyNetwork
+          ? "none"
+          : nextMode;
+      const next: SessionSandboxState = {
+        ...cur,
+        enabled: patch.enabled ?? cur.enabled,
+        networkMode: nextMode,
+        effectiveNetworkMode: effectiveMode,
+        updatedAt: new Date().toISOString(),
+      };
+      sessionSandboxes.set(sessionId, next);
+      return ok(structuredClone(next));
+    },
+    async clearSessionSandboxAudit(
+      sessionId: string,
+    ): Promise<RemoteResult<SessionSandboxState>> {
+      calls.push(`clearSessionSandboxAudit:${sessionId}`);
+      const cur = getOrCreateSandbox(sessionId);
+      const next: SessionSandboxState = {
+        ...cur,
+        auditEvents: [],
+        updatedAt: new Date().toISOString(),
+      };
+      sessionSandboxes.set(sessionId, next);
+      return ok(structuredClone(next));
     },
   };
 
@@ -633,7 +804,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           pid: null,
           webUrl: null,
           sshAddress: null,
-          sshFingerprint: null,
+          sshFingerprint: "SHA256:localgatewayfp",
           initialAdminPassword: "secret-first-password",
           error: null,
           agents: [
@@ -655,6 +826,39 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         },
         dshRemoteClient: {
           available: true,
+        },
+        networkInterfaces: [
+          {
+            address: "127.0.0.1",
+            label: "127.0.0.1",
+            interfaceName: "lo",
+            kind: "loopback",
+          },
+          {
+            address: "0.0.0.0",
+            label: "0.0.0.0",
+            interfaceName: "any",
+            kind: "any",
+          },
+          {
+            address: "100.100.10.20",
+            label: "Tailscale (100.100.10.20 · my-box.ts.net)",
+            interfaceName: "tailscale0",
+            kind: "tailscale",
+            dnsName: "my-box.ts.net",
+          },
+          {
+            address: "192.168.1.88",
+            label: "eth0 (192.168.1.88)",
+            interfaceName: "eth0",
+            kind: "lan",
+          },
+        ],
+        sandboxCapabilities: {
+          canEnforceNoneNetwork: true,
+          canEnforcePublicOnlyNetwork: false,
+          backends: [{ backend: "bubblewrap" }],
+          publicOnlyUnavailableReason: "slirp4netns is required",
         },
       });
 
@@ -681,7 +885,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-plugin-agent-remote");
-            expect(descriptor.descriptors.length).toBe(11);
+            expect(descriptor.descriptors.length).toBe(15);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -708,9 +912,44 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         },
       );
 
+      const openedSidebarTabs: string[] = [];
+      const registeredSidebarTabs: Array<Record<string, unknown>> = [];
+      const copiedClipboard: string[] = [];
+      let clipboardReadValue = "";
+      Object.defineProperty(domWindow!.navigator, "clipboard", {
+        configurable: true,
+        value: {
+          async writeText(text: string) {
+            copiedClipboard.push(text);
+          },
+          async readText() {
+            return clipboardReadValue;
+          },
+        },
+      });
+
       const applyCleanup = await loadedModule!.apply({
         get(name: string) {
-          return name === "remote.agentRemote" ? remoteNamespaceService : undefined;
+          if (name === "remote.agentRemote") return remoteNamespaceService;
+          if (name === "sidebarRight") {
+            return {
+              openTab(kind: string) {
+                openedSidebarTabs.push(kind);
+              },
+            };
+          }
+          if (name === "sidebarRightTabs") {
+            return {
+              register(tab: Record<string, unknown>) {
+                registeredSidebarTabs.push(tab);
+                return () => {
+                  const idx = registeredSidebarTabs.indexOf(tab);
+                  if (idx >= 0) registeredSidebarTabs.splice(idx, 1);
+                };
+              },
+            };
+          }
+          return undefined;
         },
         locale: {
           register(ns: string, locale: string, dict: Record<string, string>) {
@@ -760,7 +999,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(remoteDisposed).toBe(false);
       expect(registeredLocaleDicts.map((d) => d.locale).sort()).toEqual(["en", "zh"]);
       expect(activeSlots.has("plugins.bundle.config")).toBe(true);
+      expect(activeSlots.has("conversation.input.left")).toBe(true);
+      expect(activeSlots.has("sidebar.right.pane.tab")).toBe(true);
       expect(activeSlots.has("plugins.item")).toBe(false);
+      expect(registeredSidebarTabs).toHaveLength(1);
+      expect(registeredSidebarTabs[0]?.kind).toBe("agent-remote-sandbox");
 
       const { createRoot } = await import("react-dom/client");
       const SlotComponent = activeSlots.get("plugins.bundle.config")!.component;
@@ -781,6 +1024,15 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const banner = container!.querySelector('[data-testid="acp-adapter-missing-banner"]');
       expect(banner).toBeTruthy();
       expect(banner!.textContent).toContain("dsh plugin add @zaimokuza/dsh-acp-adapter");
+      const installAcpBtn = container!.querySelector(
+        '[data-testid="install-acp-adapter-btn"]',
+      ) as HTMLButtonElement;
+      expect(installAcpBtn).toBeTruthy();
+      await act(async () => {
+        installAcpBtn.click();
+      });
+      expect(calls).toContain("installAcpAdapter");
+      expect(container!.querySelector('[data-testid="acp-adapter-missing-banner"]')).toBeNull();
 
       // Binary is ready -> no top alert bar, and footer details collapsed by default
       expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
@@ -826,6 +1078,26 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
       expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
+      // Bind interface selector includes Tailscale & LAN options
+      const ipSelect = container!.querySelector(
+        '[data-testid="local-ip-select"]',
+      ) as HTMLSelectElement;
+      expect(ipSelect).toBeTruthy();
+      expect(ipSelect.textContent).toContain("100.100.10.20");
+      expect(ipSelect.textContent).toContain("192.168.1.88");
+
+      // Copy share link button works on running gateway
+      const copyShareBtn = container!.querySelector(
+        '[data-testid="copy-share-link-btn"]',
+      ) as HTMLButtonElement;
+      expect(copyShareBtn).toBeTruthy();
+      await act(async () => {
+        copyShareBtn.click();
+      });
+      expect(copiedClipboard.at(-1)).toBe(
+        "agent-remote://admin@127.0.0.1:2222?fp=SHA256%3Alocalgatewayfp",
+      );
+
       // Apply ports button hidden until draft differs
       expect(container!.querySelector('[data-testid="local-apply-ports-btn"]')).toBeNull();
 
@@ -868,6 +1140,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         exposeSwitch.click();
       });
       expect(container!.querySelector('[data-testid="local-runtime-details"]')).toBeTruthy();
+      const localAgentTag = container!.querySelector(
+        '[data-testid="local-agent-badges"] [data-dsh-primitive="Tag"]',
+      );
+      expect(localAgentTag?.getAttribute("data-tone")).toBe("outline");
       const toolsSandboxTab = container!.querySelector(
         "#ar-local-tools-sandbox",
       ) as HTMLButtonElement;
@@ -938,7 +1214,28 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await act(async () => {
         directTab.click();
       });
-      expect(container!.querySelector('[data-testid="remote-input-host"]')).toBeTruthy();
+      const hostInput = container!.querySelector(
+        '[data-testid="remote-input-host"]',
+      ) as HTMLInputElement;
+      expect(hostInput).toBeTruthy();
+
+      // Paste agent-remote:// URI auto-fills host, username, name, and preset fingerprint
+      clipboardReadValue =
+        "agent-remote://alice@100.100.10.20:2222?fp=SHA256:pastedfp&name=Tailscale+GPU";
+      const pasteBtn = container!.querySelector(
+        '[data-testid="remote-paste-uri-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        pasteBtn.click();
+      });
+      expect(hostInput.value).toBe("100.100.10.20:2222");
+      const userInput = container!.querySelector(
+        '[data-testid="remote-input-username"]',
+      ) as HTMLInputElement;
+      expect(userInput.value).toBe("alice");
+      expect(
+        container!.querySelector('[data-testid="remote-preset-fingerprint"]')?.textContent,
+      ).toContain("SHA256:pastedfp");
 
       await act(async () => {
         domWindow!.dispatchEvent(
@@ -957,9 +1254,84 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(calls).toContain("deleteRemoteServer:gpu-1");
       expect(container!.querySelector('[data-testid="remote-card-gpu-1"]')).toBeNull();
 
-      // 9. Unload via returned cleanup disposes slots + Typert remote
+      // 9. Input Sandbox Pill (`conversation.input.left`) & Right Sidebar Sandbox Panel (`sidebar.right.pane.tab`)
+      const SandboxPillSlot = activeSlots.get("conversation.input.left")!.component;
+      const SidebarTabSlot = activeSlots.get("sidebar.right.pane.tab")!.component;
+
+      await act(async () => {
+        root!.render(
+          React.createElement(
+            "div",
+            null,
+            React.createElement(SandboxPillSlot, { sessionId: "sess-ui-1" }),
+            React.createElement(SidebarTabSlot, {
+              sessionId: "sess-ui-1",
+              tab: { kind: "agent-remote-sandbox", sessionId: "sess-ui-1" },
+            }),
+          ),
+        );
+      });
+
+      const pill = container!.querySelector('[data-testid="sandbox-pill"]')!;
+      expect(pill).toBeTruthy();
+      expect(pill.getAttribute("data-enabled")).toBe("false");
+
+      // Click left half of capsule to toggle sandbox ON
+      const pillToggle = container!.querySelector(
+        '[data-testid="sandbox-pill-toggle"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        pillToggle.click();
+      });
+      expect(pill.getAttribute("data-enabled")).toBe("true");
+      expect(pill.textContent).toContain("Offline");
+
+      // Open right-half menu and check disabled public-only (slirp4netns) + open sidebar panel
+      const menuTrigger = container!.querySelector(
+        '[data-testid="sandbox-pill-menu-trigger"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        menuTrigger.click();
+      });
+      const publicOnlyItem = container!.querySelector(
+        '[data-menu-key="policy-public-only"]',
+      ) as HTMLButtonElement;
+      expect(publicOnlyItem.disabled).toBe(true);
+      expect(publicOnlyItem.textContent).toContain("slirp4netns");
+
+      const openPanelItem = container!.querySelector(
+        '[data-menu-key="open-sandbox-panel"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        openPanelItem.click();
+      });
+      expect(openedSidebarTabs).toEqual(["agent-remote-sandbox"]);
+
+      // Right sidebar panel displays Bubblewrap tag, workspace, protection summary, and activity feed
+      const sidebarPanel = container!.querySelector('[data-testid="sandbox-sidebar-panel"]')!;
+      expect(sidebarPanel).toBeTruthy();
+      expect(sidebarPanel.textContent).toContain("Bubblewrap");
+      expect(
+        container!.querySelector('[data-testid="sandbox-workspace-path"]')?.textContent,
+      ).toBe("/workspace/demo");
+      expect(
+        container!.querySelector('[data-testid="sandbox-audit-item-sandbox_bash"]'),
+      ).toBeTruthy();
+
+      // Clear audit log button
+      const clearAuditBtn = container!.querySelector(
+        '[data-testid="sandbox-clear-audit-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        clearAuditBtn.click();
+      });
+      expect(calls).toContain("clearSessionSandboxAudit:sess-ui-1");
+      expect(container!.querySelector('[data-testid="sandbox-activity-empty"]')).toBeTruthy();
+
+      // 10. Unload via returned cleanup disposes slots + sidebar tab + Typert remote
       await applyCleanup();
       expect(activeSlots.size).toBe(0);
+      expect(registeredSidebarTabs).toHaveLength(0);
       expect(remoteDisposed).toBe(true);
 
       // Zero act(...) warnings!

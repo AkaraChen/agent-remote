@@ -117,6 +117,12 @@ export class LocalServerManager {
   private config: LocalServerConfig;
   private child: ChildProcess | null = null;
   private stopping = false;
+  private sandboxCapabilities: SandboxCapabilitiesSummary = {
+    canEnforceNoneNetwork: false,
+    canEnforcePublicOnlyNetwork: false,
+    backends: [],
+    publicOnlyUnavailableReason: null,
+  };
   private state: LocalServerState = {
     status: "stopped",
     pid: null,
@@ -152,6 +158,27 @@ export class LocalServerManager {
         ...a,
         agentPlacement: [...a.agentPlacement],
       })),
+    };
+  }
+
+  getSandboxCapabilities(): SandboxCapabilitiesSummary {
+    return {
+      canEnforceNoneNetwork: this.sandboxCapabilities.canEnforceNoneNetwork,
+      ...(this.sandboxCapabilities.canEnforcePublicOnlyNetwork !== undefined
+        ? {
+            canEnforcePublicOnlyNetwork:
+              this.sandboxCapabilities.canEnforcePublicOnlyNetwork,
+          }
+        : {}),
+      ...(this.sandboxCapabilities.backends
+        ? { backends: this.sandboxCapabilities.backends.map((b) => ({ ...b })) }
+        : {}),
+      ...(this.sandboxCapabilities.publicOnlyUnavailableReason !== undefined
+        ? {
+            publicOnlyUnavailableReason:
+              this.sandboxCapabilities.publicOnlyUnavailableReason,
+          }
+        : {}),
     };
   }
 
@@ -414,14 +441,21 @@ export class LocalServerManager {
       timeoutMs: 15_000,
     });
     const installedAgents = (result.agents ?? []).filter((a) => a.installed !== false);
-    const sandboxAvailable = Boolean(result.sandbox?.canEnforceNoneNetwork);
+    const sandboxCaps: SandboxCapabilitiesSummary = {
+      canEnforceNoneNetwork: Boolean(result.sandbox?.canEnforceNoneNetwork),
+      canEnforcePublicOnlyNetwork: Boolean(result.sandbox?.canEnforcePublicOnlyNetwork),
+      backends: (result.sandbox?.backends ?? []).map((b) => ({ backend: b.backend })),
+      publicOnlyUnavailableReason: result.sandbox?.publicOnlyUnavailableReason ?? null,
+    };
+    this.sandboxCapabilities = sandboxCaps;
+    const sandboxAvailable = sandboxCaps.canEnforceNoneNetwork;
     this.updateState({
       agents: installedAgents,
       sandboxAvailable,
     });
     return {
       agents: installedAgents,
-      sandbox: result.sandbox ?? { canEnforceNoneNetwork: false },
+      sandbox: sandboxCaps,
     };
   }
 

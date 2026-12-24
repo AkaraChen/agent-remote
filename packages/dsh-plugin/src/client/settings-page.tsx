@@ -1,6 +1,8 @@
 import * as React from "react";
 import {
   Button,
+  IconCopyOutlineRegular,
+  IconLinkOutlineRegular,
   Input,
   Modal,
   SegmentedControl,
@@ -10,10 +12,17 @@ import {
   type StateDotState,
   type TagTone,
 } from "@deepseek-ai/dsh-client-ui-primitives/client";
+import {
+  buildDirectShareUri,
+  buildP2pShareUri,
+  isAgentRemoteShareUri,
+  parseAgentRemoteShareUri,
+} from "../shared/share-uri.ts";
 import type {
   AgentPlacement,
   AgentRemoteRpcApi,
   DshRemoteDeviceInfo,
+  NetworkInterfaceOption,
   PluginStateSnapshot,
   RemoteAuthMode,
   RemoteServerCard,
@@ -29,6 +38,7 @@ export interface AgentRemoteSettingsPageProps {
 }
 
 const ACP_INSTALL_CMD = "dsh plugin add @zaimokuza/dsh-acp-adapter";
+const CUSTOM_IP_VALUE = "__custom__";
 
 const styles = {
   root: {
@@ -141,6 +151,7 @@ const styles = {
     fontSize: "12px",
     fontWeight: 500,
     color: "var(--dsw-alias-label-secondary)",
+    whiteSpace: "nowrap" as const,
   },
   select: {
     padding: "6px 10px",
@@ -302,12 +313,64 @@ function RemoteServerModal({
   );
   const [password, setPassword] = React.useState("");
   const [identityPath, setIdentityPath] = React.useState(initial?.identityPath ?? "");
+  const [fingerprint, setFingerprint] = React.useState(initial?.fingerprint ?? "");
   const [tools, setTools] = React.useState<ToolsLocation>(initial?.tools ?? "client");
   const [placement, setPlacement] = React.useState<AgentPlacement>(
     initial?.placement ?? "outside",
   );
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const [pasteNotice, setPasteNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  const applyShareUri = React.useCallback(
+    (raw: string): boolean => {
+      const parsed = parseAgentRemoteShareUri(raw);
+      if (!parsed) return false;
+      setTransport(parsed.transport);
+      if (parsed.transport === "dsh-remote-p2p") {
+        setDshRemoteDeviceId(parsed.dshRemoteDeviceId ?? "");
+        setDshRemoteWebPort(String(parsed.dshRemoteWebPort ?? 3000));
+        setHost(parsed.host);
+      } else {
+        setHost(parsed.host);
+      }
+      setUsername(parsed.username);
+      if (parsed.name) {
+        setName(parsed.name);
+      } else if (!name.trim()) {
+        setName(parsed.dshRemoteDeviceId ?? parsed.host);
+      }
+      if (parsed.fingerprint) {
+        setFingerprint(parsed.fingerprint);
+      }
+      if (parsed.tools) {
+        setTools(parsed.tools);
+      }
+      if (parsed.placement) {
+        setPlacement(parsed.placement);
+      }
+      setPasteNotice(t.remote.modal.pasteApplied);
+      setError(null);
+      return true;
+    },
+    [name, t.remote.modal.pasteApplied],
+  );
+
+  const handlePasteShareLink = async () => {
+    setError(null);
+    setPasteNotice(null);
+    try {
+      const text =
+        typeof navigator !== "undefined" && navigator.clipboard?.readText
+          ? await navigator.clipboard.readText()
+          : "";
+      if (!text || !applyShareUri(text)) {
+        setError(t.remote.modal.pasteInvalid);
+      }
+    } catch {
+      setError(t.remote.modal.pasteInvalid);
+    }
+  };
 
   const loadDevices = React.useCallback(async () => {
     if (!dshRemoteClientAvailable) return;
@@ -365,6 +428,7 @@ function RemoteServerModal({
         ...(authMode === "identity" && identityPath.trim()
           ? { identityPath: identityPath.trim() }
           : {}),
+        ...(fingerprint.trim() ? { fingerprint: fingerprint.trim() } : {}),
         tools,
         placement,
       });
@@ -414,8 +478,21 @@ function RemoteServerModal({
         data-testid="remote-server-modal"
         onSubmit={handleSubmit}
       >
-        <div style={styles.field}>
+        <div style={styles.rowBetween}>
           <span style={styles.label}>{t.remote.modal.transport}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            icon={<IconLinkOutlineRegular size={13} />}
+            data-testid="remote-paste-uri-btn"
+            onClick={() => void handlePasteShareLink()}
+          >
+            {t.remote.modal.pasteShareLink}
+          </Button>
+        </div>
+
+        <div style={styles.field}>
           <SegmentedControl
             id="ar-remote-transport"
             label={t.remote.modal.transport}
@@ -427,6 +504,19 @@ function RemoteServerModal({
             onChange={(next) => setTransport(next)}
           />
         </div>
+
+        {pasteNotice && (
+          <div style={styles.muted} data-testid="remote-paste-notice">
+            {pasteNotice}
+          </div>
+        )}
+
+        {fingerprint && (
+          <div style={styles.row} data-testid="remote-preset-fingerprint">
+            <span style={styles.label}>{t.remote.modal.fingerprintPreset}:</span>
+            <Tag tone="outline">{fingerprint}</Tag>
+          </div>
+        )}
 
         <div style={styles.field}>
           <label style={styles.label} htmlFor="ar-remote-name">
@@ -567,8 +657,20 @@ function RemoteServerModal({
                 data-testid="remote-input-host"
                 required
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
-                placeholder="127.0.0.1:2222"
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text") ?? "";
+                  if (isAgentRemoteShareUri(pasted) && applyShareUri(pasted)) {
+                    e.preventDefault();
+                  }
+                }}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (isAgentRemoteShareUri(next) && applyShareUri(next)) {
+                    return;
+                  }
+                  setHost(next);
+                }}
+                placeholder={t.remote.modal.hostPlaceholder}
               />
             </div>
             <div style={styles.field}>
@@ -690,23 +792,62 @@ export function AgentRemoteSettingsPage({
   const [snapshot, setSnapshot] = React.useState<PluginStateSnapshot | null>(null);
   const [binaryPathDraft, setBinaryPathDraft] = React.useState("");
   const [baseIpDraft, setBaseIpDraft] = React.useState("127.0.0.1");
+  const [customIpMode, setCustomIpMode] = React.useState(false);
   const [sshPortDraft, setSshPortDraft] = React.useState("2222");
   const [webPortDraft, setWebPortDraft] = React.useState("3000");
+  const [shareTarget, setShareTarget] = React.useState("");
+  const [p2pDevices, setP2pDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
   const [busy, setBusy] = React.useState(false);
+  const [installingAcp, setInstallingAcp] = React.useState(false);
   const [probingId, setProbingId] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [modalOpen, setModalOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
   const [editingCard, setEditingCard] = React.useState<RemoteServerCard | null>(null);
   const [binaryExpanded, setBinaryExpanded] = React.useState(false);
 
   const syncDrafts = React.useCallback((next: PluginStateSnapshot) => {
     setSnapshot(next);
     setBinaryPathDraft(next.settings.binaryPath ?? "");
-    setBaseIpDraft(next.settings.localServer.baseIp);
+    const nextIp = next.settings.localServer.baseIp;
+    setBaseIpDraft(nextIp);
+    const knownIps = new Set(
+      (next.networkInterfaces ?? []).map((iface) => iface.address),
+    );
+    setCustomIpMode(knownIps.size > 0 && !knownIps.has(nextIp));
     setSshPortDraft(String(next.settings.localServer.sshPort));
     setWebPortDraft(String(next.settings.localServer.webPort));
   }, []);
+
+  React.useEffect(() => {
+    if (
+      snapshot?.settings.localServer.enabled &&
+      snapshot.localServer.status === "running" &&
+      snapshot.settings.localServer.baseIp === "0.0.0.0" &&
+      snapshot.dshRemoteClient?.available
+    ) {
+      void api
+        .listDshRemoteDevices()
+        .then((list) => setP2pDevices(list))
+        .catch(() => {});
+    }
+  }, [
+    api,
+    snapshot?.settings.localServer.enabled,
+    snapshot?.localServer.status,
+    snapshot?.settings.localServer.baseIp,
+    snapshot?.dshRemoteClient?.available,
+  ]);
 
   React.useEffect(() => {
     let active = true;
@@ -747,7 +888,11 @@ export function AgentRemoteSettingsPage({
       void navigator.clipboard.writeText(text).catch(() => {});
     }
     setCopiedKey(key);
-    setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
       setCopiedKey((prev) => (prev === key ? null : prev));
     }, 1500);
   };
@@ -780,6 +925,21 @@ export function AgentRemoteSettingsPage({
           <div style={styles.warnText}>{t.banner.acpAdapterMissingTitle}</div>
           <span style={styles.muted}>{t.banner.acpAdapterMissingBody}</span>
           <div style={styles.row}>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="install-acp-adapter-btn"
+              disabled={busy || installingAcp}
+              onClick={() => {
+                setInstallingAcp(true);
+                void runAction(() => api.installAcpAdapter()).finally(() =>
+                  setInstallingAcp(false),
+                );
+              }}
+            >
+              {installingAcp ? t.banner.installing : t.banner.installAcpAdapter}
+            </Button>
             <code style={styles.code}>{ACP_INSTALL_CMD}</code>
             <Button
               type="button"
@@ -1044,19 +1204,111 @@ export function AgentRemoteSettingsPage({
           </div>
         </div>
 
-        {localCfg.enabled && (
+        {localCfg.enabled && (() => {
+          const networkInterfaces: NetworkInterfaceOption[] =
+            snapshot.networkInterfaces && snapshot.networkInterfaces.length > 0
+              ? snapshot.networkInterfaces
+              : [
+                  {
+                    address: "127.0.0.1",
+                    label: "127.0.0.1",
+                    interfaceName: "lo",
+                    kind: "loopback",
+                  },
+                  {
+                    address: "0.0.0.0",
+                    label: "0.0.0.0",
+                    interfaceName: "any",
+                    kind: "any",
+                  },
+                ];
+
+          const formatInterfaceLabel = (iface: NetworkInterfaceOption): string => {
+            if (iface.kind === "loopback") return t.local.interfaceLoopback;
+            if (iface.kind === "any") return t.local.interfaceAll;
+            return iface.label;
+          };
+
+          const selectedIfaceValue =
+            customIpMode ||
+            !networkInterfaces.some((i) => i.address === baseIpDraft)
+              ? CUSTOM_IP_VALUE
+              : baseIpDraft;
+
+          const shareHostCandidates = networkInterfaces.filter(
+            (i) => i.kind !== "any",
+          );
+          const defaultShareOption =
+            shareHostCandidates.find((i) => i.kind === "tailscale")?.address ??
+            shareHostCandidates.find((i) => i.kind === "lan")?.address ??
+            shareHostCandidates.find((i) => i.kind === "wan")?.address ??
+            "127.0.0.1";
+          const effectiveShareTarget = shareTarget || defaultShareOption;
+
+          const computeShareUri = (): string => {
+            if (localCfg.baseIp === "0.0.0.0") {
+              if (effectiveShareTarget.startsWith("p2p:")) {
+                const deviceId = effectiveShareTarget.slice("p2p:".length);
+                return buildP2pShareUri({
+                  deviceId,
+                  webPort: localCfg.webPort,
+                  username: "admin",
+                  fingerprint: localServer.sshFingerprint,
+                });
+              }
+              return buildDirectShareUri({
+                host: effectiveShareTarget,
+                sshPort: localCfg.sshPort,
+                username: "admin",
+                fingerprint: localServer.sshFingerprint,
+              });
+            }
+            return buildDirectShareUri({
+              host: localCfg.baseIp,
+              sshPort: localCfg.sshPort,
+              username: "admin",
+              fingerprint: localServer.sshFingerprint,
+            });
+          };
+
+          return (
           <div style={styles.subPanel} data-testid="local-gateway-details">
             <div style={styles.grid3}>
               <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-local-ip">
+                <label style={styles.label} htmlFor="ar-local-ip-select">
                   {t.local.baseIp}
                 </label>
-                <Input
-                  id="ar-local-ip"
-                  data-testid="local-ip-input"
-                  value={baseIpDraft}
-                  onChange={(e) => setBaseIpDraft(e.target.value)}
-                />
+                <select
+                  id="ar-local-ip-select"
+                  data-testid="local-ip-select"
+                  style={styles.select}
+                  value={selectedIfaceValue}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === CUSTOM_IP_VALUE) {
+                      setCustomIpMode(true);
+                    } else {
+                      setCustomIpMode(false);
+                      setBaseIpDraft(val);
+                    }
+                  }}
+                >
+                  {networkInterfaces.map((iface) => (
+                    <option key={iface.address} value={iface.address}>
+                      {formatInterfaceLabel(iface)}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_IP_VALUE}>{t.local.interfaceCustom}</option>
+                </select>
+                {selectedIfaceValue === CUSTOM_IP_VALUE && (
+                  <Input
+                    id="ar-local-ip"
+                    data-testid="local-ip-input"
+                    value={baseIpDraft}
+                    onChange={(e) => setBaseIpDraft(e.target.value)}
+                    placeholder={t.local.customIpPlaceholder}
+                  />
+                )}
               </div>
               <div style={styles.field}>
                 <label style={styles.label} htmlFor="ar-local-ssh-port">
@@ -1105,6 +1357,49 @@ export function AgentRemoteSettingsPage({
                   {t.local.applyPorts}
                 </Button>
               </div>
+            )}
+
+            {localServer.status === "running" && (
+              <>
+                <div style={styles.divider} />
+                <div style={styles.rowBetween} data-testid="local-share-link-bar">
+                  <div style={styles.row}>
+                    <span style={styles.label}>{t.local.shareTarget}</span>
+                    {localCfg.baseIp === "0.0.0.0" && (
+                      <select
+                        aria-label={t.local.shareTarget}
+                        data-testid="share-target-select"
+                        style={styles.select}
+                        value={effectiveShareTarget}
+                        onChange={(e) => setShareTarget(e.target.value)}
+                      >
+                        {shareHostCandidates.map((iface) => (
+                          <option key={iface.address} value={iface.address}>
+                            {formatInterfaceLabel(iface)}
+                          </option>
+                        ))}
+                        {p2pDevices.map((dev) => (
+                          <option key={`p2p:${dev.id}`} value={`p2p:${dev.id}`}>
+                            P2P: {dev.name} ({dev.id})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    icon={<IconCopyOutlineRegular size={13} />}
+                    data-testid="copy-share-link-btn"
+                    onClick={() => copyText("share-uri", computeShareUri())}
+                  >
+                    {copiedKey === "share-uri"
+                      ? t.local.shareLinkCopied
+                      : t.local.copyShareLink}
+                  </Button>
+                </div>
+              </>
             )}
 
             {localServer.error && (
@@ -1165,7 +1460,8 @@ export function AgentRemoteSettingsPage({
               </>
             )}
           </div>
-        )}
+          );
+        })()}
       </section>
 
       {/* 2B. Row Card B: Local Sandboxed Runtime */}
@@ -1209,7 +1505,7 @@ export function AgentRemoteSettingsPage({
             ) : (
               <div style={styles.row} data-testid="local-agent-badges">
                 {localServer.agents.map((agent) => (
-                  <Tag key={agent.id} tone="neutral">
+                  <Tag key={agent.id} tone="outline">
                     {agent.name}
                   </Tag>
                 ))}
