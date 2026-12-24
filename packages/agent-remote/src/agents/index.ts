@@ -180,14 +180,6 @@ function shellQuoteIfNeeded(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-export function normalizePublicSshHost(raw: string): string {
-  const trimmed = raw.trim();
-  if (/^wss?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return trimmed;
-}
-
 /**
  * Generates `AkaraChen/acpc` install and agent registration/launch snippets
  * for macOS/Linux and Windows.
@@ -197,7 +189,7 @@ export function buildAcpcConnectSnippets(params: {
   username: string;
   effectiveAgents: readonly EffectiveAgentDto[];
 }): AcpcConnectSnippetsDto {
-  const publicSshHost = normalizePublicSshHost(params.publicSshHost);
+  const publicSshHost = params.publicSshHost.trim();
   const hostArg = shellQuoteIfNeeded(publicSshHost);
   const userArg = shellQuoteIfNeeded(params.username);
 

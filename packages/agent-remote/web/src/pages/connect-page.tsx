@@ -59,14 +59,6 @@ function detectDefaultOs(): "unix" | "windows" {
   return ua.includes("win") ? "windows" : "unix";
 }
 
-function formatPublicSshHost(raw: string): string {
-  const trimmed = raw.trim();
-  if (/^wss?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return trimmed;
-}
-
 function shellQuoteIfNeeded(value: string): string {
   if (/^[a-zA-Z0-9._:/@-]+$/.test(value)) {
     return value;
@@ -360,7 +352,7 @@ export function ConnectPage() {
   }
 
   const { snippets } = snippetsData;
-  const formattedPublicSshHost = formatPublicSshHost(snippets.publicSshHost);
+  const formattedPublicSshHost = snippets.publicSshHost.trim();
   const effectiveAgents = meData?.effectiveAgents ?? [];
   const slugByAgentId = new Map(snippets.agents.map((a) => [a.agentId, a.slug]));
   const loginCommand = `agent-remote login --host ${shellQuoteIfNeeded(formattedPublicSshHost)} --user ${shellQuoteIfNeeded(snippets.username)}`;

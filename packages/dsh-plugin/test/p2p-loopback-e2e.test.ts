@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import { z } from "zod";
 import { createAuth } from "../../agent-remote/src/auth/index.ts";
 import { openDatabase } from "../../agent-remote/src/db/index.ts";
 import {
@@ -27,6 +28,46 @@ import {
 const LOOPBACK_MAX_WS_BYTES = 256 * 1024;
 const LOOPBACK_MAX_QUEUE_BYTES = 1024 * 1024;
 const LOOPBACK_MAX_QUEUE_MESSAGES = 256;
+
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Exact `.strict()` Zod schema mirroring `liguobao/ds-harness-remote@0.6.13`
+ * `packages/protocol/src/loopback.ts`. Any extra/missing field throws immediately.
+ */
+const LoopbackRequestSchema = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("describe") }).strict(),
+  z
+    .object({
+      op: z.literal("ws.open"),
+      id: z.string().min(1),
+      port: z.number().int().min(1024).max(65535),
+      path: z.string().startsWith("/"),
+      headers: z.array(z.tuple([z.string(), z.string()])),
+      protocols: z.array(z.string()),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("ws.send"),
+      id: z.string().min(1),
+      data: z.string().regex(BASE64_RE),
+      binary: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("ws.read"),
+      id: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("close"),
+      id: z.string().min(1),
+    })
+    .strict(),
+]);
 
 const tempDirs: string[] = [];
 
@@ -233,32 +274,34 @@ function createEchoLargePayloadRuntime(id = "p2p-test-agent"): GatewayRuntime {
 }
 
 /**
- * Simulates `ds-harness-remote`'s `LoopbackHost` + `dsHarnessRemoteClient`
+ * Simulates real `liguobao/ds-harness-remote@0.6.13` `LoopbackHost` + `ClientModeRuntime`
  * using Bun's built-in global `WebSocket` (zero `ws` package), strictly enforcing:
- * - `LOOPBACK_MAX_WS_BYTES = 256 KiB` per `ws.send`
- * - `<= 1 MiB` total queued bytes and `< 256` queued messages
- * - borrow lease acquire/release tracking
+ * - `ConnectedRemote = { target: { deviceId, name }, client: { rpc(method, payload, signal) } }`
+ * - Zod `.strict()` `LoopbackRequestSchema` on every `loopback.call`
+ * - `LOOPBACK_MAX_WS_BYTES = 256 KiB` per `ws.send`, `<= 1 MiB` / `< 256` queue limits
+ * - Bare `AbortSignal` parameter checks on `acquireBorrowRemote`, `withToolRemote`, `discoverToolWebServices`, and `client.rpc`
+ * - Exact `ConnectedRemote` object reference lease tracking in `releaseBorrowRemote(remote)`
  */
-function createMockDshRemoteClient(params: {
+function createStrictMockDshRemoteClient(params: {
   deviceId: string;
   deviceName: string;
-  allowedPorts: number[];
+  getAllowedPorts: () => number[];
 }) {
-  let activeLeases = 0;
+  const activeLeaseSet = new Set<DshRemoteHandleLike>();
   let totalAcquires = 0;
   let totalReleases = 0;
+  let describeCalls = 0;
   let maxObservedSendBytes = 0;
 
   interface OpenWsState {
     ws: WebSocket;
-    queue: Uint8Array[];
+    queue: Array<{ data: string; binary: boolean; byteLength: number }>;
     queuedBytes: number;
     closed: boolean;
     waiters: Array<() => void>;
   }
 
   const handles = new Map<string, OpenWsState>();
-  let nextHandleNum = 1;
 
   const wake = (state: OpenWsState) => {
     while (state.waiters.length > 0) {
@@ -266,17 +309,40 @@ function createMockDshRemoteClient(params: {
     }
   };
 
-  const remoteHandle: DshRemoteHandleLike = {
-    deviceId: params.deviceId,
-    loopback: {
-      async call(method, callParams = {}, options) {
-        if (method === "ws.open") {
-          const port = Number(callParams.port);
-          const wsPath = String(callParams.path ?? "/api/ws-ssh");
-          if (!params.allowedPorts.includes(port)) {
-            throw new Error(`Loopback port ${port} is not in loopback.ports`);
+  const createConnectedRemote = (): DshRemoteHandleLike => ({
+    target: {
+      deviceId: params.deviceId,
+      name: params.deviceName,
+    },
+    client: {
+      async rpc<T = unknown>(
+        method: string,
+        payload?: unknown,
+        signal?: AbortSignal,
+      ): Promise<T> {
+        if (signal !== undefined && !(signal instanceof AbortSignal)) {
+          throw new TypeError("client.rpc 3rd argument must be a bare AbortSignal");
+        }
+        if (method !== "loopback.call") {
+          throw new Error(`Unexpected RPC method: ${method}`);
+        }
+
+        const parsed = LoopbackRequestSchema.parse(payload);
+
+        if (parsed.op === "describe") {
+          describeCalls += 1;
+          return { ports: [...params.getAllowedPorts()] } as T;
+        }
+
+        if (parsed.op === "ws.open") {
+          const allowed = params.getAllowedPorts();
+          if (!allowed.includes(parsed.port)) {
+            throw new Error(`Loopback port ${parsed.port} is not in loopback.ports`);
           }
-          const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
+          if (handles.has(parsed.id)) {
+            throw new Error(`Duplicate loopback handle id: ${parsed.id}`);
+          }
+          const ws = new WebSocket(`ws://127.0.0.1:${parsed.port}${parsed.path}`);
           ws.binaryType = "arraybuffer";
           const state: OpenWsState = {
             ws,
@@ -288,15 +354,17 @@ function createMockDshRemoteClient(params: {
 
           ws.addEventListener("message", (event) => {
             const raw = event.data;
-            let bytes: Uint8Array;
+            let buf: Buffer;
+            let binary = true;
             if (raw instanceof ArrayBuffer) {
-              bytes = new Uint8Array(raw);
+              buf = Buffer.from(raw);
             } else if (ArrayBuffer.isView(raw)) {
-              bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+              buf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
             } else {
-              bytes = Buffer.from(String(raw), "utf8");
+              buf = Buffer.from(String(raw), "utf8");
+              binary = false;
             }
-            if (bytes.byteLength > LOOPBACK_MAX_WS_BYTES) {
+            if (buf.byteLength > LOOPBACK_MAX_WS_BYTES) {
               state.closed = true;
               ws.close(1009, "Frame exceeds 256 KiB limit");
               wake(state);
@@ -304,15 +372,19 @@ function createMockDshRemoteClient(params: {
             }
             if (
               state.queue.length >= LOOPBACK_MAX_QUEUE_MESSAGES ||
-              state.queuedBytes + bytes.byteLength > LOOPBACK_MAX_QUEUE_BYTES
+              state.queuedBytes + buf.byteLength > LOOPBACK_MAX_QUEUE_BYTES
             ) {
               state.closed = true;
               ws.close(1009, "Queue overflow (>1MiB or >=256 msgs)");
               wake(state);
               return;
             }
-            state.queue.push(bytes);
-            state.queuedBytes += bytes.byteLength;
+            state.queue.push({
+              data: buf.toString("base64"),
+              binary,
+              byteLength: buf.byteLength,
+            });
+            state.queuedBytes += buf.byteLength;
             wake(state);
           });
 
@@ -348,83 +420,73 @@ function createMockDshRemoteClient(params: {
             ws.addEventListener("close", onClose);
           });
 
-          const id = `ws-handle-${nextHandleNum++}`;
-          handles.set(id, state);
-          return { id };
+          handles.set(parsed.id, state);
+          return { protocol: "" } as T;
         }
 
-        if (method === "ws.send") {
-          const id = String(callParams.id ?? "");
-          const state = handles.get(id);
+        if (parsed.op === "ws.send") {
+          const state = handles.get(parsed.id);
           if (!state || state.closed || state.ws.readyState !== WebSocket.OPEN) {
-            throw new Error(`WebSocket handle ${id} is closed`);
+            throw new Error(`WebSocket handle ${parsed.id} is closed`);
           }
-          const data = callParams.data as Uint8Array;
-          if (!(data instanceof Uint8Array)) {
-            throw new Error("ws.send expects Uint8Array data");
-          }
-          if (data.byteLength > LOOPBACK_MAX_WS_BYTES) {
+          const decoded = Buffer.from(parsed.data, "base64");
+          if (decoded.byteLength > LOOPBACK_MAX_WS_BYTES) {
             throw new Error(
-              `ws.send exceeded LOOPBACK_MAX_WS_BYTES (${data.byteLength} > ${LOOPBACK_MAX_WS_BYTES})`,
+              `ws.send exceeded LOOPBACK_MAX_WS_BYTES (${decoded.byteLength} > ${LOOPBACK_MAX_WS_BYTES})`,
             );
           }
-          if (data.byteLength > maxObservedSendBytes) {
-            maxObservedSendBytes = data.byteLength;
+          if (decoded.byteLength > maxObservedSendBytes) {
+            maxObservedSendBytes = decoded.byteLength;
           }
-          const copy = new Uint8Array(data.byteLength);
-          copy.set(data);
+          const copy = new Uint8Array(decoded.byteLength);
+          copy.set(decoded);
           state.ws.send(copy);
-          return { ok: true };
+          return {} as T;
         }
 
-        if (method === "ws.read") {
-          const id = String(callParams.id ?? "");
-          const state = handles.get(id);
+        if (parsed.op === "ws.read") {
+          const state = handles.get(parsed.id);
           if (!state) {
-            return { eof: true };
+            return { messages: [], closed: true } as T;
           }
           while (state.queue.length === 0 && !state.closed) {
-            if (options?.signal?.aborted) {
-              return { eof: true };
+            if (signal?.aborted) {
+              return { messages: [], closed: true } as T;
             }
             await new Promise<void>((resolve) => {
               const onAbort = () => resolve();
-              options?.signal?.addEventListener("abort", onAbort, { once: true });
+              signal?.addEventListener("abort", onAbort, { once: true });
               state.waiters.push(() => {
-                options?.signal?.removeEventListener("abort", onAbort);
+                signal?.removeEventListener("abort", onAbort);
                 resolve();
               });
             });
           }
-          if (state.queue.length > 0) {
-            const chunk = state.queue.shift()!;
-            state.queuedBytes -= chunk.byteLength;
-            return { data: chunk, eof: false };
-          }
-          return { eof: true };
+          const batch = state.queue.splice(0, state.queue.length);
+          state.queuedBytes = 0;
+          return {
+            messages: batch.map((m) => ({ data: m.data, binary: m.binary })),
+            closed: state.closed,
+          } as T;
         }
 
-        if (method === "ws.close") {
-          const id = String(callParams.id ?? "");
-          const state = handles.get(id);
-          if (state) {
-            handles.delete(id);
-            state.closed = true;
-            wake(state);
-            if (
-              state.ws.readyState === WebSocket.OPEN ||
-              state.ws.readyState === WebSocket.CONNECTING
-            ) {
-              state.ws.close(1000);
-            }
+        // parsed.op === "close"
+        const state = handles.get(parsed.id);
+        if (state) {
+          handles.delete(parsed.id);
+          state.closed = true;
+          wake(state);
+          if (
+            state.ws.readyState === WebSocket.OPEN ||
+            state.ws.readyState === WebSocket.CONNECTING
+          ) {
+            state.ws.close(1000);
           }
-          return { ok: true };
         }
-
-        throw new Error(`Unknown loopback method: ${method}`);
+        return {} as T;
       },
     },
-  };
+  });
 
   const client: DshHarnessRemoteClientServiceLike = {
     async devices() {
@@ -437,25 +499,56 @@ function createMockDshRemoteClient(params: {
         },
       ];
     },
-    async discoverToolWebServices(deviceId) {
-      if (deviceId === params.deviceId) {
-        return { ports: [...params.allowedPorts] };
+    async withToolRemote<T>(
+      targetDeviceId: string,
+      signal: AbortSignal,
+      query: (remote: DshRemoteHandleLike, activeSignal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+      if (!(signal instanceof AbortSignal)) {
+        throw new TypeError("withToolRemote 2nd argument must be a bare AbortSignal");
+      }
+      if (targetDeviceId !== params.deviceId) {
+        throw new Error(`Unknown device ${targetDeviceId}`);
+      }
+      const remote = createConnectedRemote();
+      return await query(remote, signal);
+    },
+    async discoverToolWebServices(targetDeviceId: string, signal: AbortSignal) {
+      if (!(signal instanceof AbortSignal)) {
+        throw new TypeError(
+          "discoverToolWebServices 2nd argument must be a bare AbortSignal",
+        );
+      }
+      if (targetDeviceId !== params.deviceId) {
+        return { ports: [] };
       }
       return { ports: [] };
     },
     activeRemote() {
-      return null;
+      return undefined;
     },
-    async acquireBorrowRemote(deviceId) {
-      if (deviceId !== params.deviceId) {
-        throw new Error(`Unknown device ${deviceId}`);
+    async acquireBorrowRemote(hostId: string, signal: AbortSignal) {
+      if (!(signal instanceof AbortSignal)) {
+        throw new TypeError(
+          "acquireBorrowRemote 2nd argument must be a bare AbortSignal",
+        );
       }
-      activeLeases += 1;
+      signal.throwIfAborted();
+      if (hostId !== params.deviceId) {
+        throw new Error(`Unknown device ${hostId}`);
+      }
+      const remote = createConnectedRemote();
+      activeLeaseSet.add(remote);
       totalAcquires += 1;
-      return remoteHandle;
+      return remote;
     },
-    async releaseBorrowRemote() {
-      activeLeases = Math.max(0, activeLeases - 1);
+    releaseBorrowRemote(remote: DshRemoteHandleLike) {
+      if (!remote || typeof remote !== "object" || !activeLeaseSet.has(remote)) {
+        throw new Error(
+          `releaseBorrowRemote must receive the exact ConnectedRemote object reference (got ${typeof remote})`,
+        );
+      }
+      activeLeaseSet.delete(remote);
       totalReleases += 1;
     },
   };
@@ -463,17 +556,18 @@ function createMockDshRemoteClient(params: {
   return {
     client,
     stats: () => ({
-      activeLeases,
+      activeLeases: activeLeaseSet.size,
       totalAcquires,
       totalReleases,
+      describeCalls,
       maxObservedSendBytes,
       openHandles: handles.size,
     }),
   };
 }
 
-describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
-  it("allows local port in ds-harness-remote, lists devices, probes & spawns bare ACP entry with >300 KiB payload over P2P bridge, and cleanly releases leases on dispose", async () => {
+describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (strict upstream contract)", () => {
+  it("hot-updates Host setLoopbackPorts, lists devices via loopback.call describe, spawns bare ACP entry with >300 KiB payload, keeps disabled P2P bridge closed, and cleanly releases borrow leases", async () => {
     const dshHome = createTempDir("dsh-p2p-home-");
     const dbDir = createTempDir("dsh-p2p-db-");
     const dataDir = createTempDir("dsh-p2p-data-");
@@ -522,10 +616,13 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
       });
 
       const webPort = webServer.port!;
-      const mockRemote = createMockDshRemoteClient({
+      let runtimeAllowedPorts: number[] = [];
+      const setLoopbackPortsCalls: number[][] = [];
+
+      const mockRemote = createStrictMockDshRemoteClient({
         deviceId: "dev-lab-gpu",
         deviceName: "Lab GPU Host",
-        allowedPorts: [webPort],
+        getAllowedPorts: () => runtimeAllowedPorts,
       });
 
       // Mock Cordis entries: @zaimokuza/dsh-acp-adapter AND ds-harness-remote
@@ -549,7 +646,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
       };
 
       const credentialsStore = new Map<string, string>();
-      let describeCalls = 0;
+      let describeSettingsCalls = 0;
 
       const ctx: DshPluginContext = {
         dshHome,
@@ -579,13 +676,23 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
             return undefined;
           },
           describe() {
-            describeCalls += 1;
+            describeSettingsCalls += 1;
             return {};
           },
         },
         get(key: string) {
           if (key === "dsHarnessRemoteClient") return mockRemote.client;
-          if (key === "dsHarnessRemote") return { active: true };
+          if (key === "dsHarnessRemote") {
+            return {
+              setLoopbackPorts(ports: readonly number[]) {
+                runtimeAllowedPorts = [...ports];
+                setLoopbackPortsCalls.push([...ports]);
+              },
+              getLoopbackPorts() {
+                return runtimeAllowedPorts;
+              },
+            };
+          }
           return (ctx as Record<string, unknown>)[key];
         },
       };
@@ -616,25 +723,25 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
         });
         expect(initialSnap.dshRemoteClient).toEqual({ available: true });
 
-        // 2. allowLocalPortInDshRemote() idempotently writes loopback.ports and calls settings.describe()
+        // 2. allowLocalPortInDshRemote() writes loopback.ports, hot-updates setLoopbackPorts, and calls settings.describe()
         const afterAllow = await controller.rpc.allowLocalPortInDshRemote();
         expect(afterAllow.dshRemoteHost).toEqual({
           installed: true,
           loopbackPortAllowed: true,
         });
-        const allowedPortsAfter = (
-          dshRemoteEntry.options.config?.loopback as { ports: number[] }
-        ).ports;
-        expect(allowedPortsAfter).toEqual([webPort]);
-        expect(describeCalls).toBeGreaterThanOrEqual(1);
+        expect(
+          (dshRemoteEntry.options.config?.loopback as { ports: number[] }).ports,
+        ).toEqual([webPort]);
+        expect(setLoopbackPortsCalls).toEqual([[webPort]]);
+        expect(describeSettingsCalls).toBeGreaterThanOrEqual(1);
 
-        // Calling again is idempotent (no duplicate port)
+        // Idempotent second call
         await controller.rpc.allowLocalPortInDshRemote();
         expect(
           (dshRemoteEntry.options.config?.loopback as { ports: number[] }).ports,
         ).toEqual([webPort]);
 
-        // 3. listDshRemoteDevices() returns online device with allowedPorts
+        // 3. listDshRemoteDevices() queries LoopbackHost via withToolRemote + loopback.call({ op: "describe" })
         const devices = await controller.rpc.listDshRemoteDevices();
         expect(devices).toEqual([
           {
@@ -645,8 +752,9 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
             allowedPorts: [webPort],
           },
         ]);
+        expect(mockRemote.stats().describeCalls).toBeGreaterThanOrEqual(1);
 
-        // 4. Save P2P card + probe it over local bridge -> loopback.call -> real /api/ws-ssh
+        // 4. Save P2P card + probe it over local bridge -> strict loopback.call -> real /api/ws-ssh
         await controller.rpc.saveRemoteServer({
           id: "lab-p2p",
           name: "Lab P2P",
@@ -783,11 +891,19 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E", () => {
         expect(midStats.totalAcquires).toBeGreaterThanOrEqual(2);
         expect(midStats.maxObservedSendBytes).toBeGreaterThan(0);
         expect(midStats.maxObservedSendBytes).toBeLessThanOrEqual(P2P_WS_CHUNK_BYTES);
+
+        // 6. Disabling P2P card MUST close local TCP bridge and NOT re-open it via materializeAllCardClientConfigs
+        await controller.rpc.toggleRemoteServer("lab-p2p", false);
+        expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
+
+        // Probing a disabled P2P card temporarily opens the bridge and closes it cleanly in finally
+        await controller.rpc.probeRemoteServer("lab-p2p");
+        expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
       } finally {
         await controller.dispose();
       }
 
-      // 6. Verify dispose cleanly released all leases and closed bridge port
+      // 7. Verify dispose cleanly released all exact ConnectedRemote leases and closed handles
       await new Promise((r) => setTimeout(r, 50));
       const finalStats = mockRemote.stats();
       expect(finalStats.activeLeases).toBe(0);

@@ -271,11 +271,19 @@ export async function createAgentRemotePlugin(
     ensureBinary: () => binaryManager.ensureBinary(),
     credentials: credentialsSvc,
     initialCards: settings.remoteServers,
-    resolveCardHost: async (card) => {
+    resolveCardHost: async (card, opts) => {
       if (card.transport === "dsh-remote-p2p") {
+        if (!card.enabled && !opts?.forProbe) {
+          return undefined;
+        }
         return await p2pBridgeManager.ensureBridge(card);
       }
       return formatRemoteHostAddress(card.host, card.port);
+    },
+    onProbeFinished: async (card) => {
+      if (card.transport === "dsh-remote-p2p" && !card.enabled) {
+        await p2pBridgeManager.closeBridge(card.id);
+      }
     },
     onChange: async (cards) => {
       await p2pBridgeManager.syncCards(cards);
