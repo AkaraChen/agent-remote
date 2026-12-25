@@ -8,7 +8,7 @@
   },
   "banner": {
     "acpAdapterMissingTitle": "未检测到 @zaimokuza/dsh-acp-adapter",
-    "acpAdapterMissingBody": "安装 ACP 适配器插件即可在主会话中直接使用同步的本机与远端 Agent：",
+    "acpAdapterMissingBody": "共享不依赖适配器。要在主会话使用同步的 Agent，请先确认适配器与当前 DSH 版本兼容。",
     "installAcpAdapter": "一键安装",
     "installing": "安装中...",
     "copyCommand": "复制命令",

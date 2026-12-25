@@ -121,3 +121,18 @@ it("runs concurrent full-duplex streams and closes sockets on revoke, disconnect
     server.close();
   }
 }, 15_000);
+
+it("only uses legacy settings when both the adapter and namespace API exist", async () => {
+  const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
+  const writes: unknown[] = [];
+  const settings = {
+    get<T>() { return { agents: { manual: { command: "keep" } } } as T; },
+    set(_key: string, value: unknown) { writes.push(value); },
+  };
+  const plugins = { has: () => true };
+  await new AcpAdapterSynchronizer({ settings }).sync({});
+  await new AcpAdapterSynchronizer({ plugins, settings: { set: settings.set } }).sync({});
+  expect(writes).toHaveLength(0);
+  await new AcpAdapterSynchronizer({ plugins, settings }).sync({});
+  expect(writes).toEqual([{ agents: { manual: { command: "keep" } } }]);
+});

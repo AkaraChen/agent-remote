@@ -8,14 +8,16 @@
 
 ```sh
 # GitHub 仓库根目录，包含预构建入口
-dsh plugin --profile web add @zaimokuza/dsh-acp-adapter github:AkaraChen/agent-share
+dsh plugin --profile web add github:AkaraChen/agent-share
 
 # 或在本地仓库根目录
-dsh plugin --profile web add @zaimokuza/dsh-acp-adapter "link:$PWD"
+dsh plugin --profile web add "link:$PWD"
 
 # 或解压 GitHub Actions 的 dsh-agent-share 工件后，在 tgz 所在目录
-dsh plugin --profile web add @zaimokuza/dsh-acp-adapter ./dsh-agent-share-*.tgz
+dsh plugin --profile web add ./dsh-agent-share-*.tgz
 ```
+
+本机共享、SSH 和 Remote 流无需 ACP adapter。要在主会话中使用同步的 Agent，请另行选择与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`。目前 npm 的 `0.2.2-rc.5.7` 声明仅兼容 DSH `0.2.2-rc.5`，请勿在 DSH 0.3 上强制安装该版本。
 
 重启对应的 DSH 配置，在设置中打开 **Agent Share**。首次使用时插件会下载并校验对应平台的 agent-remote，也可指定本地二进制路径。
 

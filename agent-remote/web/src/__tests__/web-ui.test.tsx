@@ -380,10 +380,10 @@ describe("Web UI + Hono RPC integration", () => {
     await waitFor(() => {
       const barText = screen.getByTestId("setup-bar-dsh").textContent ?? "";
       expect(barText).toContain(
-        "dsh plugin --profile web add @zaimokuza/dsh-acp-adapter github:AkaraChen/agent-share",
+        "dsh plugin --profile web add github:AkaraChen/agent-share",
       );
       expect(barText).toContain(
-        "dsh plugin --profile desktop add @zaimokuza/dsh-acp-adapter github:AkaraChen/agent-share",
+        "dsh plugin --profile desktop add github:AkaraChen/agent-share",
       );
       expect(barText).toContain("ssh.demo.internal:2222");
       expect(barText).toContain("friend1");

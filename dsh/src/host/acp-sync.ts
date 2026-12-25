@@ -588,7 +588,7 @@ export class AcpAdapterSynchronizer {
     const configEditor = readCtxService<DshConfigEditorService>(this.ctx, "configEditor");
     const settingsSvc = readCtxService<DshSettingsService>(this.ctx, "settings");
     const acpEntry = findAcpAdapterConfigEntry(this.ctx);
-    if (acpEntry && configEditor) {
+    if (acpEntry && typeof configEditor?.edit === "function") {
       await configEditor.edit<Record<string, unknown>>(acpEntry, (current) => {
         const base = current && typeof current === "object" ? { ...current } : {};
         return {
@@ -601,8 +601,8 @@ export class AcpAdapterSynchronizer {
       } catch {
         // Best effort live settings broadcast
       }
-    } else if (settingsSvc) {
-      // Fallback when configEditor entry is absent
+    } else if (typeof settingsSvc?.get === "function" && detectAcpAdapterInstalled(this.ctx)) {
+      // Older profiles expose namespace reads. Current DSH may only expose settings scopes.
       const existingRaw = await settingsSvc.get<Record<string, unknown>>(
         ACP_ADAPTER_NAMESPACE,
       );

@@ -267,7 +267,7 @@ export interface DshSettingsService {
     options?: Record<string, unknown>,
   ): DshSettingsScope | void;
   describe?(namespace?: string): unknown;
-  get<T = Record<string, unknown>>(namespace: string): T | undefined | Promise<T | undefined>;
+  get?<T = Record<string, unknown>>(namespace: string): T | undefined | Promise<T | undefined>;
   replace?<T = Record<string, unknown>>(namespace: string, value: T): void | Promise<void>;
   update?<T = Record<string, unknown>>(namespace: string, patch: Partial<T>): void | Promise<void>;
   mutate?<T = Record<string, unknown>>(

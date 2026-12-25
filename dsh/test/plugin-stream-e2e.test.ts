@@ -277,6 +277,7 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
       const credentialsStore = new Map<string, string>();
 
 
+      let adapterInstalled = false;
       const ctx: DshPluginContext = {
         dshHome,
         credentials: {
@@ -293,7 +294,7 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         },
         configEditor: {
           entries() {
-            return [acpEntry];
+            return adapterInstalled ? [acpEntry] : [];
           },
           async edit(entry, updater) {
             expect(entry).toBe(acpEntry);
@@ -302,11 +303,7 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
           },
         },
         settings: {
-          async get() {
-            return undefined;
-          },
           describe() {
-
             return {};
           },
         },
@@ -341,7 +338,10 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
       });
 
       try {
-        expect((await controller.rpc.getState()).dshRemoteClient.available).toBe(true);
+        // DSH 0.3 settings have no namespace get(). Sharing must still start and probe.
+        const snapshot = await controller.rpc.getState();
+        expect(snapshot.acpAdapterInstalled).toBe(false);
+        expect(snapshot.dshRemoteClient.available).toBe(true);
         expect((await controller.rpc.listDshRemoteDevices())[0]?.id).toBe("dev-lab-gpu");
         expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
         await expect(controller.rpc.probeRemoteServer("lab-p2p")).rejects.toThrow("Legacy");
@@ -376,6 +376,9 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         }
         const settingsJsonRaw = fs.readFileSync(controller.settingsFilePath, "utf8");
         expect(settingsJsonRaw).not.toContain("P2pSecretPassword123!");
+
+        adapterInstalled = true;
+        expect((await controller.syncNow()).acpAdapterInstalled).toBe(true);
 
         // 5. Directly spawn the bare { command, args, env } synced to @zaimokuza/dsh-acp-adapter
         const syncedAgents = (acpEntry.options.config?.agents ?? {}) as Record<

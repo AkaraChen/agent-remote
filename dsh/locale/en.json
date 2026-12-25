@@ -8,7 +8,7 @@
   },
   "banner": {
     "acpAdapterMissingTitle": "@zaimokuza/dsh-acp-adapter is not installed",
-    "acpAdapterMissingBody": "Install the ACP adapter plugin to expose synced local and remote agents in main sessions:",
+    "acpAdapterMissingBody": "Sharing works without the adapter. To use synced agents in main sessions, check adapter compatibility with your DSH version before installing.",
     "installAcpAdapter": "Install Now",
     "installing": "Installing...",
     "copyCommand": "Copy command",
