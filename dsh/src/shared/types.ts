@@ -53,10 +53,12 @@ export interface UpdateSessionSandboxInput {
 
 export interface DshRemoteHostStatus {
   installed: boolean;
-  loopbackPortAllowed: boolean;
+  registered: boolean;
+  deviceId?: string;
 }
 
 export interface DshRemoteClientStatus {
+  installed?: boolean;
   available: boolean;
 }
 
@@ -65,7 +67,6 @@ export interface DshRemoteDeviceInfo {
   name: string;
   online: boolean;
   platform?: string;
-  allowedPorts?: number[];
 }
 
 export type BinaryStatusState =
@@ -168,6 +169,7 @@ export interface RemoteServerCard {
   host: string;
   port?: number;
   dshRemoteDeviceId?: string;
+  /** Read-only marker for a pre-PluginStream card. Removed on explicit save. */
   dshRemoteWebPort?: number;
   username: string;
   authMode: RemoteAuthMode;
@@ -189,7 +191,6 @@ export interface RemoteServerInput {
   host: string;
   port?: number;
   dshRemoteDeviceId?: string;
-  dshRemoteWebPort?: number;
   username: string;
   authMode: RemoteAuthMode;
   password?: string;
@@ -534,6 +535,7 @@ export interface DshSkillsService {
 }
 
 export interface DshPluginContext {
+  inject?(keys: string[], callback: () => () => void): unknown;
   settings?: DshSettingsService;
   configEditor?: DshConfigEditorService;
   credentials?: DshCredentialsService;
@@ -606,8 +608,6 @@ export const TYPERT_NAMESPACE = "agentRemote";
 export const PLUGIN_SETTINGS_NAMESPACE = "dsh-agent-share";
 export const ACP_ADAPTER_NAMESPACE = "dsh-acp-adapter";
 export const ACP_ADAPTER_PACKAGE = "@zaimokuza/dsh-acp-adapter";
-export const DSH_REMOTE_PACKAGE = "ds-harness-remote";
-export const DEFAULT_DSH_REMOTE_WEB_PORT = 3000;
 export const ACP_ENTRY_PREFIX = "ar-";
 export const ACP_AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const DEFAULT_RELEASE_BASE_URL =

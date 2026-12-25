@@ -71,9 +71,7 @@
     "copyPassword": "复制",
     "noAgents": "未检测到本机 Agent",
     "refreshAgents": "刷新",
-    "dshRemoteTitle": "P2P 打洞",
-    "dshRemotePortAllowed": "P2P 已放行",
-    "dshRemoteAllowPort": "请在本机 ds-harness-remote 设置中授权此 Web 端口",
+    "dshRemoteTitle": "DSH Remote",
     "status": {
       "stopped": "已停止",
       "starting": "启动中",
@@ -103,15 +101,13 @@
       "fingerprintPreset": "已预设主机指纹",
       "transport": "连接方式",
       "transportDirect": "直连",
-      "transportP2p": "P2P 打洞",
+      "transportP2p": "DSH Remote",
       "dshDevice": "已配对设备",
       "dshDevicePlaceholder": "请选择已配对设备",
       "refreshDevices": "刷新设备",
       "loadingDevices": "刷新中...",
       "noDevices": "未发现已配对设备",
-      "dshClientUnavailable": "未检测到 ds-harness-remote 客户端服务",
-      "dshWebPort": "远端 Web 端口",
-      "allowedPorts": "已放行端口",
+      "dshClientUnavailable": "请在两端安装或升级至支持 PluginStream 的 ds-harness-remote。",
       "deviceOnline": "在线",
       "deviceOffline": "离线",
       "name": "名称（选填）",
@@ -129,7 +125,9 @@
       "placementOutside": "常规",
       "placementInside": "沙盒",
       "cancel": "取消",
-      "save": "保存"
+      "save": "保存",
+      "streamAuth": "在提供端的 Remote 本机「第三方插件授权」中开启 dsh-agent-share · stream dsh-agent-share/ssh。无需开放端口。",
+      "migrate": "旧版端口连接。请升级两端 Remote，授权 stream dsh-agent-share/ssh 后重新保存，旧端口将被移除。"
     }
   },
   "sandbox": {

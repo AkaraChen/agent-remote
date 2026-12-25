@@ -498,9 +498,6 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
         ...(input.dshRemoteDeviceId
           ? { dshRemoteDeviceId: input.dshRemoteDeviceId }
           : {}),
-        ...(input.dshRemoteWebPort !== undefined
-          ? { dshRemoteWebPort: input.dshRemoteWebPort }
-          : {}),
         username: input.username,
         authMode: input.authMode,
         ...(input.fingerprint ? { fingerprint: input.fingerprint } : {}),
@@ -576,7 +573,6 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
           name: "Office GPU",
           online: true,
           platform: "linux",
-          allowedPorts: [3000, 3100],
         },
       ]);
     },
@@ -859,7 +855,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         syncedEntryIds: ["ar-local-claude", "ar-gpu-1-claude"],
         dshRemoteHost: {
           installed: true,
-          loopbackPortAllowed: false,
+          registered: true,
+          deviceId: "this-host",
         },
         dshRemoteClient: {
           available: true,
@@ -1389,7 +1386,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(calls).toContain("probeLocalAgents");
 
-      expect(container!.querySelector('[data-testid="dsh-remote-port-instructions"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="dsh-remote-allow-port-btn"]')).toBeNull();
 
       const ipSelect = container!.querySelector(
@@ -1481,6 +1478,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         '[data-testid="share-target-select"]',
       ) as HTMLSelectElement;
       expect(shareTargetSelect).toBeTruthy();
+      expect(shareTargetSelect.textContent).toContain("this-host");
+      expect(shareTargetSelect.textContent).not.toContain("dev-p2p-1");
       await act(async () => {
         shareTargetSelect.value = "192.168.1.88";
         shareTargetSelect.dispatchEvent(
@@ -1564,16 +1563,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       ) as HTMLSelectElement;
       expect(deviceSelect.value).toBe("dev-p2p-1");
 
-      const portChip3100 = container!.querySelector(
-        '[data-testid="remote-port-chip-3100"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        portChip3100.click();
-      });
-      const portInput = container!.querySelector(
-        '[data-testid="remote-input-dsh-web-port"]',
-      ) as HTMLInputElement;
-      expect(portInput.value).toBe("3100");
+      expect(container!.querySelector('[data-testid="remote-input-dsh-web-port"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/ssh");
 
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
@@ -1861,7 +1852,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           },
           acpAdapterInstalled: true,
           syncedEntryIds: [],
-          dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+          dshRemoteHost: { installed: false, registered: false },
           dshRemoteClient: { available: false },
           networkInterfaces: [
             {
@@ -2172,7 +2163,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
             },
             acpAdapterInstalled: false,
             syncedEntryIds: [],
-            dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+            dshRemoteHost: { installed: false, registered: false },
             dshRemoteClient: { available: true },
             networkInterfaces: [
               {
@@ -2229,7 +2220,6 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
               name: "Office GPU",
               online: true,
               platform: "linux",
-              allowedPorts: [3000, 3100],
             },
           ];
         },
@@ -2413,13 +2403,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           ) as HTMLInputElement
         ).value,
       ).toBe("bob");
-      expect(
-        (
-          container!.querySelector(
-            '[data-testid="remote-input-dsh-web-port"]',
-          ) as HTMLInputElement
-        ).value,
-      ).toBe("3100");
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/ssh");
 
       await act(async () => {
         (
@@ -2535,7 +2519,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       acpAdapterInstalled: true,
       syncedEntryIds: [],
-      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
       networkInterfaces: [],
       sandboxCapabilities: {
@@ -2736,7 +2720,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       acpAdapterInstalled: true,
       syncedEntryIds: [],
-      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
       networkInterfaces: [],
       sandboxCapabilities: {
@@ -3000,7 +2984,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       acpAdapterInstalled: true,
       syncedEntryIds: [],
-      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
       networkInterfaces: [],
       sandboxCapabilities: {

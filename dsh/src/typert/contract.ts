@@ -62,10 +62,12 @@ export const UpdateSessionSandboxInputSchema = z.strictObject({
 
 export const DshRemoteHostStatusSchema = z.strictObject({
   installed: z.boolean(),
-  loopbackPortAllowed: z.boolean(),
+  registered: z.boolean(),
+  deviceId: z.string().optional(),
 });
 
 export const DshRemoteClientStatusSchema = z.strictObject({
+  installed: z.boolean().optional(),
   available: z.boolean(),
 });
 
@@ -74,7 +76,6 @@ export const DshRemoteDeviceInfoSchema = z.strictObject({
   name: z.string(),
   online: z.boolean(),
   platform: z.string().optional(),
-  allowedPorts: z.array(z.number()).optional(),
 });
 
 export const BinaryStatusSchema = z.strictObject({
@@ -181,7 +182,6 @@ export const RemoteServerInputSchema = z.strictObject({
   host: z.string(),
   port: z.number().optional(),
   dshRemoteDeviceId: z.string().optional(),
-  dshRemoteWebPort: z.number().optional(),
   username: z.string(),
   authMode: RemoteAuthModeSchema,
   password: z.string().optional(),

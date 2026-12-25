@@ -71,9 +71,7 @@
     "copyPassword": "Copy",
     "noAgents": "No local agents detected",
     "refreshAgents": "Refresh",
-    "dshRemoteTitle": "P2P Tunnel",
-    "dshRemotePortAllowed": "P2P allowed",
-    "dshRemoteAllowPort": "Allow this Web port in local ds-harness-remote settings",
+    "dshRemoteTitle": "DSH Remote",
     "status": {
       "stopped": "Stopped",
       "starting": "Starting",
@@ -103,15 +101,13 @@
       "fingerprintPreset": "Preset host fingerprint",
       "transport": "Connection",
       "transportDirect": "Direct",
-      "transportP2p": "P2P Tunnel",
+      "transportP2p": "DSH Remote",
       "dshDevice": "Paired Device",
       "dshDevicePlaceholder": "Select a paired device",
       "refreshDevices": "Refresh",
       "loadingDevices": "Loading...",
       "noDevices": "No paired devices found",
-      "dshClientUnavailable": "ds-harness-remote client service is unavailable",
-      "dshWebPort": "Remote Web Port",
-      "allowedPorts": "Allowed Ports",
+      "dshClientUnavailable": "Install or upgrade ds-harness-remote on both devices for PluginStream.",
       "deviceOnline": "online",
       "deviceOffline": "offline",
       "name": "Name (optional)",
@@ -129,7 +125,9 @@
       "placementOutside": "Standard",
       "placementInside": "Sandbox",
       "cancel": "Cancel",
-      "save": "Save"
+      "save": "Save",
+      "streamAuth": "On the Host, authorize dsh-agent-share · stream dsh-agent-share/ssh in Remote’s local third-party plugin settings. No port grant is needed.",
+      "migrate": "Legacy port link. Upgrade both Remote installations, authorize stream dsh-agent-share/ssh and save again to remove the old port."
     }
   },
   "sandbox": {

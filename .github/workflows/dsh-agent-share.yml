@@ -26,7 +26,7 @@ jobs:
       - name: Compile the CLI for the SSH integration test
         working-directory: agent-remote
         run: bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote
-      - run: bun test dsh/test/remote-target.test.ts dsh/test/p2p-loopback-e2e.test.ts
+      - run: bun test dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts
         env:
           TEST_AGENT_REMOTE_BIN: ${{ github.workspace }}/agent-remote/dist/agent-remote
       - run: npm pack

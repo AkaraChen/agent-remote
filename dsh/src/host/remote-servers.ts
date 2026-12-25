@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  DEFAULT_DSH_REMOTE_WEB_PORT,
   type AgentPlacement,
   type DshCredentialsService,
   type FingerprintMismatchInfo,
@@ -353,29 +352,13 @@ export class RemoteServersManager {
 
     const transport: RemoteTransportMode = input.transport ?? "direct";
     const dshRemoteDeviceId = input.dshRemoteDeviceId?.trim() || undefined;
-    const dshRemoteWebPort =
-      transport === "dsh-remote-p2p"
-        ? (input.dshRemoteWebPort ?? DEFAULT_DSH_REMOTE_WEB_PORT)
-        : undefined;
-
     let host = input.host.trim();
     const username = input.username.trim();
     if (transport === "dsh-remote-p2p") {
       if (!dshRemoteDeviceId) {
         throw new Error("DSH Remote P2P device ID is required");
       }
-      if (
-        !Number.isInteger(dshRemoteWebPort) ||
-        dshRemoteWebPort! < 1024 ||
-        dshRemoteWebPort! > 65535
-      ) {
-        throw new Error(
-          `DSH Remote web port must be an integer between 1024 and 65535 (got ${dshRemoteWebPort})`,
-        );
-      }
-      if (!host) {
-        host = `dsh-remote://${dshRemoteDeviceId}:${dshRemoteWebPort}`;
-      }
+      host = `dsh-remote://${dshRemoteDeviceId}`;
     } else if (!host) {
       throw new Error("Remote server host is required");
     }
@@ -401,10 +384,9 @@ export class RemoteServersManager {
     const hostChanged =
       existing &&
       ((existing.transport ?? "direct") !== transport ||
-        existing.host !== host ||
-        existing.port !== input.port ||
-        existing.dshRemoteDeviceId !== dshRemoteDeviceId ||
-        existing.dshRemoteWebPort !== dshRemoteWebPort);
+        (transport === "dsh-remote-p2p"
+          ? existing.dshRemoteDeviceId !== dshRemoteDeviceId
+          : existing.host !== host || existing.port !== input.port));
 
     const card: RemoteServerCard = sanitizeCardForStorage({
       id,
@@ -414,7 +396,7 @@ export class RemoteServersManager {
       host,
       ...(input.port !== undefined ? { port: input.port } : {}),
       ...(transport === "dsh-remote-p2p" && dshRemoteDeviceId
-        ? { dshRemoteDeviceId, dshRemoteWebPort }
+        ? { dshRemoteDeviceId }
         : {}),
       username,
       authMode: input.authMode,

@@ -274,20 +274,21 @@ describe("agent-remote:// share URI build & parse", () => {
 
     const p2pUri = buildP2pShareUri({
       deviceId: "dev-office-1",
-      webPort: 3100,
       username: "admin",
       fingerprint: "SHA256:p2pfp",
     });
     expect(p2pUri).toBe(
-      "agent-remote://p2p/dev-office-1:3100?user=admin&fp=SHA256%3Ap2pfp",
+      "agent-remote://p2p/dev-office-1?user=admin&fp=SHA256%3Ap2pfp",
     );
 
+    expect(parseAgentRemoteShareUri("agent-remote://p2p/dev-office-1:3100?user=bob"))
+      .toMatchObject({ legacyP2p: true, dshRemoteDeviceId: "dev-office-1" });
+    expect(parseAgentRemoteShareUri("agent-remote://p2p/%ZZ")).toBeNull();
     const parsedP2p = parseAgentRemoteShareUri(p2pUri);
     expect(parsedP2p).toEqual({
       transport: "dsh-remote-p2p",
-      host: "dsh-remote://dev-office-1:3100",
+      host: "dsh-remote://dev-office-1",
       dshRemoteDeviceId: "dev-office-1",
-      dshRemoteWebPort: 3100,
       username: "admin",
       fingerprint: "SHA256:p2pfp",
     });
@@ -411,7 +412,7 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
         transport: "dsh-remote-p2p",
         deviceId: "dev-1",
       });
-      expect(p2pShareRes.text).toBe("agent-remote://p2p/dev-1:3000?user=admin");
+      expect(p2pShareRes.isError).toBe(true);
 
       const importRes = await manageTool.execute({
         action: "import_uri",

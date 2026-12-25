@@ -4,70 +4,20 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { z } from "zod";
+import { mockRemote } from "./stream-fixture.ts";
 import { createAuth } from "../../agent-remote/src/auth/index.ts";
 import { openDatabase } from "../../agent-remote/src/db/index.ts";
 import {
-  createBunWsSshBridge,
   startSshGatewayServer,
   type SshGatewayServer,
   type StartSshGatewayOptions,
-  type WsSshSocketData,
 } from "../../agent-remote/src/ssh/index.ts";
 import {
   createAgentRemotePlugin,
   type CordisEntryLike,
   type DshPluginContext,
 } from "../src/index.ts";
-import {
-  P2P_WS_CHUNK_BYTES,
-  type DshHarnessRemoteClientServiceLike,
-  type DshRemoteHandleLike,
-} from "../src/host/p2p-loopback-bridge.ts";
-
-const LOOPBACK_MAX_WS_BYTES = 256 * 1024;
-const LOOPBACK_MAX_QUEUE_BYTES = 1024 * 1024;
-const LOOPBACK_MAX_QUEUE_MESSAGES = 256;
-
-const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
-/**
- * Exact `.strict()` Zod schema mirroring `liguobao/ds-harness-remote@0.6.13`
- * `packages/protocol/src/loopback.ts`. Any extra/missing field throws immediately.
- */
-const LoopbackRequestSchema = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("describe") }).strict(),
-  z
-    .object({
-      op: z.literal("ws.open"),
-      id: z.string().min(1),
-      port: z.number().int().min(1024).max(65535),
-      path: z.string().startsWith("/"),
-      headers: z.array(z.tuple([z.string(), z.string()])),
-      protocols: z.array(z.string()),
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal("ws.send"),
-      id: z.string().min(1),
-      data: z.string().regex(BASE64_RE),
-      binary: z.boolean(),
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal("ws.read"),
-      id: z.string().min(1),
-    })
-    .strict(),
-  z
-    .object({
-      op: z.literal("close"),
-      id: z.string().min(1),
-    })
-    .strict(),
-]);
+import { AgentShareStreamHost } from "../src/host/plugin-stream.ts";
 
 const tempDirs: string[] = [];
 
@@ -273,282 +223,8 @@ function createEchoLargePayloadRuntime(id = "p2p-test-agent"): GatewayRuntime {
   } as unknown as GatewayRuntime;
 }
 
-/**
- * Simulates real `liguobao/ds-harness-remote@0.6.13` `LoopbackHost` + `ClientModeRuntime`
- * using Bun's built-in global `WebSocket` (zero `ws` package), strictly enforcing:
- * - `ConnectedRemote = { target: { deviceId, name }, client: { rpc(method, payload, signal) } }`
- * - Zod `.strict()` `LoopbackRequestSchema` on every `loopback.call`
- * - `LOOPBACK_MAX_WS_BYTES = 256 KiB` per `ws.send`, `<= 1 MiB` / `< 256` queue limits
- * - Bare `AbortSignal` parameter checks on `withToolRemote`, `discoverToolWebServices`, and `client.rpc`
- */
-function createStrictMockDshRemoteClient(params: {
-  deviceId: string;
-  deviceName: string;
-  getAllowedPorts: () => number[];
-}) {
-  const activeLeaseSet = new Set<DshRemoteHandleLike>();
-  let totalAcquires = 0;
-  let totalReleases = 0;
-  let describeCalls = 0;
-  let maxObservedSendBytes = 0;
-
-  interface OpenWsState {
-    ws: WebSocket;
-    queue: Array<{ data: string; binary: boolean; byteLength: number }>;
-    queuedBytes: number;
-    closed: boolean;
-    waiters: Array<() => void>;
-  }
-
-  const handles = new Map<string, OpenWsState>();
-
-  const wake = (state: OpenWsState) => {
-    while (state.waiters.length > 0) {
-      state.waiters.shift()!();
-    }
-  };
-
-  const createConnectedRemote = (): DshRemoteHandleLike => ({
-    target: {
-      deviceId: params.deviceId,
-      name: params.deviceName,
-    },
-    client: {
-      async rpc<T = unknown>(
-        method: string,
-        payload?: unknown,
-        signal?: AbortSignal,
-      ): Promise<T> {
-        if (signal !== undefined && !(signal instanceof AbortSignal)) {
-          throw new TypeError("client.rpc 3rd argument must be a bare AbortSignal");
-        }
-        if (method !== "loopback.call") {
-          throw new Error(`Unexpected RPC method: ${method}`);
-        }
-
-        const parsed = LoopbackRequestSchema.parse(payload);
-
-        if (parsed.op === "describe") {
-          describeCalls += 1;
-          return { ports: [...params.getAllowedPorts()] } as T;
-        }
-
-        if (parsed.op === "ws.open") {
-          const allowed = params.getAllowedPorts();
-          if (!allowed.includes(parsed.port)) {
-            throw new Error(`Loopback port ${parsed.port} is not in loopback.ports`);
-          }
-          if (handles.has(parsed.id)) {
-            throw new Error(`Duplicate loopback handle id: ${parsed.id}`);
-          }
-          const ws = new WebSocket(`ws://127.0.0.1:${parsed.port}${parsed.path}`);
-          ws.binaryType = "arraybuffer";
-          const state: OpenWsState = {
-            ws,
-            queue: [],
-            queuedBytes: 0,
-            closed: false,
-            waiters: [],
-          };
-
-          ws.addEventListener("message", (event) => {
-            const raw = event.data;
-            let buf: Buffer;
-            let binary = true;
-            if (raw instanceof ArrayBuffer) {
-              buf = Buffer.from(raw);
-            } else if (ArrayBuffer.isView(raw)) {
-              buf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-            } else {
-              buf = Buffer.from(String(raw), "utf8");
-              binary = false;
-            }
-            if (buf.byteLength > LOOPBACK_MAX_WS_BYTES) {
-              state.closed = true;
-              ws.close(1009, "Frame exceeds 256 KiB limit");
-              wake(state);
-              return;
-            }
-            if (
-              state.queue.length >= LOOPBACK_MAX_QUEUE_MESSAGES ||
-              state.queuedBytes + buf.byteLength > LOOPBACK_MAX_QUEUE_BYTES
-            ) {
-              state.closed = true;
-              ws.close(1009, "Queue overflow (>1MiB or >=256 msgs)");
-              wake(state);
-              return;
-            }
-            state.queue.push({
-              data: buf.toString("base64"),
-              binary,
-              byteLength: buf.byteLength,
-            });
-            state.queuedBytes += buf.byteLength;
-            wake(state);
-          });
-
-          ws.addEventListener("close", () => {
-            state.closed = true;
-            wake(state);
-          });
-          ws.addEventListener("error", () => {
-            state.closed = true;
-            wake(state);
-          });
-
-          await new Promise<void>((resolve, reject) => {
-            const onOpen = () => {
-              cleanup();
-              resolve();
-            };
-            const onErr = () => {
-              cleanup();
-              reject(new Error("Mock LoopbackHost failed to open local WS"));
-            };
-            const onClose = () => {
-              cleanup();
-              reject(new Error("Mock LoopbackHost WS closed during handshake"));
-            };
-            const cleanup = () => {
-              ws.removeEventListener("open", onOpen);
-              ws.removeEventListener("error", onErr);
-              ws.removeEventListener("close", onClose);
-            };
-            ws.addEventListener("open", onOpen);
-            ws.addEventListener("error", onErr);
-            ws.addEventListener("close", onClose);
-          });
-
-          handles.set(parsed.id, state);
-          return { protocol: "" } as T;
-        }
-
-        if (parsed.op === "ws.send") {
-          const state = handles.get(parsed.id);
-          if (!state || state.closed || state.ws.readyState !== WebSocket.OPEN) {
-            throw new Error(`WebSocket handle ${parsed.id} is closed`);
-          }
-          const decoded = Buffer.from(parsed.data, "base64");
-          if (decoded.byteLength > LOOPBACK_MAX_WS_BYTES) {
-            throw new Error(
-              `ws.send exceeded LOOPBACK_MAX_WS_BYTES (${decoded.byteLength} > ${LOOPBACK_MAX_WS_BYTES})`,
-            );
-          }
-          if (decoded.byteLength > maxObservedSendBytes) {
-            maxObservedSendBytes = decoded.byteLength;
-          }
-          const copy = new Uint8Array(decoded.byteLength);
-          copy.set(decoded);
-          state.ws.send(copy);
-          return {} as T;
-        }
-
-        if (parsed.op === "ws.read") {
-          const state = handles.get(parsed.id);
-          if (!state) {
-            return { messages: [], closed: true } as T;
-          }
-          while (state.queue.length === 0 && !state.closed) {
-            if (signal?.aborted) {
-              return { messages: [], closed: true } as T;
-            }
-            await new Promise<void>((resolve) => {
-              const onAbort = () => resolve();
-              signal?.addEventListener("abort", onAbort, { once: true });
-              state.waiters.push(() => {
-                signal?.removeEventListener("abort", onAbort);
-                resolve();
-              });
-            });
-          }
-          const batch = state.queue.splice(0, state.queue.length);
-          state.queuedBytes = 0;
-          return {
-            messages: batch.map((m) => ({ data: m.data, binary: m.binary })),
-            closed: state.closed,
-          } as T;
-        }
-
-        // parsed.op === "close"
-        const state = handles.get(parsed.id);
-        if (state) {
-          handles.delete(parsed.id);
-          state.closed = true;
-          wake(state);
-          if (
-            state.ws.readyState === WebSocket.OPEN ||
-            state.ws.readyState === WebSocket.CONNECTING
-          ) {
-            state.ws.close(1000);
-          }
-        }
-        return {} as T;
-      },
-    },
-  });
-
-  const client: DshHarnessRemoteClientServiceLike = {
-    async devices() {
-      return [
-        {
-          deviceId: params.deviceId,
-          name: params.deviceName,
-          online: true,
-          platform: "linux",
-        },
-      ];
-    },
-    async withToolRemote<T>(
-      targetDeviceId: string,
-      signal: AbortSignal,
-      query: (remote: DshRemoteHandleLike, activeSignal: AbortSignal) => Promise<T>,
-    ): Promise<T> {
-      if (!(signal instanceof AbortSignal)) {
-        throw new TypeError("withToolRemote 2nd argument must be a bare AbortSignal");
-      }
-      if (targetDeviceId !== params.deviceId) {
-        throw new Error(`Unknown device ${targetDeviceId}`);
-      }
-      const remote = createConnectedRemote();
-      totalAcquires++;
-      activeLeaseSet.add(remote);
-      try {
-        return await query(remote, signal);
-      } finally {
-        activeLeaseSet.delete(remote);
-        totalReleases++;
-      }
-    },
-    async discoverToolWebServices(targetDeviceId: string, signal: AbortSignal) {
-      if (!(signal instanceof AbortSignal)) {
-        throw new TypeError(
-          "discoverToolWebServices 2nd argument must be a bare AbortSignal",
-        );
-      }
-      if (targetDeviceId !== params.deviceId) {
-        return { ports: [] };
-      }
-      return createConnectedRemote().client.rpc<{ ports: number[] }>(
-        "loopback.call", { op: "describe" }, signal,
-      );
-    },
-  };
-
-  return {
-    client,
-    stats: () => ({
-      activeLeases: activeLeaseSet.size,
-      totalAcquires,
-      totalReleases,
-      describeCalls,
-      maxObservedSendBytes,
-      openHandles: handles.size,
-    }),
-  };
-}
-
-describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contract)", () => {
-  it("respects local Host authorization, lists devices via loopback.call describe, spawns bare ACP entry with >300 KiB payload, keeps disabled P2P bridge closed, and cleanly releases leases", async () => {
+describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
+  it("authenticates, pins the host, sends >300 KiB over ACP and releases disabled bridges", async () => {
     const dshHome = createTempDir("dsh-p2p-home-");
     const dbDir = createTempDir("dsh-p2p-db-");
     const dataDir = createTempDir("dsh-p2p-data-");
@@ -573,7 +249,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
     });
 
     let sshServer: SshGatewayServer | null = null;
-    let webServer: Bun.Server<WsSshSocketData> | null = null;
+    let provider: AgentShareStreamHost | undefined;
 
     try {
       sshServer = await startSshGatewayServer({
@@ -586,29 +262,10 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
         resolveHostApiKey: () => null,
       });
 
-      const wsBridge = createBunWsSshBridge({ sshServer });
-      webServer = Bun.serve<WsSshSocketData>({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch(req, server) {
-          const res = wsBridge.tryUpgrade(req, server);
-          if (res !== false) return res;
-          return new Response("Not Found", { status: 404 });
-        },
-        websocket: wsBridge.websocket,
-      });
-
-      const webPort = webServer.port!;
-      let runtimeAllowedPorts: number[] = [];
-      const setLoopbackPortsCalls: number[][] = [];
-
-      const mockRemote = createStrictMockDshRemoteClient({
-        deviceId: "dev-lab-gpu",
-        deviceName: "Lab GPU Host",
-        getAllowedPorts: () => runtimeAllowedPorts,
-      });
-
-      // Mock Cordis entries: @zaimokuza/dsh-acp-adapter AND ds-harness-remote
+      const remote = mockRemote("dev-lab-gpu");
+      provider = new AgentShareStreamHost({ get: () => remote.host }, () => ({
+        baseIp: "127.0.0.1", sshPort: sshServer!.port, webPort: 3000,
+      }));
       const acpEntry: CordisEntryLike = {
         id: "dsh-acp-adapter",
         options: {
@@ -617,17 +274,6 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
           config: { agents: {} },
         },
       };
-      const dshRemoteEntry: CordisEntryLike = {
-        id: "ds-harness-remote",
-        options: {
-          id: "ds-harness-remote",
-          name: "ds-harness-remote",
-          config: {
-            loopback: { ports: [] },
-          },
-        },
-      };
-
       const credentialsStore = new Map<string, string>();
 
 
@@ -647,10 +293,10 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
         },
         configEditor: {
           entries() {
-            return [acpEntry, dshRemoteEntry];
+            return [acpEntry];
           },
           async edit(entry, updater) {
-            expect(entry).not.toBe(dshRemoteEntry);
+            expect(entry).toBe(acpEntry);
             const current = (entry.options.config ?? {}) as Record<string, unknown>;
             entry.options.config = updater(current as never) as Record<string, unknown>;
           },
@@ -665,18 +311,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
           },
         },
         get(key: string) {
-          if (key === "dsHarnessRemoteClient") return mockRemote.client;
-          if (key === "dsHarnessRemote") {
-            return {
-              setLoopbackPorts(ports: readonly number[]) {
-                runtimeAllowedPorts = [...ports];
-                setLoopbackPortsCalls.push([...ports]);
-              },
-              getLoopbackPorts() {
-                return runtimeAllowedPorts;
-              },
-            };
-          }
+          if (key === "dsHarnessRemoteClient") return remote.client;
           return (ctx as Record<string, unknown>)[key];
         },
       };
@@ -685,11 +320,17 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
         dshHome,
         initialConfig: {
           binaryPath: cliShim,
+          remoteServers: [{
+            id: "lab-p2p", name: "Legacy", enabled: true, transport: "dsh-remote-p2p",
+            host: "dsh-remote://dev-lab-gpu:3000", dshRemoteDeviceId: "dev-lab-gpu",
+            dshRemoteWebPort: 3000, fingerprint: sshServer.hostKeyFingerprint,
+            username: "alice", authMode: "password", tools: "client", placement: "outside", agents: [],
+          }],
           localServer: {
             enabled: false,
             baseIp: "127.0.0.1",
             sshPort: 2222,
-            webPort,
+            webPort: 3000,
             exposeLocalRuntime: false,
             localTools: "client",
             preferSandboxPlacement: false,
@@ -700,41 +341,18 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
       });
 
       try {
-        // 1. Verify dshRemoteHost & dshRemoteClient snapshot before allowing port
-        const initialSnap = await controller.rpc.getState();
-        expect(initialSnap.dshRemoteHost).toEqual({
-          installed: true,
-          loopbackPortAllowed: false,
-        });
-        expect(initialSnap.dshRemoteClient).toEqual({ available: true });
-
-        // Simulate explicit authorization by the user in Remote's local settings.
-        expect("allowLocalPortInDshRemote" in controller.rpc).toBe(false);
-        expect(setLoopbackPortsCalls).toEqual([]);
-        runtimeAllowedPorts = [webPort];
-        expect((await controller.rpc.getState()).dshRemoteHost.loopbackPortAllowed).toBe(true);
-
-        const devices = await controller.rpc.listDshRemoteDevices();
-        expect(devices).toEqual([
-          {
-            id: "dev-lab-gpu",
-            name: "Lab GPU Host",
-            online: true,
-            platform: "linux",
-            allowedPorts: [webPort],
-          },
-        ]);
-        expect(mockRemote.stats().describeCalls).toBeGreaterThanOrEqual(1);
-
-        // 4. Save P2P card + probe it over local bridge -> strict loopback.call -> real /api/ws-ssh
-        await controller.rpc.saveRemoteServer({
+        expect((await controller.rpc.getState()).dshRemoteClient.available).toBe(true);
+        expect((await controller.rpc.listDshRemoteDevices())[0]?.id).toBe("dev-lab-gpu");
+        expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
+        await expect(controller.rpc.probeRemoteServer("lab-p2p")).rejects.toThrow("Legacy");
+        expect(remote.requests).toHaveLength(0);
+        const migrated = await controller.rpc.saveRemoteServer({
           id: "lab-p2p",
           name: "Lab P2P",
           enabled: true,
           transport: "dsh-remote-p2p",
           host: "",
           dshRemoteDeviceId: "dev-lab-gpu",
-          dshRemoteWebPort: webPort,
           username: "alice",
           authMode: "password",
           password: "P2pSecretPassword123!",
@@ -742,6 +360,8 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
           placement: "outside",
         });
 
+        expect(migrated.settings.remoteServers[0]?.dshRemoteWebPort).toBeUndefined();
+        expect(migrated.settings.remoteServers[0]?.fingerprint).toBe(sshServer.hostKeyFingerprint);
         const probedSnap = await controller.rpc.probeRemoteServer("lab-p2p");
         const p2pCard = probedSnap.settings.remoteServers.find((c) => c.id === "lab-p2p");
         expect(p2pCard).toBeTruthy();
@@ -858,11 +478,8 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
           });
         }
 
-        // Verify chunking strictly <= 64 KiB
-        const midStats = mockRemote.stats();
-        expect(midStats.totalAcquires).toBeGreaterThanOrEqual(2);
-        expect(midStats.maxObservedSendBytes).toBeGreaterThan(0);
-        expect(midStats.maxObservedSendBytes).toBeLessThanOrEqual(P2P_WS_CHUNK_BYTES);
+        expect(remote.requests.length).toBeGreaterThanOrEqual(2);
+        expect(remote.requests.every(id => id === "dev-lab-gpu")).toBe(true);
 
         // 6. Disabling P2P card MUST close local TCP bridge and NOT re-open it via materializeAllCardClientConfigs
         await controller.rpc.toggleRemoteServer("lab-p2p", false);
@@ -875,15 +492,10 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
         await controller.dispose();
       }
 
-      // 7. Verify dispose cleanly released all exact ConnectedRemote leases and closed handles
-      await new Promise((r) => setTimeout(r, 50));
-      const finalStats = mockRemote.stats();
-      expect(finalStats.activeLeases).toBe(0);
-      expect(finalStats.totalReleases).toBe(finalStats.totalAcquires);
-      expect(finalStats.openHandles).toBe(0);
+      expect(remote.active.size).toBe(0);
       expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
     } finally {
-      webServer?.stop(true);
+      provider?.dispose();
       await sshServer?.close();
       dbCtx.close();
     }

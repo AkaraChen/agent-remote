@@ -1,0 +1,335 @@
+import * as net from "node:net";
+import { networkInterfaces } from "node:os";
+import {
+  PLUGIN_ID, readCtxService, type DshPluginContext, type DshRemoteClientStatus,
+  type DshRemoteDeviceInfo, type DshRemoteHostStatus, type RemoteServerCard,
+} from "../shared/types.ts";
+import type { SelfHeldPorts } from "./port-scanner.ts";
+
+export const SSH_ENDPOINT = "dsh-agent-share/ssh";
+export const STREAM_UPGRADE = "Install or upgrade ds-harness-remote on both devices for PluginStream and authorize stream dsh-agent-share/ssh on the Host.";
+
+// Structural subset of Remote's optional public API. No runtime dependency.
+export interface PluginStream {
+  readonly signal: AbortSignal;
+  read(): Promise<Uint8Array | null>;
+  write(bytes: Uint8Array): Promise<void>;
+  close(): void;
+}
+
+export type StreamHandler = (stream: PluginStream, peerDeviceId: string) => Promise<void>;
+interface RemoteHost {
+  registerPluginStream?(ctx: DshPluginContext, endpoint: string, handler: StreamHandler): () => void;
+  hostStatus?(): { deviceId?: string };
+}
+
+interface RemoteClient {
+  devices?(): Promise<DshRemoteDeviceInfoWithId[]>;
+  openPluginStream?(ctx: DshPluginContext, deviceId: string, packageName: string,
+    endpoint: string, signal: AbortSignal): Promise<PluginStream>;
+}
+type DshRemoteDeviceInfoWithId = Omit<DshRemoteDeviceInfo, "id"> & { deviceId: string };
+
+function clientFor(ctx: DshPluginContext) {
+  return readCtxService<RemoteClient>(ctx, "dsHarnessRemoteClient");
+}
+
+export function getDshRemoteClientStatus(ctx: DshPluginContext): DshRemoteClientStatus {
+  const client = clientFor(ctx);
+  return { available: typeof client?.openPluginStream === "function", installed: !!client };
+}
+
+export async function listDshRemoteDevices(ctx: DshPluginContext): Promise<DshRemoteDeviceInfo[]> {
+  const client = clientFor(ctx);
+  if (!client?.openPluginStream || !client.devices) return [];
+  return (await client.devices()).flatMap(({ deviceId, name, online, platform }) =>
+    deviceId && deviceId.trim() === deviceId
+      ? [{ id: deviceId, name: name || deviceId, online, ...(platform ? { platform } : {}) }]
+      : []);
+}
+
+// Independent pumps are essential: Remote acknowledges writes only as the peer reads.
+async function pipeSsh(socket: net.Socket, stream: PluginStream): Promise<void> {
+  const stop = () => {
+    socket.destroy();
+    stream.close();
+  };
+  socket.once("error", stop);
+  socket.once("close", stop);
+  stream.signal.addEventListener("abort", stop, { once: true });
+  try {
+    stream.signal.throwIfAborted();
+    if (socket.destroyed) return;
+    socket.setNoDelay(true);
+    const upload = async () => {
+      for await (const bytes of socket) await stream.write(bytes);
+    };
+    const download = async () => {
+      for (;;) {
+        const bytes = await stream.read();
+        if (bytes === null) return;
+        await new Promise<void>((resolve, reject) => {
+          socket.write(bytes, err => err ? reject(err) : resolve());
+        });
+      }
+    };
+    await Promise.race([upload(), download()]);
+  } finally {
+    stream.signal.removeEventListener("abort", stop);
+    stop();
+  }
+}
+
+export class AgentShareStreamHost {
+  private host?: RemoteHost;
+  private unregister?: () => void;
+  private streams = new Set<PluginStream>();
+  private disposed = false;
+
+  constructor(private ctx: DshPluginContext, private gateway: () => SelfHeldPorts | null) {
+    // Keep the plugin's own context for Cordis owner verification, including late injection.
+    ctx.inject?.(["dsHarnessRemote"], () => {
+      this.refresh();
+      return () => this.detach();
+    });
+    this.refresh();
+  }
+
+  private refresh() {
+    const host = readCtxService<RemoteHost>(this.ctx, "dsHarnessRemote");
+    if (this.disposed || (host === this.host && this.unregister)) return;
+    this.detach();
+    this.host = host;
+    if (!host?.registerPluginStream) return;
+    try {
+      this.unregister = host.registerPluginStream(this.ctx, SSH_ENDPOINT, async (stream, peer) => {
+        const bound = this.gateway();
+        if (!peer || !bound || this.disposed || this.host !== host || stream.signal.aborted) {
+          stream.close();
+          return;
+        }
+        // Never accept an address or port from a peer. Only the running managed SSH listener.
+        const address = bound.baseIp === "0.0.0.0" ? "127.0.0.1" : bound.baseIp;
+        if (address !== "127.0.0.1" && !Object.values(networkInterfaces()).flat()
+          .some(info => info?.address === address)) {
+          stream.close();
+          return;
+        }
+        this.streams.add(stream);
+        try {
+          await pipeSsh(net.connect(bound.sshPort, address), stream);
+        } finally {
+          this.streams.delete(stream);
+          stream.close();
+        }
+      });
+    } catch {
+      this.ctx.logger?.warn?.("Could not register Agent Share SSH stream with Remote");
+    }
+  }
+
+  status(): DshRemoteHostStatus {
+    this.refresh();
+    const deviceId = this.unregister && this.host?.hostStatus?.().deviceId;
+    return { installed: !!this.host, registered: !!this.unregister, ...(deviceId ? { deviceId } : {}) };
+  }
+
+  disconnect() {
+    for (const stream of this.streams) stream.close();
+    this.streams.clear();
+  }
+
+  private detach() {
+    this.disconnect();
+    this.unregister?.();
+    this.unregister = undefined;
+    this.host = undefined;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.detach();
+  }
+}
+
+interface ActiveBridgeEntry {
+  deviceId: string;
+  address: string;
+  server: net.Server;
+  connections: Set<Promise<void>>;
+  activeSockets: Set<net.Socket>;
+  activeAbortControllers: Set<AbortController>;
+}
+
+export class DshRemoteP2pBridgeManager {
+  private readonly ctx: DshPluginContext;
+  private readonly bridges = new Map<string, ActiveBridgeEntry>();
+
+  constructor(ctx: DshPluginContext) {
+    this.ctx = ctx;
+  }
+
+  getBridgeAddress(cardId: string): string | undefined {
+    return this.bridges.get(cardId)?.address;
+  }
+
+  // Serialize listener changes so a pending listen cannot outlive disable/dispose.
+  private pending: Promise<void> = Promise.resolve();
+  private disposed = false;
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(operation);
+    this.pending = result.then(() => {}, () => {});
+    return result;
+  }
+
+  ensureBridge(card: RemoteServerCard): Promise<string> {
+    return this.enqueue(() => this.open(card));
+  }
+
+  private async open(card: RemoteServerCard): Promise<string> {
+    if (this.disposed) throw new Error("P2P bridge disposed");
+    if (card.dshRemoteWebPort !== undefined) throw new Error("Migrate the legacy Remote card first");
+    const deviceId = card.dshRemoteDeviceId;
+    if (!deviceId || deviceId.trim() !== deviceId) {
+      throw new Error(
+        `Remote server "${card.name}" is configured for dsh-remote-p2p without a device ID`,
+      );
+    }
+    const existing = this.bridges.get(card.id);
+    if (existing?.deviceId === deviceId) {
+      return existing.address;
+    }
+
+    if (existing) {
+      await this.close(card.id);
+    }
+
+    const server = net.createServer();
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      server.close();
+      throw new Error("Failed to determine local P2P bridge port");
+    }
+
+    const address = `127.0.0.1:${addr.port}`;
+    const entry: ActiveBridgeEntry = {
+      deviceId,
+      address,
+      server,
+      connections: new Set(),
+      activeSockets: new Set(),
+      activeAbortControllers: new Set(),
+    };
+
+    server.on("connection", (socket: net.Socket) => {
+      socket.setNoDelay(true);
+      entry.activeSockets.add(socket);
+      const connection = this.handleLocalConnection(entry, socket);
+      entry.connections.add(connection);
+      void connection.finally(() => entry.connections.delete(connection));
+    });
+
+    this.bridges.set(card.id, entry);
+    return address;
+  }
+
+  private async handleLocalConnection(
+    entry: ActiveBridgeEntry,
+    socket: net.Socket,
+  ): Promise<void> {
+    const abortController = new AbortController();
+    entry.activeAbortControllers.add(abortController);
+
+    const abort = () => abortController.abort();
+    const timeout = setTimeout(abort, 65_000);
+    timeout.unref();
+    socket.once("error", abort);
+    socket.once("close", abort);
+    socket.once("end", abort);
+    try {
+      const client = clientFor(this.ctx);
+      if (!client?.openPluginStream) throw new Error(STREAM_UPGRADE);
+      const stream = await client.openPluginStream(
+        this.ctx, entry.deviceId, PLUGIN_ID, SSH_ENDPOINT, abortController.signal,
+      );
+      clearTimeout(timeout);
+      if (abortController.signal.aborted) stream.close();
+      else await pipeSsh(socket, stream);
+    } catch {
+      // A denied, revoked or unsupported stream ends this SSH connection.
+    } finally {
+      clearTimeout(timeout);
+      abort();
+      socket.destroy();
+      entry.activeSockets.delete(socket);
+      entry.activeAbortControllers.delete(abortController);
+    }
+  }
+
+  syncCards(cards: readonly RemoteServerCard[]): Promise<void> {
+    return this.enqueue(() => this.reconcile(cards));
+  }
+
+  private async reconcile(cards: readonly RemoteServerCard[]): Promise<void> {
+    const desiredIds = new Set<string>();
+    for (const card of cards) {
+      if (card.enabled && card.transport === "dsh-remote-p2p" &&
+          card.dshRemoteWebPort === undefined && card.dshRemoteDeviceId?.trim() &&
+          card.dshRemoteDeviceId === card.dshRemoteDeviceId.trim() &&
+          getDshRemoteClientStatus(this.ctx).available) {
+        desiredIds.add(card.id);
+        await this.open(card);
+      }
+    }
+
+    for (const existingId of Array.from(this.bridges.keys())) {
+      if (!desiredIds.has(existingId)) {
+        await this.close(existingId);
+      }
+    }
+  }
+
+  closeBridge(cardId: string): Promise<void> {
+    return this.enqueue(() => this.close(cardId));
+  }
+
+  private async close(cardId: string): Promise<void> {
+    const entry = this.bridges.get(cardId);
+    if (!entry) return;
+    this.bridges.delete(cardId);
+
+    for (const ac of Array.from(entry.activeAbortControllers)) {
+      ac.abort();
+    }
+    entry.activeAbortControllers.clear();
+
+    for (const sock of Array.from(entry.activeSockets)) {
+      try {
+        sock.destroy();
+      } catch {
+        // Ignore
+      }
+    }
+    entry.activeSockets.clear();
+
+    await new Promise<void>((resolve) => {
+      entry.server.close(() => resolve());
+    });
+    await Promise.allSettled(entry.connections);
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await this.enqueue(() => Promise.all([...this.bridges.keys()].map(id => this.close(id))));
+  }
+}

@@ -22,12 +22,23 @@ dsh plugin --profile web add @zaimokuza/dsh-acp-adapter ./dsh-agent-share-*.tgz
 ## 连接远端服务器
 
 - **SSH 直连**。填写 Host、SSH 端口、账号及密码或私钥。直连和本机共享均可独立使用，无需安装 Remote。
-- **P2P 隧道**。两端安装并配置 `ds-harness-remote`。在提供 Agent 的设备启用本机共享，在该设备的 Remote 本地设置中手动授权网关的 **Web 端口**。在使用端添加远端服务器，选择 P2P、目标设备及该端口，再填写 Agent Share 账号凭据。通过可信渠道核对 SSH 主机指纹，指纹变化时请先核实原因。
+- **DSH Remote**。两端都需要带有 PluginStream 的 `ds-harness-remote`。该接口目前在 [Remote 源码](https://github.com/liguobao/ds-harness-remote) 中，安装前请确认所用版本包含 `registerPluginStream` 和 `openPluginStream`。
 
-隧道仅监听 127.0.0.1，通过 Remote 的 loopback 服务访问目标的 `/api/ws-ssh`。设备发现使用 Remote 的公开接口，连接依赖 0.6.x 运行时的内部方法 `withToolRemote`。若接口缺失、授权失败或设备身份不匹配，连接将关闭。不会改用当前设备或 SSH 直连，也不会自动开放端口。
+### 通过 Remote 共享
+
+1. 在提供端启用「共享本机」。仅通过 Remote 使用时，可将网关绑定到 `127.0.0.1`。
+2. 在提供端本机的 Remote 设置中打开「第三方插件授权」，仅勾选 **`dsh-agent-share · stream dsh-agent-share/ssh`**。无需放行 Web 或 SSH 端口。撤销授权会断开已有流。
+3. 在使用端添加远端服务器，选择「DSH Remote」及目标设备，填写 Agent Share 账号和密码或私钥。通过可信渠道核对 SSH 指纹。指纹变化时请先核实原因。
+4. 也可以在提供端的共享地址中选择 Remote，再复制链接。链接采用 `agent-remote://p2p/<本机Host设备ID>?user=admin&fp=...`，不含密码和端口。使用端粘贴链接后请确认目标设备。
+
+Remote 负责选择直连或中继。消费端为每张卡提供仅监听 `127.0.0.1` 的临时 SSH 桥，提供端仅连接本插件启动的 SSH 网关。接口缺失、目标不可用或授权失败时，连接关闭，不切换设备或改走 SSH 直连。原有独立 SSH 和 WebSocket 服务仍可单独使用。
+
+### 从旧版端口连接迁移
+
+旧卡保留设备 ID、账号和 SSH 指纹，重新保存前不会启动隧道。升级两端 Remote 并完成精确流授权后，编辑卡片、核对目标和指纹并保存。旧版含端口链接可在设置中粘贴，保存时移除端口。若之前仅为 Agent Share 开放过 Remote Web 端口，请在本机 Remote 设置中撤销该端口授权。
 
 ## 开发与打包
 
-在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。提交源码时同步更新 `dsh/dist`，以便 DSH 无需执行安装脚本就能加载仓库。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。P2P 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
+在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。提交源码时同步更新 `dsh/dist`，以便 DSH 无需执行安装脚本就能加载仓库。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
 
 在 `dsh/` 下运行 `npm pack` 生成插件压缩包。GitHub Actions 仅上传压缩包，不发布到 npm。
