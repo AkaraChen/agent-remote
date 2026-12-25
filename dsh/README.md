@@ -18,13 +18,13 @@ bun install --frozen-lockfile
 bun run --cwd dsh build
 dsh plugin --profile web add "link:$PWD/dsh"
 
-# 或解压 GitHub Actions 的 dsh-agent-share 工件后，在 tgz 所在目录
-dsh plugin --profile web add ./dsh-agent-share-*.tgz
+# Apple Silicon Mac（含 M4）在下载并解压 Actions 工件后执行
+dsh plugin --profile desktop add ./dsh-agent-share-*-darwin-arm64.tgz
 ```
 
 本机共享、SSH 和 Remote 流无需 ACP adapter。要在主会话中使用同步的 Agent，请另行选择与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`。目前 npm 的 `0.2.2-rc.5.7` 声明仅兼容 DSH `0.2.2-rc.5`，请勿在 DSH 0.3 上强制安装该版本。
 
-重启对应的 DSH 配置，在设置中打开 **Agent Share**。npm 安装会按系统和 CPU 选择同版本的原生包，请保留可选依赖。离线安装可从 Actions 下载对应平台的 `dsh-agent-share-<平台>-offline` 工件，解压后安装其中的 `.tgz`。两种安装都不依赖安装脚本，首次使用时插件会在本地解压、校验 SHA-256 并缓存。
+重启对应的 DSH 配置，在设置中打开 **Agent Share**。npm 安装会按系统和 CPU 选择同版本的原生包，请保留可选依赖。推送到 main、推送 v 开头的标签或手动运行打包工作流时，CI 会在五个平台分别编译并验证离线包。PR 只构建 Linux x64。离线安装可从 Actions 下载对应平台的 `dsh-agent-share-<平台>-offline` 工件，解压后安装其中的 `.tgz`。标签发布时也可从 GitHub Release 直接下载对应平台的 .tgz 和 SHA256SUMS，在 macOS 上执行 `shasum -a 256 -c SHA256SUMS --ignore-missing` 校验。两种安装都不依赖安装脚本，首次使用时插件会在本地解压、校验 SHA-256 并缓存。
 
 手动指定的二进制路径及 `AGENT_REMOTE_BIN` 优先于随包版本，切换回随包版本请清空这些覆盖项。Git 安装不含平台包，仍沿用缓存或 GitHub Releases 下载。
 

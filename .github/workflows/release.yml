@@ -61,9 +61,15 @@ jobs:
         env:
           TAG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
+          set -euo pipefail
+          actual=$(node -p "process.platform + '-' + process.arch")
+          target="${{ matrix.target }}"
+          [[ "$actual" == "${target/windows/win32}" ]] || { echo "Unexpected runner: $actual"; exit 1; }
           node dsh/scripts/package-native.mjs platform packages-out
           mkdir offline
-          mv packages-out/dsh-agent-share-[0-9]*.tgz offline/
+          version=${TAG_VERSION#v}
+          version=${version:-$(node -p "require('./dsh/package.json').version")}
+          mv "packages-out/dsh-agent-share-$version.tgz" "offline/dsh-agent-share-$version-$target.tgz"
           tar -xzf offline/*.tgz
           node dsh/scripts/check-package.mjs package
           node dsh/scripts/check-native.mjs package
@@ -112,12 +118,28 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Download verified offline plugins
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dsh-agent-share-*-offline
+          path: release-assets
+          merge-multiple: true
+
       - name: Generate SHA256SUMS
         shell: bash
         run: |
           cd release-assets
-          LC_ALL=C sha256sum agent-remote-* | sort -k 2 > SHA256SUMS
-          cat SHA256SUMS
+          set -euo pipefail
+          for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64; do
+            binary="agent-remote-$target"
+            if [[ "$target" == windows-* ]]; then binary+=".exe"; fi
+            test -s "$binary"
+            packages=(dsh-agent-share-*-"$target".tgz)
+            test "${#packages[@]}" -eq 1
+            test -s "${packages[0]}"
+          done
+          sha256sum agent-remote-* dsh-agent-share-*.tgz | LC_ALL=C sort -k 2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
 
       - name: Upload combined release bundle
         uses: actions/upload-artifact@v4
@@ -133,4 +155,5 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/agent-remote-*
+            release-assets/dsh-agent-share-*.tgz
             release-assets/SHA256SUMS
