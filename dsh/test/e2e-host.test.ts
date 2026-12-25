@@ -268,7 +268,7 @@ describe("Real DSH package & Typert manifest contracts", () => {
       events: [],
       objects: [],
     });
-    expect(typertHost.TYPERT.invocations.length).toBe(16);
+    expect(typertHost.TYPERT.invocations.length).toBe(19);
 
     for (const inv of typertHost.TYPERT.invocations) {
       expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
@@ -383,16 +383,19 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       expect(snap.localServer.webUrl).toBe(`http://127.0.0.1:${webPort}`);
       expect(snap.localServer.sshAddress).toBe(`127.0.0.1:${sshPort}`);
       expect(snap.localServer.sshFingerprint).toMatch(/^SHA256:/);
-      expect(snap.localServer.initialAdminPassword).toBeTruthy();
+      // Admin password is generated & passed via AGENT_REMOTE_ADMIN_PASSWORD env (never printed to stdout)
+      expect(snap.localServer.initialAdminPassword).toBeNull();
+      const adminPassword = await plugin.localServerManager.getAdminPassword();
+      expect(adminPassword).toBeTruthy();
       serverPid = snap.localServer.pid;
       expect(serverPid).toBeGreaterThan(0);
 
-      // Initial admin password MUST NOT be persisted to configEditor entries
+      // Admin password MUST NOT be persisted to configEditor entries
       const serializedConfigs = JSON.stringify({
         own: ownEntry.options.config,
         acp: acpEntry!.options.config,
       });
-      expect(serializedConfigs).not.toContain(snap.localServer.initialAdminPassword!);
+      expect(serializedConfigs).not.toContain(adminPassword!);
 
       // Verify /api/health returns 200
       const healthRes = await fetch(`${snap.localServer.webUrl}/api/health`);
@@ -647,7 +650,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
 
       await remoteServer1.start();
       const srv1State = remoteServer1.getState();
-      const adminPassword1 = srv1State.initialAdminPassword!;
+      const adminPassword1 = (await remoteServer1.getAdminPassword())!;
       expect(adminPassword1).toBeTruthy();
 
       // 1. Add remote server card with password
@@ -761,7 +764,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       });
       await remoteServer2.start();
       const srv2State = remoteServer2.getState();
-      const adminPassword2 = srv2State.initialAdminPassword!;
+      const adminPassword2 = (await remoteServer2.getAdminPassword())!;
       expect(srv2State.sshFingerprint).not.toBe(srv1State.sshFingerprint);
 
       await plugin.rpc.saveRemoteServer({

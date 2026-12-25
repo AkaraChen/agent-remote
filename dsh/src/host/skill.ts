@@ -221,6 +221,7 @@ function redactSnapshotForTool(snapshot: PluginStateSnapshot) {
   return {
     binary: snapshot.binary,
     acpAdapterInstalled: snapshot.acpAdapterInstalled,
+    acpAdapterRecommendedSpec: snapshot.acpAdapterRecommendedSpec,
     syncedEntryIds: snapshot.syncedEntryIds,
     dshRemoteHost: snapshot.dshRemoteHost,
     dshRemoteClient: snapshot.dshRemoteClient,
@@ -238,6 +239,14 @@ function redactSnapshotForTool(snapshot: PluginStateSnapshot) {
       agents: snapshot.localServer.agents,
       sandboxAvailable: snapshot.localServer.sandboxAvailable,
     },
+    sharedMembers: (snapshot.sharedMembers ?? []).map((member) => ({
+      id: member.id,
+      username: member.username,
+      banned: member.banned,
+      disabledAgents: member.disabledAgents,
+      // Explicitly omit shareSecret from model-visible tool output
+      hasShareSecret: Boolean(member.shareSecret),
+    })),
     remoteServers: snapshot.settings.remoteServers.map((card) => ({
       id: card.id,
       name: card.name,

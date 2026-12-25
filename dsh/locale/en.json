@@ -64,6 +64,9 @@
     "shareTarget": "Share Host",
     "shareLinkCopied": "Copied",
     "exposeLocalRuntime": "Local Agents",
+    "exposeRuntimeTitle": "Use Local Agents in DSH",
+    "exposeRuntimeDescription": "Sync locally installed agents (Claude Code, Codex, etc.) into the DSH chat picker",
+    "downloadComponent": "Download Component",
     "toolsClient": "Local",
     "toolsSandbox": "Remote sandbox",
     "openDashboard": "Dashboard",
@@ -149,6 +152,30 @@
     "activityTitle": "Activity",
     "clearActivity": "Clear",
     "activityEmpty": "No activity yet",
-    "noSession": "Open a session to use sandbox."
+    "noSession": "Open a session to use sandbox.",
+    "binaryNotReadyHint": "Please go to Settings → Agent Share to download the sandbox component first."
+  },
+  "members": {
+    "title": "Shared Members",
+    "add": "Add Member",
+    "empty": "No shared members yet. Add a member to copy a personal share link.",
+    "copyShareLink": "Copy Share Link",
+    "shareLinkCopied": "Copied",
+    "resetAndGenerate": "Reset & Generate Link",
+    "edit": "Edit",
+    "delete": "Delete",
+    "allAgents": "All local agents",
+    "noAllowedAgents": "No agents allowed",
+    "modal": {
+      "addTitle": "Add Shared Member",
+      "editTitle": "Edit Shared Member",
+      "username": "Member Username",
+      "usernamePlaceholder": "e.g. alice (2-32 letters/numbers/_/-, not admin)",
+      "allowedAgents": "Allowed Local Agents",
+      "rotateSecret": "Reset Share Secret",
+      "rotateSecretDone": "Share secret rotated",
+      "cancel": "Cancel",
+      "save": "Save"
+    }
   }
 }

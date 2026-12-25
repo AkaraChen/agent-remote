@@ -4,6 +4,7 @@ import {
   PLUGIN_ID,
   TYPERT_NAMESPACE,
   type AgentRemoteRpcApi,
+  type CreateSharedMemberInput,
   type DshRemoteDeviceInfo,
   type LocalServerConfig,
   type PluginStateSnapshot,
@@ -12,6 +13,7 @@ import {
   type SuggestLocalPortsInput,
   type SuggestedLocalPorts,
   type UpdateSessionSandboxInput,
+  type UpdateSharedMemberInput,
 } from "../shared/types.ts";
 import {
   TYPERT_REMOTE,
@@ -288,6 +290,19 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
     },
     async clearSessionSandboxAudit(sessionId: string): Promise<SessionSandboxState> {
       return unwrapRemoteResult(await raw.clearSessionSandboxAudit(sessionId));
+    },
+    async createSharedMember(
+      input: CreateSharedMemberInput,
+    ): Promise<PluginStateSnapshot> {
+      return unwrapRemoteResult(await raw.createSharedMember(input));
+    },
+    async updateSharedMember(
+      input: UpdateSharedMemberInput,
+    ): Promise<PluginStateSnapshot> {
+      return unwrapRemoteResult(await raw.updateSharedMember(input));
+    },
+    async deleteSharedMember(userId: string): Promise<PluginStateSnapshot> {
+      return unwrapRemoteResult(await raw.deleteSharedMember(userId));
     },
   };
 }
@@ -795,7 +810,7 @@ export async function apply(
       .getState()
       .then((snap) => {
         if (!cleanedUp) {
-          emitSandboxFeatureEnabled(snap.settings.sandboxFeatureEnabled !== false);
+          emitSandboxFeatureEnabled(Boolean(snap.settings.sandboxFeatureEnabled));
         }
       })
       .catch(() => {});

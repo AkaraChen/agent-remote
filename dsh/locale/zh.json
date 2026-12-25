@@ -64,6 +64,9 @@
     "shareTarget": "分享地址",
     "shareLinkCopied": "已复制",
     "exposeLocalRuntime": "本机 Agent",
+    "exposeRuntimeTitle": "在 DSH 中使用本机 Agent",
+    "exposeRuntimeDescription": "将本机已安装的 Claude Code、Codex 等 Agent 同步到 DSH 对话列表",
+    "downloadComponent": "下载组件",
     "toolsClient": "本机目录",
     "toolsSandbox": "远端沙盒",
     "openDashboard": "管理面板",
@@ -149,6 +152,30 @@
     "activityTitle": "运行记录",
     "clearActivity": "清空",
     "activityEmpty": "暂无记录",
-    "noSession": "请在对话会话中使用。"
+    "noSession": "请在对话会话中使用。",
+    "binaryNotReadyHint": "请先前往「设置 → Agent Share」完成沙盒组件下载"
+  },
+  "members": {
+    "title": "共享成员",
+    "add": "添加成员",
+    "empty": "暂无共享成员，点击右上角添加成员并复制专属连接串。",
+    "copyShareLink": "复制连接串",
+    "shareLinkCopied": "已复制",
+    "resetAndGenerate": "重置并生成连接串",
+    "edit": "编辑",
+    "delete": "删除",
+    "allAgents": "全部本机 Agent",
+    "noAllowedAgents": "未启用任何 Agent",
+    "modal": {
+      "addTitle": "添加共享成员",
+      "editTitle": "编辑共享成员",
+      "username": "成员用户名",
+      "usernamePlaceholder": "例如 alice（2-32 位字母/数字/_/-，不可为 admin）",
+      "allowedAgents": "允许使用的本机 Agent",
+      "rotateSecret": "重置连接密钥",
+      "rotateSecretDone": "已重置连接密钥",
+      "cancel": "取消",
+      "save": "保存"
+    }
   }
 }

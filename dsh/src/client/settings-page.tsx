@@ -17,29 +17,36 @@ import {
   isAgentRemoteShareUri,
   parseAgentRemoteShareUri,
 } from "../shared/share-uri.ts";
-import type {
-  AgentRemoteRpcApi,
-  DshRemoteDeviceInfo,
-  LocalServerConfig,
-  NetworkInterfaceKind,
-  NetworkInterfaceOption,
-  PluginStateSnapshot,
-  RemoteAuthMode,
-  RemoteServerCard,
-  RemoteServerInput,
-  RemoteTransportMode,
-  SuggestLocalPortsInput,
-  SuggestedLocalPorts,
+import {
+  ACP_ADAPTER_PACKAGE,
+  type AgentRemoteRpcApi,
+  type CreateSharedMemberInput,
+  type DshRemoteDeviceInfo,
+  type LocalServerConfig,
+  type NetworkInterfaceKind,
+  type NetworkInterfaceOption,
+  type PluginStateSnapshot,
+  type ProbedAgentInfo,
+  type RemoteAuthMode,
+  type RemoteServerCard,
+  type RemoteServerInput,
+  type RemoteTransportMode,
+  type SharedMemberInfo,
+  type SuggestLocalPortsInput,
+  type SuggestedLocalPorts,
+  type UpdateSharedMemberInput,
 } from "../shared/types.ts";
 import { getLocaleBundle, type LocaleBundle } from "./i18n.ts";
-import { emitSandboxFeatureEnabled } from "./sandbox-bus.ts";
+import {
+  emitSandboxBinaryReady,
+  emitSandboxFeatureEnabled,
+} from "./sandbox-bus.ts";
 
 export interface AgentRemoteSettingsPageProps {
   api: AgentRemoteRpcApi;
   locale?: string;
 }
 
-const ACP_INSTALL_CMD = "dsh plugin add @zaimokuza/dsh-acp-adapter";
 const CUSTOM_IP_VALUE = "__custom__";
 
 function execCommandCopy(text: string): boolean {
@@ -357,6 +364,10 @@ function RemoteServerModal({
         setHost(parsed.host);
       }
       setUsername(parsed.username);
+      if (parsed.password) {
+        setAuthMode("password");
+        setPassword(parsed.password);
+      }
       if (parsed.name) {
         setName(parsed.name);
       } else if (!name.trim()) {
@@ -900,10 +911,8 @@ function LocalServerModal({
   snapshot,
   t,
   busy,
-  copiedKey,
   shareTarget,
   onShareTargetChange,
-  onCopyText,
   onSuggestPorts,
   onClose,
   onSave,
@@ -914,10 +923,8 @@ function LocalServerModal({
   snapshot: PluginStateSnapshot;
   t: LocaleBundle;
   busy: boolean;
-  copiedKey: string | null;
   shareTarget: string;
   onShareTargetChange: (next: string) => void;
-  onCopyText: (key: string, text: string) => void;
   onSuggestPorts: (input: SuggestLocalPortsInput) => Promise<SuggestedLocalPorts>;
   onClose: () => void;
   onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
@@ -1234,33 +1241,6 @@ function LocalServerModal({
             </div>
           )}
 
-        {localServer.initialAdminPassword && (
-          <div
-            style={styles.flatDividerRow}
-            data-testid="local-initial-password-box"
-          >
-            <span style={styles.muted}>{t.local.initialPasswordLabel}</span>
-            <div style={styles.row}>
-              <code style={styles.code}>
-                {localServer.initialAdminPassword}
-              </code>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="copy-initial-password-btn"
-                onClick={() =>
-                  onCopyText("admin-pw", localServer.initialAdminPassword ?? "")
-                }
-              >
-                {copiedKey === "admin-pw"
-                  ? t.banner.copied
-                  : t.local.copyPassword}
-              </Button>
-            </div>
-          </div>
-        )}
-
         {snapshot.dshRemoteHost?.installed && (
           <div style={styles.flatDividerRow} data-testid="dsh-remote-host-bar">
             <span style={styles.label}>{t.local.dshRemoteTitle}</span>
@@ -1281,20 +1261,188 @@ function LocalServerModal({
           >
             {t.local.refreshAgents}
           </Button>
-          {localCfg.enabled &&
-            localServer.status === "running" &&
-            localServer.webUrl && (
-              <a
-                href={localServer.webUrl}
-                target="_blank"
-                rel="noreferrer"
-                data-testid="local-web-url"
-                style={styles.link}
-              >
-                {t.local.openDashboard}
-              </a>
-            )}
         </div>
+      </form>
+    </Modal>
+  );
+}
+
+function SharedMemberModal({
+  open,
+  initial,
+  localAgents,
+  t,
+  busy,
+  onClose,
+  onCreate,
+  onUpdate,
+}: {
+  open: boolean;
+  initial: SharedMemberInfo | null;
+  localAgents: ProbedAgentInfo[];
+  t: LocaleBundle;
+  busy: boolean;
+  onClose: () => void;
+  onCreate: (input: CreateSharedMemberInput) => Promise<boolean>;
+  onUpdate: (input: UpdateSharedMemberInput) => Promise<boolean>;
+}) {
+  const [username, setUsername] = React.useState(initial?.username ?? "");
+  const [disabledAgents, setDisabledAgents] = React.useState<Set<string>>(
+    () => new Set(initial?.disabledAgents ?? []),
+  );
+  const [rotatedNotice, setRotatedNotice] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const toggleAgent = (agentId: string, allowed: boolean) => {
+    setDisabledAgents((prev) => {
+      const next = new Set(prev);
+      if (allowed) {
+        next.delete(agentId);
+      } else {
+        next.add(agentId);
+      }
+      return next;
+    });
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setError(null);
+    const nextDisabled = [...disabledAgents];
+    if (initial) {
+      const ok = await onUpdate({
+        userId: initial.id,
+        disabledAgents: nextDisabled,
+      });
+      if (ok) onClose();
+    } else {
+      const trimmed = username.trim();
+      if (!/^[a-zA-Z0-9_-]{2,32}$/.test(trimmed) || trimmed.toLowerCase() === "admin") {
+        setError(t.members.modal.usernamePlaceholder);
+        return;
+      }
+      const ok = await onCreate({
+        username: trimmed,
+        disabledAgents: nextDisabled,
+      });
+      if (ok) onClose();
+    }
+  };
+
+  const handleRotateSecret = async () => {
+    if (!initial) return;
+    setError(null);
+    const ok = await onUpdate({
+      userId: initial.id,
+      rotateSecret: true,
+    });
+    if (ok) {
+      setRotatedNotice(true);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={initial ? t.members.modal.editTitle : t.members.modal.addTitle}
+      closeLabel={t.remote.modal.close}
+      footer={
+        <div style={{ ...styles.row, justifyContent: "flex-end" }}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="member-modal-cancel"
+            onClick={onClose}
+          >
+            {t.members.modal.cancel}
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            data-testid="member-modal-save"
+            disabled={busy || (!initial && !username.trim())}
+            onClick={() => void handleSubmit()}
+          >
+            {t.members.modal.save}
+          </Button>
+        </div>
+      }
+    >
+      <form
+        style={styles.modalForm}
+        data-testid="shared-member-modal"
+        onSubmit={(e) => void handleSubmit(e)}
+      >
+        <div style={styles.field}>
+          <label style={styles.label} htmlFor="ar-member-username">
+            {t.members.modal.username}
+          </label>
+          {initial ? (
+            <strong data-testid="member-modal-username-readonly">
+              {initial.username}
+            </strong>
+          ) : (
+            <Input
+              id="ar-member-username"
+              data-testid="member-input-username"
+              required
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder={t.members.modal.usernamePlaceholder}
+            />
+          )}
+        </div>
+
+        {localAgents.length > 0 && (
+          <div style={styles.field} data-testid="member-agents-list">
+            <span style={styles.label}>{t.members.modal.allowedAgents}</span>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              {localAgents.map((agent) => {
+                const allowed = !disabledAgents.has(agent.id);
+                return (
+                  <div
+                    key={agent.id}
+                    style={styles.rowBetween}
+                    data-testid={`member-agent-toggle-${agent.id}`}
+                  >
+                    <span>{agent.name}</span>
+                    <Switch
+                      checked={allowed}
+                      disabled={busy}
+                      label={agent.name}
+                      onChange={(next) => toggleAgent(agent.id, next)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {initial && (
+          <div style={styles.flatDividerRow}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="member-rotate-secret-btn"
+              disabled={busy}
+              onClick={() => void handleRotateSecret()}
+            >
+              {t.members.modal.rotateSecret}
+            </Button>
+            {rotatedNotice && (
+              <span style={styles.muted} data-testid="member-rotate-notice">
+                {t.members.modal.rotateSecretDone}
+              </span>
+            )}
+          </div>
+        )}
+
+        {error && <div style={styles.errorBanner}>{error}</div>}
       </form>
     </Modal>
   );
@@ -1319,7 +1467,10 @@ export function AgentRemoteSettingsPage({
     "edit" | "first-enable" | null
   >(null);
   const [editingCard, setEditingCard] = React.useState<RemoteServerCard | null>(null);
+  const [memberModalOpen, setMemberModalOpen] = React.useState(false);
+  const [editingMember, setEditingMember] = React.useState<SharedMemberInfo | null>(null);
   const [binaryExpanded, setBinaryExpanded] = React.useState(false);
+  const [manualDownloadActive, setManualDownloadActive] = React.useState(false);
 
   React.useEffect(() => {
     return () => {
@@ -1333,7 +1484,8 @@ export function AgentRemoteSettingsPage({
   const syncDrafts = React.useCallback((next: PluginStateSnapshot) => {
     setSnapshot(next);
     setBinaryPathDraft(next.settings.binaryPath ?? "");
-    emitSandboxFeatureEnabled(next.settings.sandboxFeatureEnabled !== false);
+    emitSandboxFeatureEnabled(Boolean(next.settings.sandboxFeatureEnabled));
+    emitSandboxBinaryReady(next.binary.state === "ready");
   }, []);
 
   React.useEffect(() => {
@@ -1350,6 +1502,32 @@ export function AgentRemoteSettingsPage({
       active = false;
     };
   }, [api, syncDrafts]);
+
+  const binaryState = snapshot?.binary.state;
+  const shouldPollBinary =
+    manualDownloadActive ||
+    binaryState === "checking" ||
+    binaryState === "downloading" ||
+    binaryState === "verifying";
+
+  React.useEffect(() => {
+    if (!shouldPollBinary) return;
+    let active = true;
+    const timer = setInterval(() => {
+      void api
+        .getState()
+        .then((res) => {
+          if (active) syncDrafts(res);
+        })
+        .catch(() => {
+          // Ignore transient poll errors
+        });
+    }, 400);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [api, shouldPollBinary, syncDrafts]);
 
   const runAction = async (fn: () => Promise<PluginStateSnapshot>): Promise<boolean> => {
     setBusy(true);
@@ -1403,11 +1581,17 @@ export function AgentRemoteSettingsPage({
 
   const { binary, localServer, settings, acpAdapterInstalled } = snapshot;
   const localCfg = settings.localServer;
+  const sharedMembers = snapshot.sharedMembers ?? [];
+  const acpInstallSpec =
+    snapshot.acpAdapterRecommendedSpec?.trim() || ACP_ADAPTER_PACKAGE;
+  const acpInstallCmd = `dsh plugin add ${acpInstallSpec}`;
 
-  const showTopBinaryAlert =
+  const isBinaryDownloading =
+    binary.state === "checking" ||
     binary.state === "downloading" ||
-    binary.state === "verifying" ||
-    binary.state === "error";
+    binary.state === "verifying";
+
+  const showTopBinaryAlert = isBinaryDownloading || binary.state === "error";
 
   const showBinaryFooter =
     showTopBinaryAlert || Boolean(settings.binaryPath?.trim());
@@ -1417,12 +1601,37 @@ export function AgentRemoteSettingsPage({
     networkInterfaces, shareTarget, localCfg.baseIp, snapshot.dshRemoteHost.deviceId,
   );
 
-  const computeShareUri = (): string => {
-    const shared = { username: "admin", fingerprint: localServer.sshFingerprint };
+  const computeMemberShareUri = (member: SharedMemberInfo): string => {
+    const shared = {
+      username: member.username,
+      ...(member.shareSecret ? { password: member.shareSecret } : {}),
+      fingerprint: localServer.sshFingerprint,
+    };
     if (effectiveShareTarget === "stream" && snapshot.dshRemoteHost.deviceId) {
-      return buildP2pShareUri({ ...shared, deviceId: snapshot.dshRemoteHost.deviceId });
+      return buildP2pShareUri({
+        ...shared,
+        deviceId: snapshot.dshRemoteHost.deviceId,
+      });
     }
-    return buildDirectShareUri({ ...shared, host: effectiveShareTarget, sshPort: localCfg.sshPort });
+    return buildDirectShareUri({
+      ...shared,
+      host: effectiveShareTarget,
+      sshPort: localCfg.sshPort,
+    });
+  };
+
+  const triggerManualBinaryDownload = () => {
+    setManualDownloadActive(true);
+    setErrorMsg(null);
+    void api
+      .ensureBinary()
+      .then(syncDrafts)
+      .catch((err) => {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setManualDownloadActive(false);
+      });
   };
 
   return (
@@ -1446,12 +1655,14 @@ export function AgentRemoteSettingsPage({
             >
               {installingAcp ? t.banner.installing : t.banner.installAcpAdapter}
             </Button>
-            <code style={styles.code}>{ACP_INSTALL_CMD}</code>
+            <code style={styles.code} data-testid="acp-install-cmd">
+              {acpInstallCmd}
+            </code>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => copyText("acp-cmd", ACP_INSTALL_CMD)}
+              onClick={() => copyText("acp-cmd", acpInstallCmd)}
             >
               {copiedKey === "acp-cmd" ? t.banner.copied : t.banner.copyCommand}
             </Button>
@@ -1490,7 +1701,7 @@ export function AgentRemoteSettingsPage({
               </Button>
             )}
           </div>
-          {(binary.state === "downloading" || binary.state === "verifying") && (
+          {isBinaryDownloading && (
             <div
               style={styles.progressTrack}
               role="progressbar"
@@ -1557,20 +1768,6 @@ export function AgentRemoteSettingsPage({
               </div>
 
               <div style={styles.row}>
-                {localCfg.enabled && localServer.status === "running" && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    icon={<IconCopyOutlineRegular size={13} />}
-                    data-testid="copy-share-link-btn"
-                    onClick={() => copyText("share-uri", computeShareUri())}
-                  >
-                    {copiedKey === "share-uri"
-                      ? t.local.shareLinkCopied
-                      : t.local.copyShareLink}
-                  </Button>
-                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -1748,7 +1945,192 @@ export function AgentRemoteSettingsPage({
         </div>
       </section>
 
-      {/* 2. Global Session Sandbox feature toggle */}
+      {/* 2. Progressive Shared Members section (only when local sharing is enabled & running) */}
+      {localCfg.enabled && localServer.status === "running" && (
+        <section style={styles.section} data-testid="shared-members-section">
+          <div style={styles.sectionHeader}>
+            <h2 style={styles.title}>{t.members.title}</h2>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="add-shared-member-btn"
+              disabled={busy}
+              onClick={() => {
+                setEditingMember(null);
+                setMemberModalOpen(true);
+              }}
+            >
+              {t.members.add}
+            </Button>
+          </div>
+
+          {sharedMembers.length === 0 ? (
+            <div style={styles.flatRow} data-testid="shared-members-empty">
+              <span style={styles.muted}>{t.members.empty}</span>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              {sharedMembers.map((member) => {
+                const disabledSet = new Set(member.disabledAgents);
+                const allowedAgents = localServer.agents.filter(
+                  (a) => !disabledSet.has(a.id),
+                );
+                const copyKey = `member-uri-${member.id}`;
+                return (
+                  <div
+                    key={member.id}
+                    style={styles.flatRow}
+                    data-testid={`shared-member-row-${member.id}`}
+                  >
+                    <div style={styles.rowBetween}>
+                      <div style={{ ...styles.row, minWidth: 0, flex: "1 1 180px" }}>
+                        <StateDot state={member.banned ? "idle" : "done"} />
+                        <strong style={{ fontWeight: 600 }}>
+                          {member.username}
+                        </strong>
+                      </div>
+                      <div style={styles.row}>
+                        {member.shareSecret ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            icon={<IconCopyOutlineRegular size={13} />}
+                            data-testid={`member-copy-uri-${member.id}`}
+                            onClick={() =>
+                              copyText(copyKey, computeMemberShareUri(member))
+                            }
+                          >
+                            {copiedKey === copyKey
+                              ? t.members.shareLinkCopied
+                              : t.members.copyShareLink}
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid={`member-reset-copy-${member.id}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(() =>
+                                api.updateSharedMember({
+                                  userId: member.id,
+                                  rotateSecret: true,
+                                }),
+                              )
+                            }
+                          >
+                            {t.members.resetAndGenerate}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          data-testid={`member-edit-${member.id}`}
+                          disabled={busy}
+                          onClick={() => {
+                            setEditingMember(member);
+                            setMemberModalOpen(true);
+                          }}
+                        >
+                          {t.members.edit}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          style={{ color: "var(--dsw-alias-state-error-primary)" }}
+                          data-testid={`member-delete-${member.id}`}
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() =>
+                              api.deleteSharedMember(member.id),
+                            )
+                          }
+                        >
+                          {t.members.delete}
+                        </Button>
+                        <span data-testid={`member-toggle-${member.id}`}>
+                          <Switch
+                            checked={!member.banned}
+                            disabled={busy}
+                            label={member.username}
+                            onChange={(next) =>
+                              void runAction(() =>
+                                api.updateSharedMember({
+                                  userId: member.id,
+                                  enabled: next,
+                                }),
+                              )
+                            }
+                          />
+                        </span>
+                      </div>
+                    </div>
+
+                    {localServer.agents.length > 0 && (
+                      <div style={styles.row}>
+                        {allowedAgents.length > 0 ? (
+                          allowedAgents.map((agent) => (
+                            <Tag key={agent.id} tone="neutral">
+                              {agent.name}
+                            </Tag>
+                          ))
+                        ) : (
+                          <span style={styles.muted}>
+                            {t.members.noAllowedAgents}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 3. Local Agents in DSH toggle */}
+      <section style={styles.section} data-testid="local-expose-runtime-section">
+        <div style={styles.rowBetween}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: "1 1 200px" }}>
+            <h2 style={styles.title}>{t.local.exposeRuntimeTitle}</h2>
+            <span style={styles.muted}>{t.local.exposeRuntimeDescription}</span>
+          </div>
+          <div style={styles.row}>
+            {localCfg.exposeLocalRuntime && binary.state !== "ready" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="local-runtime-download-btn"
+                disabled={busy || manualDownloadActive || isBinaryDownloading}
+                onClick={triggerManualBinaryDownload}
+              >
+                {t.local.downloadComponent}
+              </Button>
+            )}
+            <span data-testid="local-expose-switch">
+              <Switch
+                checked={localCfg.exposeLocalRuntime}
+                disabled={busy}
+                label={t.local.exposeRuntimeTitle}
+                onChange={(next) =>
+                  void runAction(() =>
+                    api.updateLocalServer({ exposeLocalRuntime: next }),
+                  )
+                }
+              />
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Global Session Sandbox feature toggle */}
       <section style={styles.section} data-testid="sandbox-feature-section">
         <div style={styles.rowBetween}>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: "1 1 200px" }}>
@@ -1757,7 +2139,7 @@ export function AgentRemoteSettingsPage({
           </div>
           <span data-testid="sandbox-feature-switch">
             <Switch
-              checked={settings.sandboxFeatureEnabled !== false}
+              checked={Boolean(settings.sandboxFeatureEnabled)}
               disabled={busy}
               label={t.sandbox.featureSectionTitle}
               onChange={(next) =>
@@ -1844,14 +2226,28 @@ export function AgentRemoteSettingsPage({
           snapshot={snapshot}
           t={t}
           busy={busy}
-          copiedKey={copiedKey}
           shareTarget={shareTarget}
           onShareTargetChange={setShareTarget}
-          onCopyText={copyText}
           onSuggestPorts={(input) => api.suggestLocalPorts(input)}
           onClose={() => setLocalModalMode(null)}
           onSave={(patch) => runAction(() => api.updateLocalServer(patch))}
           onRefreshAgents={() => runAction(() => api.probeLocalAgents())}
+        />
+      )}
+
+      {memberModalOpen && (
+        <SharedMemberModal
+          open={memberModalOpen}
+          initial={editingMember}
+          localAgents={localServer.agents}
+          t={t}
+          busy={busy}
+          onClose={() => {
+            setMemberModalOpen(false);
+            setEditingMember(null);
+          }}
+          onCreate={(input) => runAction(() => api.createSharedMember(input))}
+          onUpdate={(input) => runAction(() => api.updateSharedMember(input))}
         />
       )}
 

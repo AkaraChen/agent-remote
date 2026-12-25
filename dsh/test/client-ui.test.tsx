@@ -388,6 +388,7 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       s = {
         sessionId,
         enabled: false,
+        binaryReady: true,
         networkMode: "none",
         effectiveNetworkMode: "none",
         workspacePath: "/workspace/demo",
@@ -637,6 +638,56 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       sessionSandboxes.set(sessionId, next);
       return ok(structuredClone(next));
     },
+    async createSharedMember(
+      input: Parameters<AgentRemoteRpcApi["createSharedMember"]>[0],
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
+      calls.push(`createSharedMember:${input.username}`);
+      const newMember = {
+        id: `member-${state.sharedMembers.length + 1}`,
+        username: input.username,
+        banned: false,
+        disabledAgents: input.disabledAgents ?? [],
+        shareSecret: `secret-${input.username}-123456789012`,
+      };
+      state = {
+        ...state,
+        sharedMembers: [...state.sharedMembers, newMember],
+      };
+      return ok(structuredClone(state));
+    },
+    async updateSharedMember(
+      input: Parameters<AgentRemoteRpcApi["updateSharedMember"]>[0],
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
+      calls.push(`updateSharedMember:${JSON.stringify(input)}`);
+      state = {
+        ...state,
+        sharedMembers: state.sharedMembers.map((m) =>
+          m.id === input.userId
+            ? {
+                ...m,
+                ...(input.disabledAgents !== undefined
+                  ? { disabledAgents: [...input.disabledAgents] }
+                  : {}),
+                ...(input.enabled !== undefined ? { banned: !input.enabled } : {}),
+                ...(input.rotateSecret
+                  ? { shareSecret: `rotated-${m.username}-987654321098` }
+                  : {}),
+              }
+            : m,
+        ),
+      };
+      return ok(structuredClone(state));
+    },
+    async deleteSharedMember(
+      userId: string,
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
+      calls.push(`deleteSharedMember:${userId}`);
+      state = {
+        ...state,
+        sharedMembers: state.sharedMembers.filter((m) => m.id !== userId),
+      };
+      return ok(structuredClone(state));
+    },
   };
 
   return { namespace, calls };
@@ -786,6 +837,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         settings: {
           binaryPath: "/opt/agent-remote",
           binaryVersion: "0.1.0",
+          sandboxFeatureEnabled: true,
           localServer: {
             enabled: false,
             baseIp: "127.0.0.1",
@@ -852,6 +904,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           sandboxAvailable: true,
         },
         acpAdapterInstalled: false,
+        acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
         syncedEntryIds: ["ar-local-claude", "ar-gpu-1-claude"],
         dshRemoteHost: {
           installed: true,
@@ -894,6 +947,15 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           backends: [{ backend: "bubblewrap" }],
           publicOnlyUnavailableReason: "slirp4netns is required",
         },
+        sharedMembers: [
+          {
+            id: "mem-alice",
+            username: "alice",
+            banned: false,
+            disabledAgents: [],
+            shareSecret: "aliceSecretToken24Chars1",
+          },
+        ],
       });
 
       let remoteMounted = false;
@@ -919,7 +981,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-agent-share");
-            expect(descriptor.descriptors.length).toBe(16);
+            expect(descriptor.descriptors.length).toBe(19);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -1070,6 +1132,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         key: "dsh-agent-share#sandbox",
       });
       expect(injectCalledForSidebarTabs).toBe(true);
+      await new Promise((r) => setTimeout(r, 0));
       expect(registeredSidebarTabs).toHaveLength(1);
       expect(registeredSidebarTabs[0]?.id).toBe("dsh-agent-share#sandbox");
       expect(registeredSidebarTabs[0]?.kind).toBe("agent-remote-sandbox");
@@ -1182,7 +1245,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="remote-servers-section"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-gateway-card"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-runtime-card"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
 
       const serversSection = container!.querySelector(
@@ -1351,16 +1415,20 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
 
-      // Copy share link button works immediately on running gateway
-      const copyShareBtn = container!.querySelector(
-        '[data-testid="copy-share-link-btn"]',
+      // Admin share link button is intentionally removed from local-server-row;
+      // sharing is done via personal shared member rows instead
+      expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="shared-members-section"]')).toBeTruthy();
+
+      const copyMemberBtn = container!.querySelector(
+        '[data-testid="member-copy-uri-mem-alice"]',
       ) as HTMLButtonElement;
-      expect(copyShareBtn).toBeTruthy();
+      expect(copyMemberBtn).toBeTruthy();
       await act(async () => {
-        copyShareBtn.click();
+        copyMemberBtn.click();
       });
       expect(copiedClipboard.at(-1)).toBe(
-        "agent-remote://admin@100.100.10.20:2223?fp=SHA256%3Alocalgatewayfp",
+        "agent-remote://alice:aliceSecretToken24Chars1@100.100.10.20:2223?fp=SHA256%3Alocalgatewayfp",
       );
 
       // Click Settings button on local row -> opens native Modal (`LocalServerModal`) in "edit" mode
@@ -1372,10 +1440,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         localSettingsBtn.click();
       });
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeTruthy();
-      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
+      // External dashboard link and initialAdminPassword are removed to forbid sharing admin
+      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
       expect(
         container!.querySelector('[data-testid="local-initial-password-box"]'),
-      ).toBeTruthy();
+      ).toBeNull();
 
       const refreshLocalAgentsBtn = container!.querySelector(
         '[data-testid="local-refresh-agents-btn"]',
@@ -1496,12 +1565,12 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await act(async () => {
         (
           container!.querySelector(
-            '[data-testid="copy-share-link-btn"]',
+            '[data-testid="member-copy-uri-mem-alice"]',
           ) as HTMLButtonElement
         ).click();
       });
       expect(copiedClipboard.at(-1)).toBe(
-        "agent-remote://admin@192.168.1.88:2223?fp=SHA256%3Alocalgatewayfp",
+        "agent-remote://alice:aliceSecretToken24Chars1@192.168.1.88:2223?fp=SHA256%3Alocalgatewayfp",
       );
 
       // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
@@ -1808,6 +1877,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     let sandboxState: SessionSandboxState = {
       sessionId: "sess-net-1",
       enabled: true,
+      binaryReady: true,
       networkMode: "public-only",
       effectiveNetworkMode: "public-only",
       workspacePath: "/workspace/demo",
@@ -1826,6 +1896,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         return {
           hostname: "dev-mac.local",
           settings: {
+            sandboxFeatureEnabled: true,
             localServer: { ...DEFAULT_LOCAL_SERVER_CONFIG, enabled: false, exposeLocalRuntime: false },
             remoteServers: [],
           },
@@ -1851,6 +1922,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
             sandboxAvailable: true,
           },
           acpAdapterInstalled: true,
+          acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
           syncedEntryIds: [],
           dshRemoteHost: { installed: false, registered: false },
           dshRemoteClient: { available: false },
@@ -1896,6 +1968,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
             canEnforceNoneNetwork: true,
             canEnforcePublicOnlyNetwork: true,
           },
+          sharedMembers: [],
         };
       },
       async setBinaryPath() {
@@ -1957,9 +2030,20 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       async clearSessionSandboxAudit() {
         return structuredClone(sandboxState);
       },
+      async createSharedMember() {
+        return this.getState();
+      },
+      async updateSharedMember() {
+        return this.getState();
+      },
+      async deleteSharedMember() {
+        return this.getState();
+      },
     };
 
     const { createRoot } = await import("react-dom/client");
+    const sandboxBus = await import("../src/client/sandbox-bus.ts");
+    sandboxBus.emitSandboxFeatureEnabled(true);
     root = createRoot(container!);
 
     await act(async () => {
@@ -2162,6 +2246,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
               sandboxAvailable: true,
             },
             acpAdapterInstalled: false,
+            acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
             syncedEntryIds: [],
             dshRemoteHost: { installed: false, registered: false },
             dshRemoteClient: { available: true },
@@ -2177,6 +2262,15 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
               canEnforceNoneNetwork: true,
               canEnforcePublicOnlyNetwork: false,
             },
+            sharedMembers: [
+              {
+                id: "mem-bob",
+                username: "bob",
+                banned: false,
+                disabledAgents: [],
+                shareSecret: "bobSecret24CharsToken123",
+              },
+            ],
           };
         },
         async setBinaryPath() {
@@ -2238,6 +2332,15 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         async clearSessionSandboxAudit() {
           throw new Error("not used");
         },
+        async createSharedMember() {
+          return this.getState();
+        },
+        async updateSharedMember() {
+          return this.getState();
+        },
+        async deleteSharedMember() {
+          return this.getState();
+        },
       };
 
       const { createRoot } = await import("react-dom/client");
@@ -2253,11 +2356,12 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
 
       const expectedShareUri =
-        "agent-remote://admin@159.195.245.151:2222?fp=SHA256%3Ahttpboxfp";
+        "agent-remote://bob:bobSecret24CharsToken123@159.195.245.151:2222?fp=SHA256%3Ahttpboxfp";
 
-      // 1. Click copy-share-link-btn in non-HTTPS context -> synchronous execCommand("copy") & shows "已复制"
+      // 1. Click member-copy-uri-mem-bob in non-HTTPS context -> synchronous execCommand("copy") & shows "已复制"
+      expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
       const copyShareBtn = container!.querySelector(
-        '[data-testid="copy-share-link-btn"]',
+        '[data-testid="member-copy-uri-mem-bob"]',
       ) as HTMLButtonElement;
       expect(copyShareBtn).toBeTruthy();
       await act(async () => {
@@ -2273,40 +2377,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(domWindow!.document.querySelectorAll("textarea")).toHaveLength(0);
       expect(copyShareBtn.textContent).toContain("已复制");
 
-      // 2. Open LocalServerModal (role="dialog") -> click copy-initial-password-btn mounts textarea inside dialog
-      const localSettingsBtn = container!.querySelector(
-        '[data-testid="local-settings-btn"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        localSettingsBtn.click();
-      });
-      const copyPwBtn = container!.querySelector(
-        '[data-testid="copy-initial-password-btn"]',
-      ) as HTMLButtonElement;
-      expect(copyPwBtn).toBeTruthy();
-      await act(async () => {
-        copyPwBtn.focus();
-        inClickHandler = true;
-        copyPwBtn.click();
-        inClickHandler = false;
-      });
-      expect(captures).toHaveLength(2);
-      expect(captures[1]!.value).toBe("init-secret-pw-999");
-      expect(captures[1]!.inDialog).toBe(true);
-      expect(captures[1]!.parentRole).toBe("dialog");
-      expect(captures[1]!.syncDuringClick).toBe(true);
-      expect(domWindow!.document.activeElement as unknown).toBe(copyPwBtn);
-      expect(copyPwBtn.textContent).toContain("已复制");
-
-      await act(async () => {
-        (
-          container!.querySelector(
-            '[data-testid="local-modal-cancel"]',
-          ) as HTMLButtonElement
-        ).click();
-      });
-
-      // 2b. Click top banner "复制命令" -> synchronous execCommand("copy") & shows "已复制"
+      // 2. Click top banner "复制命令" -> synchronous execCommand("copy") with recommended spec & shows "已复制"
       const bannerButtons = [
         ...container!.querySelectorAll(
           '[data-testid="acp-adapter-missing-banner"] button',
@@ -2321,15 +2392,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         copyCmdBtn.click();
         inClickHandler = false;
       });
-      expect(captures).toHaveLength(3);
-      expect(captures[2]!.value).toBe("dsh plugin add @zaimokuza/dsh-acp-adapter");
-      expect(captures[2]!.syncDuringClick).toBe(true);
+      expect(captures).toHaveLength(2);
+      expect(captures[1]!.value).toBe(
+        "dsh plugin add @zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
+      );
+      expect(captures[1]!.syncDuringClick).toBe(true);
       expect(copyCmdBtn.textContent).toContain("已复制");
 
       // 3. When execCommand("copy") returns false -> button does NOT say "已复制" & error banner shows manual copy text
       execCommandResult = false;
       const copyShareBtnAfter = container!.querySelector(
-        '[data-testid="copy-share-link-btn"]',
+        '[data-testid="member-copy-uri-mem-bob"]',
       ) as HTMLButtonElement;
       await act(async () => {
         copyShareBtnAfter.click();
@@ -2476,6 +2549,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     let sandboxState: SessionSandboxState = {
       sessionId: "sess-stage18",
       enabled: true,
+      binaryReady: true,
       networkMode: "none",
       effectiveNetworkMode: "none",
       workspacePath: "/home/dev/projects/my-app",
@@ -2518,6 +2592,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         sandboxAvailable: true,
       },
       acpAdapterInstalled: true,
+      acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
       syncedEntryIds: [],
       dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
@@ -2526,6 +2601,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         canEnforceNoneNetwork: true,
         canEnforcePublicOnlyNetwork: false,
       },
+      sharedMembers: [],
     });
 
     const origSetFeature = namespace.setSandboxFeatureEnabled;
@@ -2719,6 +2795,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         sandboxAvailable: true,
       },
       acpAdapterInstalled: true,
+      acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
       syncedEntryIds: [],
       dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
@@ -2727,6 +2804,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         canEnforceNoneNetwork: true,
         canEnforcePublicOnlyNetwork: false,
       },
+      sharedMembers: [],
     });
     sandboxBus.emitSandboxFeatureEnabled(true);
 
@@ -2735,6 +2813,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       value: {
         sessionId,
         enabled: true,
+        binaryReady: true,
         networkMode: "none",
         effectiveNetworkMode: "none",
         canEnforceNoneNetwork: true,
@@ -2983,6 +3062,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         sandboxAvailable: true,
       },
       acpAdapterInstalled: true,
+      acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
       syncedEntryIds: [],
       dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
@@ -2991,6 +3071,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         canEnforceNoneNetwork: true,
         canEnforcePublicOnlyNetwork: false,
       },
+      sharedMembers: [],
     });
 
     const ctx: Record<string, unknown> = {
@@ -3024,5 +3105,547 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(
       domWindow!.document.getElementById(clientMod.ACP_TRIGGER_BUSY_STYLE_ID),
     ).toBeNull();
+  });
+
+  it("Stage 19 UI: SandboxPill shows guidance when !binaryReady, SettingsPage polls download progress & renders local-expose-runtime-section, and RemoteServerModal auto-fills password from member URI", async () => {
+    const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
+    const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
+    const sandboxBus = await import("../src/client/sandbox-bus.ts");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+    const { createRoot } = await import("react-dom/client");
+
+    sandboxBus.emitSandboxFeatureEnabled(true);
+
+    let setSessionSandboxCalls = 0;
+    let pollCount = 0;
+    const savedRemoteInputs: Array<{ username?: string; password?: string }> = [];
+    let binaryState: "idle" | "checking" | "downloading" | "ready" = "idle";
+    let binaryPercent: number | null = null;
+    let sandboxEnabled = false;
+    let exposeLocalRuntime = true;
+
+    const mockApi: AgentRemoteRpcApi = {
+      async getState() {
+        if (binaryState === "checking") {
+          pollCount += 1;
+          binaryState = "downloading";
+          binaryPercent = 50;
+        } else if (binaryState === "downloading") {
+          pollCount += 1;
+          binaryState = "ready";
+          binaryPercent = 100;
+        }
+        return {
+          hostname: "stage19-ui-box",
+          settings: {
+            sandboxFeatureEnabled: sandboxEnabled,
+            localServer: {
+              ...DEFAULT_LOCAL_SERVER_CONFIG,
+              exposeLocalRuntime,
+            },
+            remoteServers: [],
+          },
+          binary: {
+            state: binaryState,
+            binaryPath: binaryState === "ready" ? "/cache/agent-remote" : null,
+            version: "0.1.0",
+            source: binaryState === "ready" ? "download" : null,
+            downloadedBytes: binaryPercent ?? 0,
+            totalBytes: 100,
+            percent: binaryPercent,
+            error: null,
+          },
+          localServer: {
+            status: "stopped",
+            pid: null,
+            webUrl: null,
+            sshAddress: null,
+            sshFingerprint: null,
+            initialAdminPassword: null,
+            error: null,
+            agents: [],
+            sandboxAvailable: false,
+          },
+          acpAdapterInstalled: false,
+          acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
+          syncedEntryIds: [],
+          dshRemoteHost: { installed: false, registered: false },
+          dshRemoteClient: { available: false },
+          networkInterfaces: [],
+          sandboxCapabilities: {
+            canEnforceNoneNetwork: false,
+            canEnforcePublicOnlyNetwork: false,
+          },
+          sharedMembers: [],
+        };
+      },
+      async setBinaryPath() {
+        return this.getState();
+      },
+      async ensureBinary() {
+        binaryState = "ready";
+        binaryPercent = 100;
+        return this.getState();
+      },
+      async updateLocalServer(patch) {
+        if (patch.exposeLocalRuntime !== undefined) {
+          exposeLocalRuntime = patch.exposeLocalRuntime;
+        }
+        return this.getState();
+      },
+      async suggestLocalPorts(input) {
+        return {
+          baseIp: input.baseIp,
+          ipBindable: true,
+          sshPort: input.preferredSshPort ?? 2222,
+          webPort: input.preferredWebPort ?? 3000,
+          sshPortChanged: false,
+          webPortChanged: false,
+        };
+      },
+      async probeLocalAgents() {
+        return this.getState();
+      },
+      async saveRemoteServer(input) {
+        savedRemoteInputs.push({ username: input.username, password: input.password });
+        return this.getState();
+      },
+      async deleteRemoteServer() {
+        return this.getState();
+      },
+      async toggleRemoteServer() {
+        return this.getState();
+      },
+      async probeRemoteServer() {
+        return this.getState();
+      },
+      async listDshRemoteDevices() {
+        return [];
+      },
+      async installAcpAdapter() {
+        return this.getState();
+      },
+      async setSandboxFeatureEnabled(enabled) {
+        sandboxEnabled = enabled;
+        if (enabled && binaryState === "idle") {
+          binaryState = "checking";
+          binaryPercent = 0;
+        }
+        return {
+          ...(await this.getState()),
+          binary: {
+            state: "checking",
+            binaryPath: null,
+            version: "0.1.0",
+            source: null,
+            downloadedBytes: 0,
+            totalBytes: 100,
+            percent: 0,
+            error: null,
+          },
+        };
+      },
+      async getSessionSandbox(sessionId) {
+        return {
+          sessionId,
+          enabled: false,
+          binaryReady: false,
+          networkMode: "none",
+          effectiveNetworkMode: "none",
+          workspacePath: "/tmp/ws",
+          workerStatus: "idle",
+          workerError: null,
+          backend: null,
+          canEnforceNoneNetwork: false,
+          canEnforcePublicOnlyNetwork: false,
+          publicOnlyUnavailableReason: null,
+          auditEvents: [],
+          updatedAt: new Date().toISOString(),
+        };
+      },
+      async setSessionSandbox() {
+        setSessionSandboxCalls += 1;
+        throw new Error("Should not be called when !binaryReady");
+      },
+      async clearSessionSandboxAudit() {
+        throw new Error("not used");
+      },
+      async createSharedMember() {
+        return this.getState();
+      },
+      async updateSharedMember() {
+        return this.getState();
+      },
+      async deleteSharedMember() {
+        return this.getState();
+      },
+    };
+
+    root = createRoot(container!);
+
+    // 1. SandboxPill with !binaryReady opens guidance menu and NEVER calls setSessionSandbox
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxPill, {
+          api: mockApi,
+          sessionId: "sess-not-ready",
+          locale: "zh",
+        }),
+      );
+    });
+
+    const pillToggle = container!.querySelector(
+      '[data-testid="sandbox-pill-toggle"]',
+    ) as HTMLButtonElement;
+    expect(pillToggle).toBeTruthy();
+    await act(async () => {
+      pillToggle.click();
+    });
+    expect(setSessionSandboxCalls).toBe(0);
+    expect(container!.textContent).toContain("请先前往「设置 → Agent Share」完成沙盒组件下载");
+
+    // 2. SettingsPage renders local-expose-runtime-section + download button when !ready,
+    //    and polls every 400ms until ready when sandbox switch is toggled on
+    await act(async () => {
+      root!.render(
+        React.createElement(AgentRemoteSettingsPage, {
+          api: mockApi,
+          locale: "zh",
+        }),
+      );
+    });
+
+    expect(container!.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
+    expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
+    expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeTruthy();
+    expect(container!.querySelector('[data-testid="acp-install-cmd"]')?.textContent).toBe(
+      "dsh plugin add @zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
+    );
+
+    const sandboxSwitch = container!.querySelector(
+      '[data-testid="sandbox-feature-switch"] [role="switch"]',
+    ) as HTMLButtonElement;
+    expect(sandboxSwitch.getAttribute("aria-checked")).toBe("false");
+    await act(async () => {
+      sandboxSwitch.click();
+    });
+
+    // Wait for 400ms polling ticks to advance checking -> downloading -> ready
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 950));
+    });
+    expect(pollCount).toBeGreaterThanOrEqual(2);
+    expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeNull();
+
+    // 3. RemoteServerModal pasting member URI with password auto-fills password and passes it to saveRemoteServer
+    const addRemoteBtn = container!.querySelector(
+      '[data-testid="add-remote-server-btn"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      addRemoteBtn.click();
+    });
+    const hostInput = container!.querySelector(
+      '[data-testid="remote-input-host"]',
+    ) as HTMLInputElement;
+    await act(async () => {
+      setInputValue(
+        hostInput,
+        "agent-remote://alice:mySecret24CharsToken1234@10.0.0.2:2222?fp=SHA256:fp1",
+      );
+    });
+    const pwdInput = container!.querySelector(
+      '[data-testid="remote-input-password"]',
+    ) as HTMLInputElement;
+    expect(pwdInput.value).toBe("mySecret24CharsToken1234");
+    const saveRemoteBtn = container!.querySelector(
+      '[data-testid="remote-modal-save"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveRemoteBtn.click();
+    });
+    expect(savedRemoteInputs.at(-1)?.username).toBe("alice");
+    expect(savedRemoteInputs.at(-1)?.password).toBe("mySecret24CharsToken1234");
+  });
+
+  it("Stage 19 review regressions: SandboxPill recovers from stale !binaryReady via bus & click re-fetch, SandboxSidebarPanel disables switch & catches errors, and manual download does not lock SettingsPage", async () => {
+    const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
+    const { SandboxSidebarPanel } = await import("../src/client/sandbox-sidebar.tsx");
+    const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
+    const sandboxBus = await import("../src/client/sandbox-bus.ts");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+    const { createRoot } = await import("react-dom/client");
+
+    sandboxBus.emitSandboxFeatureEnabled(true);
+    sandboxBus.emitSandboxBinaryReady(false);
+
+    let backendBinaryReady = false;
+    let sandboxEnabled = false;
+    let setSessionSandboxCalls = 0;
+    let failSetSessionSandbox = false;
+    let releaseEnsureBinary: (() => void) | null = null;
+
+    const makeSandboxState = (sessionId: string): SessionSandboxState => ({
+      sessionId,
+      enabled: sandboxEnabled,
+      binaryReady: backendBinaryReady,
+      networkMode: "none",
+      effectiveNetworkMode: "none",
+      workspacePath: "/tmp/ws",
+      workerStatus: "idle",
+      workerError: null,
+      backend: backendBinaryReady ? "bubblewrap" : null,
+      canEnforceNoneNetwork: backendBinaryReady,
+      canEnforcePublicOnlyNetwork: false,
+      publicOnlyUnavailableReason: null,
+      auditEvents: [],
+      updatedAt: new Date().toISOString(),
+    });
+
+    const mockApi: AgentRemoteRpcApi = {
+      async getState() {
+        return {
+          hostname: "stage19-reg-box",
+          settings: {
+            sandboxFeatureEnabled: false,
+            localServer: {
+              ...DEFAULT_LOCAL_SERVER_CONFIG,
+              exposeLocalRuntime: true,
+            },
+            remoteServers: [],
+          },
+          binary: {
+            state: backendBinaryReady ? "ready" : "idle",
+            binaryPath: backendBinaryReady ? "/cache/agent-remote" : null,
+            version: "0.1.0",
+            source: backendBinaryReady ? "download" : null,
+            downloadedBytes: backendBinaryReady ? 100 : 0,
+            totalBytes: 100,
+            percent: backendBinaryReady ? 100 : null,
+            error: null,
+          },
+          localServer: {
+            status: "stopped",
+            pid: null,
+            webUrl: null,
+            sshAddress: null,
+            sshFingerprint: null,
+            initialAdminPassword: null,
+            error: null,
+            agents: [],
+            sandboxAvailable: backendBinaryReady,
+          },
+          acpAdapterInstalled: true,
+          acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
+          syncedEntryIds: [],
+          dshRemoteHost: { installed: false, registered: false },
+          dshRemoteClient: { available: false },
+          networkInterfaces: [],
+          sandboxCapabilities: {
+            canEnforceNoneNetwork: backendBinaryReady,
+            canEnforcePublicOnlyNetwork: false,
+          },
+          sharedMembers: [],
+        };
+      },
+      async setBinaryPath() {
+        return this.getState();
+      },
+      async ensureBinary() {
+        await new Promise<void>((resolve) => {
+          releaseEnsureBinary = resolve;
+        });
+        backendBinaryReady = true;
+        return this.getState();
+      },
+      async updateLocalServer() {
+        return this.getState();
+      },
+      async suggestLocalPorts(input) {
+        return {
+          baseIp: input.baseIp,
+          ipBindable: true,
+          sshPort: input.preferredSshPort ?? 2222,
+          webPort: input.preferredWebPort ?? 3000,
+          sshPortChanged: false,
+          webPortChanged: false,
+        };
+      },
+      async probeLocalAgents() {
+        return this.getState();
+      },
+      async saveRemoteServer() {
+        return this.getState();
+      },
+      async deleteRemoteServer() {
+        return this.getState();
+      },
+      async toggleRemoteServer() {
+        return this.getState();
+      },
+      async probeRemoteServer() {
+        return this.getState();
+      },
+      async listDshRemoteDevices() {
+        return [];
+      },
+      async installAcpAdapter() {
+        return this.getState();
+      },
+      async setSandboxFeatureEnabled() {
+        return this.getState();
+      },
+      async getSessionSandbox(sessionId) {
+        return makeSandboxState(sessionId);
+      },
+      async setSessionSandbox(sessionId, patch) {
+        setSessionSandboxCalls += 1;
+        if (failSetSessionSandbox) {
+          throw new Error("Simulated sandbox toggle failure");
+        }
+        sandboxEnabled = patch.enabled ?? sandboxEnabled;
+        return makeSandboxState(sessionId);
+      },
+      async clearSessionSandboxAudit(sessionId) {
+        return makeSandboxState(sessionId);
+      },
+      async createSharedMember() {
+        return this.getState();
+      },
+      async updateSharedMember() {
+        return this.getState();
+      },
+      async deleteSharedMember() {
+        return this.getState();
+      },
+    };
+
+    root = createRoot(container!);
+
+    // 1. SandboxPill starts !binaryReady -> first click shows guidance menu -> close menu ->
+    //    background becomes ready -> next click re-fetches and directly enables sandbox
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxPill, {
+          api: mockApi,
+          sessionId: "sess-stale",
+          locale: "zh",
+        }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("false");
+
+    await act(async () => {
+      (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
+    });
+    expect(setSessionSandboxCalls).toBe(0);
+    expect(container!.textContent).toContain("请先前往「设置 → Agent Share」完成沙盒组件下载");
+
+    // Close menu, then backend finishes downloading without any bus event
+    await act(async () => {
+      (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
+    });
+    backendBinaryReady = true;
+
+    // Clicking again re-fetches getSessionSandbox, sees binaryReady=true, and enables sandbox immediately
+    await act(async () => {
+      (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
+    });
+    expect(setSessionSandboxCalls).toBe(1);
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-enabled"),
+    ).toBe("true");
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("true");
+
+    // 1b. Bus notification emitSandboxBinaryReady(true) auto-refreshes mounted SandboxPill
+    backendBinaryReady = false;
+    sandboxEnabled = false;
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxPill, {
+          api: mockApi,
+          sessionId: "sess-bus",
+          locale: "zh",
+        }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("false");
+    backendBinaryReady = true;
+    await act(async () => {
+      sandboxBus.emitSandboxBinaryReady(true);
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("true");
+
+    // 2. SandboxSidebarPanel disables switch & shows guidance when !binaryReady, and catches errors cleanly
+    backendBinaryReady = false;
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxSidebarPanel, {
+          api: mockApi,
+          sessionId: "sess-sidebar",
+          locale: "zh",
+        }),
+      );
+    });
+    const sidebarSwitch = container!.querySelector(
+      '[data-testid="sandbox-sidebar-switch"] [role="switch"]',
+    ) as HTMLButtonElement;
+    expect(sidebarSwitch.disabled).toBe(true);
+    expect(
+      container!.querySelector('[data-testid="sandbox-sidebar-binary-hint"]')?.textContent,
+    ).toContain("请先前往「设置 → Agent Share」完成沙盒组件下载");
+
+    // When ready and setSessionSandbox rejects, error is caught and shown (no unhandled rejection)
+    backendBinaryReady = true;
+    failSetSessionSandbox = true;
+    sandboxBus.emitSandboxBinaryReady(false);
+    await act(async () => {
+      sandboxBus.emitSandboxBinaryReady(true);
+    });
+    expect(sidebarSwitch.disabled).toBe(false);
+    await act(async () => {
+      sidebarSwitch.click();
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-sidebar-error"]')?.textContent,
+    ).toContain("Simulated sandbox toggle failure");
+
+    // 3. SettingsPage triggerManualBinaryDownload disables ONLY the download button, NOT the whole page
+    backendBinaryReady = false;
+    await act(async () => {
+      root!.render(
+        React.createElement(AgentRemoteSettingsPage, {
+          api: mockApi,
+          locale: "zh",
+        }),
+      );
+    });
+    const downloadBtn = container!.querySelector(
+      '[data-testid="local-runtime-download-btn"]',
+    ) as HTMLButtonElement;
+    const sandboxFeatureSwitch = container!.querySelector(
+      '[data-testid="sandbox-feature-switch"] [role="switch"]',
+    ) as HTMLButtonElement;
+    expect(downloadBtn.disabled).toBe(false);
+    expect(sandboxFeatureSwitch.disabled).toBe(false);
+
+    await act(async () => {
+      downloadBtn.click();
+    });
+    // While ensureBinary() is in-flight: download button is disabled, other switches stay interactive!
+    expect(downloadBtn.disabled).toBe(true);
+    expect(sandboxFeatureSwitch.disabled).toBe(false);
+
+    await act(async () => {
+      releaseEnsureBinary?.();
+    });
+    expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeNull();
   });
 });

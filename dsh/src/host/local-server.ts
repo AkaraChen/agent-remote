@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   DEFAULT_LOCAL_SERVER_CONFIG,
   type AgentPlacement,
+  type DshCredentialsService,
   type LocalServerConfig,
   type LocalServerState,
   type ProbedAgentInfo,
@@ -13,10 +15,16 @@ import {
   validateLocalServerConfig,
   type SelfHeldPorts,
 } from "./port-scanner.ts";
+import { resolveCredentialSecret } from "./remote-servers.ts";
+
+export const LOCAL_ADMIN_PASSWORD_CREDENTIAL_KEY =
+  "AGENT_REMOTE_LOCAL_ADMIN_PASSWORD";
 
 export interface LocalServerManagerOptions {
   dshHome: string;
   ensureBinary: () => Promise<string>;
+  resolveExistingBinaryPath?: () => string | null;
+  credentials?: DshCredentialsService;
   config?: Partial<LocalServerConfig>;
   shutdownTimeoutMs?: number;
   startTimeoutMs?: number;
@@ -122,6 +130,8 @@ export function execBinaryJson<T>(
 export class LocalServerManager {
   private readonly dshHome: string;
   private readonly ensureBinary: () => Promise<string>;
+  private readonly resolveExistingBinaryPath?: () => string | null;
+  private readonly credentials?: DshCredentialsService;
   private readonly shutdownTimeoutMs: number;
   private readonly startTimeoutMs: number;
   private readonly onStateChange?: (state: LocalServerState) => void;
@@ -129,6 +139,8 @@ export class LocalServerManager {
   private config: LocalServerConfig;
   private child: ChildProcess | null = null;
   private boundEndpoints: SelfHeldPorts | null = null;
+  private controlToken: string | null = null;
+  private adminPassword: string | null = null;
   private stopping = false;
   private sandboxProbed = false;
   private probeCapsInFlight: Promise<SandboxCapabilitiesSummary> | null = null;
@@ -153,6 +165,8 @@ export class LocalServerManager {
   constructor(options: LocalServerManagerOptions) {
     this.dshHome = options.dshHome;
     this.ensureBinary = options.ensureBinary;
+    this.resolveExistingBinaryPath = options.resolveExistingBinaryPath;
+    this.credentials = options.credentials;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 15_000;
     this.onStateChange = options.onStateChange;
@@ -160,6 +174,49 @@ export class LocalServerManager {
       ...DEFAULT_LOCAL_SERVER_CONFIG,
       ...options.config,
     };
+  }
+
+  getControlToken(): string | null {
+    return this.controlToken;
+  }
+
+  async getAdminPassword(): Promise<string | null> {
+    if (this.adminPassword) {
+      return this.adminPassword;
+    }
+    const existing = await resolveCredentialSecret(
+      this.credentials,
+      LOCAL_ADMIN_PASSWORD_CREDENTIAL_KEY,
+    );
+    if (existing) {
+      this.adminPassword = existing;
+      return existing;
+    }
+    return this.state.initialAdminPassword;
+  }
+
+  private async ensureAdminPassword(): Promise<string> {
+    const existing = await resolveCredentialSecret(
+      this.credentials,
+      LOCAL_ADMIN_PASSWORD_CREDENTIAL_KEY,
+    );
+    if (existing) {
+      this.adminPassword = existing;
+      return existing;
+    }
+    const generated = randomBytes(24).toString("base64url");
+    this.adminPassword = generated;
+    if (this.credentials) {
+      try {
+        await this.credentials.set(
+          LOCAL_ADMIN_PASSWORD_CREDENTIAL_KEY,
+          generated,
+        );
+      } catch {
+        // Keep in-memory fallback if credentials store rejects
+      }
+    }
+    return generated;
   }
 
   getConfig(): LocalServerConfig {
@@ -255,8 +312,13 @@ export class LocalServerManager {
       await this.start();
     }
 
-    if (next.enabled || next.exposeLocalRuntime) {
+    if (next.enabled) {
       await this.probeLocalAgents().catch(() => {});
+    } else if (next.exposeLocalRuntime) {
+      const existingBin = this.resolveExistingBinaryPath?.();
+      if (existingBin) {
+        await this.probeLocalAgents(existingBin).catch(() => {});
+      }
     }
   }
 
@@ -271,7 +333,11 @@ export class LocalServerManager {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
+    const controlToken = randomBytes(32).toString("base64url");
+    const adminPassword = await this.ensureAdminPassword();
+
     this.stopping = false;
+    this.controlToken = controlToken;
     this.updateState({
       status: "starting",
       error: null,
@@ -287,7 +353,7 @@ export class LocalServerManager {
       "--data-dir",
       dataDir,
       "--web-host",
-      this.config.baseIp,
+      "127.0.0.1",
       "--web-port",
       String(this.config.webPort),
       "--ssh-host",
@@ -298,7 +364,11 @@ export class LocalServerManager {
 
     const child = spawn(binaryPath, args, {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env },
+      env: {
+        ...process.env,
+        AGENT_REMOTE_CONTROL_TOKEN: controlToken,
+        AGENT_REMOTE_ADMIN_PASSWORD: adminPassword,
+      },
     });
     this.child = child;
     this.boundEndpoints = {
@@ -375,6 +445,7 @@ export class LocalServerManager {
         if (this.child === child) {
           this.child = null;
           this.boundEndpoints = null;
+          this.controlToken = null;
         }
         this.updateState({
           status: "error",
@@ -392,6 +463,7 @@ export class LocalServerManager {
         if (this.child === child) {
           this.child = null;
           this.boundEndpoints = null;
+          this.controlToken = null;
         }
         if (this.stopping) {
           this.updateState({
@@ -439,6 +511,7 @@ export class LocalServerManager {
         if (this.child === child) {
           this.child = null;
           this.boundEndpoints = null;
+          this.controlToken = null;
         }
         this.updateState({
           status: "stopped",
