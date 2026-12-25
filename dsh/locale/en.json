@@ -31,11 +31,10 @@
     "retry": "Retry"
   },
   "local": {
-    "settings": "Sharing Settings",
-    "modalTitle": "Local Server Settings",
-    "enableModalTitle": "Enable Local Server",
+    "modalTitle": "Direct SSH settings",
+    "enableModalTitle": "Enable direct SSH",
     "enableConfirm": "Enable",
-    "remoteLoopback": "Sharing via DS Harness Remote starts the service on 127.0.0.1 only.",
+    "remoteUnavailable": "Unavailable",
     "featuresTitle": "Local Features",
     "gatewayTitle": "Share Local Agents",
     "runtimeTitle": "Local Agents",

@@ -271,6 +271,11 @@ describe("Real DSH package & Typert manifest contracts", () => {
     expect(typertHost.TYPERT.invocations.length).toBe(19);
 
     for (const inv of typertHost.TYPERT.invocations) {
+      if (inv.method === "updateLocalServer") {
+        const patch = inv.parameters[0].codec.create();
+        expect(patch.parse({ remoteEnabled: true })).toEqual({ remoteEnabled: true });
+        expect(patch.parse({ remoteEnabled: false })).toEqual({ remoteEnabled: false });
+      }
       expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
       expect(inv.service).toBe(TYPERT_NAMESPACE);
       expect(inv.namespace).toBe(TYPERT_NAMESPACE);

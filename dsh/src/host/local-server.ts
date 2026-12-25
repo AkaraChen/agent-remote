@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   DEFAULT_LOCAL_SERVER_CONFIG,
+  sharingEnabled,
   type AgentPlacement,
   type DshCredentialsService,
   type LocalServerConfig,
@@ -293,16 +294,32 @@ export class LocalServerManager {
       prev.webPort !== next.webPort;
 
     // Validate BEFORE mutating config or stopping a healthy running process.
-    if (next.enabled || serverParamsChanged) {
+    if (sharingEnabled(next) || serverParamsChanged) {
       await validateLocalServerConfig(next, this.getBoundEndpoints(), {
         checkBindable: next.enabled || baseIpChanged,
-        checkPortsAvailable: next.enabled,
+        checkPortsAvailable: sharingEnabled(next),
+        skipSsh: !next.enabled,
       });
     }
 
+    // Keep existing Remote streams alive when only the direct listener changes.
+    if (this.child && sharingEnabled(next) && !serverParamsChanged && prev.enabled !== next.enabled) {
+      const response = await fetch(`http://127.0.0.1:${prev.webPort}/internal/direct-ssh`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.controlToken}`,
+          "X-Direct-SSH": next.enabled ? "on" : "off",
+        },
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status !== 204) throw new Error(`SSH listener update failed (${response.status})`);
+      if (this.boundEndpoints) this.boundEndpoints.sshPort = next.enabled ? next.sshPort : 0;
+      this.updateState({ sshAddress: next.enabled ? `${next.baseIp}:${next.sshPort}` : null });
+    }
     this.config = next;
 
-    if (!next.enabled) {
+    if (!sharingEnabled(next)) {
       if (this.child) {
         await this.stop();
       }
@@ -313,7 +330,7 @@ export class LocalServerManager {
       await this.start();
     }
 
-    if (next.enabled) {
+    if (sharingEnabled(next)) {
       await this.probeLocalAgents().catch(() => {});
     } else if (next.exposeLocalRuntime) {
       const existingBin = this.resolveExistingBinaryPath?.();
@@ -362,7 +379,7 @@ export class LocalServerManager {
       "--ssh-host",
       this.config.baseIp,
       "--ssh-port",
-      String(this.config.sshPort),
+      this.config.enabled ? String(this.config.sshPort) : "off",
     ];
 
     const child = spawn(binaryPath, args, {
@@ -370,6 +387,7 @@ export class LocalServerManager {
       env: {
         ...process.env,
         AGENT_REMOTE_CONTROL_TOKEN: controlToken,
+        AGENT_REMOTE_DIRECT_PORT: String(this.config.sshPort),
         AGENT_REMOTE_ADMIN_PASSWORD: adminPassword,
         AGENT_REMOTE_DSH_KEY: dshDeviceKey,
       },
@@ -377,7 +395,7 @@ export class LocalServerManager {
     this.child = child;
     this.boundEndpoints = {
       baseIp: this.config.baseIp,
-      sshPort: this.config.sshPort,
+      sshPort: this.config.enabled ? this.config.sshPort : 0,
       webPort: this.config.webPort,
     };
     this.updateState({ pid: child.pid ?? null });
@@ -414,6 +432,11 @@ export class LocalServerManager {
           this.updateState({ webUrl: webMatch[1] });
         }
 
+        const disabled = /^DSH direct SSH off \(([^)]+)\)$/.exec(line);
+        if (disabled && !this.config.enabled) {
+          sshReady = true;
+          this.updateState({ sshFingerprint: disabled[1] });
+        }
         const sshMatch = SSH_ADDR_RE.exec(line);
         if (sshMatch && sshMatch[1]) {
           sshReady = true;

@@ -91,10 +91,15 @@ export interface BinaryStatus {
   error: string | null;
 }
 
+export function sharingEnabled(config: LocalServerConfig) {
+  return config.enabled || config.remoteEnabled === true;
+}
+
 export interface LocalServerConfig {
+  /** Controls the direct SSH listener only. */
   enabled: boolean;
   configured?: boolean;
-  transport?: RemoteTransportMode;
+  remoteEnabled?: boolean;
   baseIp: string;
   sshPort: number;
   webPort: number;
@@ -106,6 +111,7 @@ export interface LocalServerConfig {
 export const DEFAULT_LOCAL_SERVER_CONFIG: LocalServerConfig = {
   enabled: false,
   configured: false,
+  remoteEnabled: false,
   baseIp: "127.0.0.1",
   sshPort: 2222,
   webPort: 3000,

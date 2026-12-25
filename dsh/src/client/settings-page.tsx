@@ -19,6 +19,7 @@ import {
 } from "../shared/share-uri.ts";
 import {
   ACP_ADAPTER_PACKAGE,
+  sharingEnabled,
   type AgentRemoteRpcApi,
   type CreateSharedMemberInput,
   type DshRemoteDeviceInfo,
@@ -865,18 +866,6 @@ function RemoteServerEditor({
   );
 }
 
-export function formatLocalHostname(raw?: string | null): string {
-  const cleaned = (raw ?? "").trim().replace(/\.local$/i, "");
-  if (
-    !cleaned ||
-    cleaned.toLowerCase() === "localhost" ||
-    /^[0-9a-f]{12,64}$/i.test(cleaned)
-  ) {
-    return "localhost";
-  }
-  return cleaned;
-}
-
 const IPV4_RE =
   /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
@@ -979,10 +968,8 @@ function LocalServerEditor({
   snapshot,
   t,
   busy,
-  copiedKey,
   shareTarget,
   onShareTargetChange,
-  onCopyText,
   onSuggestPorts,
   onClose,
   onSave,
@@ -992,10 +979,8 @@ function LocalServerEditor({
   snapshot: PluginStateSnapshot;
   t: LocaleBundle;
   busy: boolean;
-  copiedKey: string | null;
   shareTarget: string;
   onShareTargetChange: (next: string) => void;
-  onCopyText: (key: string, text: string) => void;
   onSuggestPorts: (input: SuggestLocalPortsInput) => Promise<SuggestedLocalPorts>;
   onClose: () => void;
   onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
@@ -1008,11 +993,6 @@ function LocalServerEditor({
     [snapshot.networkInterfaces],
   );
 
-  const [transport, setTransport] = React.useState<RemoteTransportMode>(
-    localCfg.baseIp === "127.0.0.1" ? localCfg.transport ?? "direct" : "direct",
-  );
-  const viaRemote = transport === "dsh-remote-p2p";
-  const remoteInfoOnly = viaRemote && (localCfg.enabled || !snapshot.dshRemoteHost.registered);
   const initialBaseIp =
     mode === "first-enable"
       ? (networkInterfaces[0]?.address ?? localCfg.baseIp)
@@ -1030,7 +1010,6 @@ function LocalServerEditor({
   const [webPortDraft, setWebPortDraft] = React.useState(
     String(localCfg.webPort),
   );
-  const [remotePorts, setRemotePorts] = React.useState<SuggestedLocalPorts | null>(null);
   const [scanningPorts, setScanningPorts] = React.useState(false);
   const [autoPortHint, setAutoPortHint] = React.useState<string | null>(null);
   const [ipBindError, setIpBindError] = React.useState<string | null>(null);
@@ -1041,7 +1020,6 @@ function LocalServerEditor({
       targetIp: string,
       preferredSshPort?: number,
       preferredWebPort?: number,
-      forRemote = false,
     ) => {
       const trimmed = targetIp.trim();
       if (!IPV4_RE.test(trimmed)) return;
@@ -1060,10 +1038,6 @@ function LocalServerEditor({
           setAutoPortHint(null);
           return;
         }
-        if (forRemote) {
-          setRemotePorts(res);
-          return;
-        }
         setSshPortDraft(String(res.sshPort));
         setWebPortDraft(String(res.webPort));
         setAutoPortHint(
@@ -1072,7 +1046,7 @@ function LocalServerEditor({
             : null,
         );
       } catch (error) {
-        if (forRemote && seq === suggestSeqRef.current) setIpBindError(String(error));
+        if (seq === suggestSeqRef.current) setIpBindError(String(error));
       } finally {
         if (seq === suggestSeqRef.current) {
           setScanningPorts(false);
@@ -1083,9 +1057,7 @@ function LocalServerEditor({
   );
 
   React.useEffect(() => {
-    if (viaRemote && !remoteInfoOnly) {
-      void runSuggestPorts("127.0.0.1", localCfg.sshPort, localCfg.webPort, true);
-    } else if (mode === "first-enable" || !localCfg.configured) {
+    if (mode === "first-enable" || !localCfg.configured) {
       void runSuggestPorts(initialBaseIp, localCfg.sshPort, localCfg.webPort);
     }
     // Only auto-scan when opening the editor
@@ -1100,17 +1072,15 @@ function LocalServerEditor({
   const shareHostCandidates = networkInterfaces.filter((i) =>
     localCfg.baseIp === "0.0.0.0" ? i.kind !== "any" : i.address === localCfg.baseIp);
   const effectiveShareTarget = resolveShareTarget(
-    networkInterfaces, shareTarget, localCfg.baseIp, snapshot.dshRemoteHost.deviceId,
+    networkInterfaces, shareTarget, localCfg.baseIp,
   );
 
-  const parsedSshPort = viaRemote ? (remotePorts?.sshPort ?? null) : parseStrictPort(sshPortDraft);
-  const parsedWebPort = viaRemote ? (remotePorts?.webPort ?? null) : parseStrictPort(webPortDraft);
-  const trimmedBaseIp = viaRemote ? "127.0.0.1" : baseIpDraft.trim();
+  const parsedSshPort = parseStrictPort(sshPortDraft);
+  const parsedWebPort = parseStrictPort(webPortDraft);
+  const trimmedBaseIp = baseIpDraft.trim();
 
   let validationError: string | null = null;
-  if (viaRemote) {
-    validationError = ipBindError;
-  } else if (!IPV4_RE.test(trimmedBaseIp)) {
+  if (!IPV4_RE.test(trimmedBaseIp)) {
     validationError = t.local.validationInvalidIp;
   } else if (parsedSshPort === null || parsedWebPort === null) {
     validationError = t.local.validationPortRange;
@@ -1120,16 +1090,14 @@ function LocalServerEditor({
     validationError = ipBindError;
   }
 
-  const saveDisabled = busy || scanningPorts || remoteInfoOnly ||
-    (viaRemote && !remotePorts) || Boolean(validationError);
+  const saveDisabled = busy || scanningPorts || Boolean(validationError);
   const handleSave = async () => {
     if (saveDisabled || parsedSshPort === null || parsedWebPort === null) {
       return;
     }
     const ok = await onSave({
       configured: true,
-      ...(viaRemote || localCfg.transport ? { transport } : {}),
-      ...(mode === "first-enable" || viaRemote ? { enabled: true } : {}),
+      ...(mode === "first-enable" ? { enabled: true } : {}),
       baseIp: trimmedBaseIp,
       sshPort: parsedSshPort,
       webPort: parsedWebPort,
@@ -1156,22 +1124,20 @@ function LocalServerEditor({
             data-testid="local-modal-cancel"
             onClick={onClose}
           >
-            {remoteInfoOnly ? t.remote.modal.close : t.remote.modal.cancel}
+            {t.remote.modal.cancel}
           </Button>
-          {!remoteInfoOnly && (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              data-testid="local-apply-ports-btn"
-              disabled={saveDisabled}
-              onClick={() => void handleSave()}
-            >
-              {mode === "first-enable" || viaRemote
-                ? t.local.enableConfirm
-                : t.local.applyPorts}
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            data-testid="local-apply-ports-btn"
+            disabled={saveDisabled}
+            onClick={() => void handleSave()}
+          >
+            {mode === "first-enable"
+              ? t.local.enableConfirm
+              : t.local.applyPorts}
+          </Button>
         </div>
       }
     >
@@ -1184,200 +1150,125 @@ function LocalServerEditor({
           void handleSave();
         }}
       >
-        <SegmentedControl
-          id="ar-local-transport"
-          label={t.remote.modal.transport}
-          value={transport}
-          disabled={busy}
-          options={[
-            { value: "direct", label: t.remote.modal.transportDirect },
-            { value: "dsh-remote-p2p", label: t.remote.modal.transportP2p },
-          ]}
-          onChange={(next) => {
-            setTransport(next);
-            ++suggestSeqRef.current;
-            setScanningPorts(false);
-            setIpBindError(null);
-            setRemotePorts(null);
-            if (next === "dsh-remote-p2p" && !localCfg.enabled && snapshot.dshRemoteHost.registered) {
-              void runSuggestPorts("127.0.0.1", localCfg.sshPort, localCfg.webPort, true);
-            }
-          }}
-        />
-        {!viaRemote && (
-          <div style={styles.field}>
-            <label style={styles.label} htmlFor="ar-local-ip-select">
-              {t.local.baseIp}
-            </label>
-            <select
-              id="ar-local-ip-select"
-              data-testid="local-ip-select"
-              className="ar-settings-select"
-              value={selectedIfaceValue}
-              onChange={(e) => {
-                const val = e.target.value;
-                setIpBindError(null);
-                if (val === CUSTOM_IP_VALUE) {
-                  setCustomIpMode(true);
-                } else {
-                  setCustomIpMode(false);
-                  setBaseIpDraft(val);
-                  if (mode === "first-enable") {
-                    void runSuggestPorts(
-                      val,
-                      parseStrictPort(sshPortDraft) ?? localCfg.sshPort,
-                      parseStrictPort(webPortDraft) ?? localCfg.webPort,
-                    );
-                  }
-                }
-              }}
-            >
-              {networkInterfaces.map((iface) => (
-                <option key={iface.address} value={iface.address}>
-                  {formatInterfaceLabel(iface, t, networkInterfaces)}
-                </option>
-              ))}
-              <option value={CUSTOM_IP_VALUE}>{t.local.interfaceCustom}</option>
-            </select>
-            {selectedIfaceValue === CUSTOM_IP_VALUE && (
-              <Input
-                id="ar-local-ip"
-                data-testid="local-ip-input"
-                value={baseIpDraft}
-                onChange={(e) => {
-                  setIpBindError(null);
-                  setBaseIpDraft(e.target.value);
-                }}
-                placeholder={t.local.customIpPlaceholder}
-              />
-            )}
-          </div>
-        )}
-        {viaRemote && (
-          <div style={styles.section} data-testid="dsh-remote-host-bar">
-            {!remoteInfoOnly && <span style={styles.muted}>{t.local.remoteLoopback}</span>}
-            <div style={styles.rowBetween}>
-              <span style={{ ...styles.muted, flex: "1 1 240px" }} data-testid="stream-host-instructions">
-                {snapshot.dshRemoteHost.registered
-                  ? t.remote.modal.streamAuth
-                  : t.remote.modal.dshClientUnavailable}
-              </span>
-              {localServer.status === "running" && snapshot.dshRemoteHost.registered &&
-                snapshot.dshRemoteHost.deviceId && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    icon={<IconCopyOutlineRegular size={13} />}
-                    data-testid="copy-p2p-share-link-btn"
-                    onClick={() =>
-                      onCopyText(
-                        "p2p-share-uri",
-                        buildP2pShareUri({
-                          deviceId: snapshot.dshRemoteHost.deviceId!,
-                          fingerprint: localServer.sshFingerprint,
-                        }),
-                      )
-                    }
-                  >
-                    {copiedKey === "p2p-share-uri"
-                      ? t.local.shareLinkCopied
-                      : t.local.copyShareLink}
-                  </Button>
-                )}
-            </div>
-          </div>
-        )}
-
-        {viaRemote && !remoteInfoOnly && validationError && (
-          <div style={styles.rowBetween}>
-            <span role="alert" style={styles.muted}>{validationError}</span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void runSuggestPorts("127.0.0.1", localCfg.sshPort, localCfg.webPort, true)}
-            >
-              {t.binary.retry}
-            </Button>
-          </div>
-        )}
-        {!viaRemote && (
-          <>
-            <div style={styles.grid2}>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-local-ssh-port">
-                  {t.local.sshPort}
-                </label>
-                <Input
-                  id="ar-local-ssh-port"
-                  data-testid="local-ssh-port-input"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  value={sshPortDraft}
-                  onChange={(e) => {
-                    setAutoPortHint(null);
-                    setSshPortDraft(e.target.value);
-                  }}
-                />
-              </div>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-local-web-port">
-                  {t.local.webPort}
-                </label>
-                <Input
-                  id="ar-local-web-port"
-                  data-testid="local-web-port-input"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  value={webPortDraft}
-                  onChange={(e) => {
-                    setAutoPortHint(null);
-                    setWebPortDraft(e.target.value);
-                  }}
-                />
-              </div>
-            </div>
-
-            <div style={styles.rowBetween}>
-              <div>
-                {validationError ? (
-                  <span
-                    style={styles.errorText}
-                    data-testid="local-modal-validation-error"
-                  >
-                    {validationError}
-                  </span>
-                ) : autoPortHint ? (
-                  <span style={styles.muted} data-testid="local-ports-auto-hint">
-                    {autoPortHint}
-                  </span>
-                ) : null}
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="local-auto-ports-btn"
-                disabled={busy || scanningPorts || !IPV4_RE.test(trimmedBaseIp)}
-                onClick={() =>
+        <div style={styles.field}>
+          <label style={styles.label} htmlFor="ar-local-ip-select">
+            {t.local.baseIp}
+          </label>
+          <select
+            id="ar-local-ip-select"
+            data-testid="local-ip-select"
+            className="ar-settings-select"
+            value={selectedIfaceValue}
+            onChange={(e) => {
+              const val = e.target.value;
+              setIpBindError(null);
+              if (val === CUSTOM_IP_VALUE) {
+                setCustomIpMode(true);
+              } else {
+                setCustomIpMode(false);
+                setBaseIpDraft(val);
+                if (mode === "first-enable") {
                   void runSuggestPorts(
-                    trimmedBaseIp,
-                    parseStrictPort(sshPortDraft) ?? 2222,
-                    parseStrictPort(webPortDraft) ?? 3000,
-                  )
+                    val,
+                    parseStrictPort(sshPortDraft) ?? localCfg.sshPort,
+                    parseStrictPort(webPortDraft) ?? localCfg.webPort,
+                  );
                 }
+              }
+            }}
+          >
+            {networkInterfaces.map((iface) => (
+              <option key={iface.address} value={iface.address}>
+                {formatInterfaceLabel(iface, t, networkInterfaces)}
+              </option>
+            ))}
+            <option value={CUSTOM_IP_VALUE}>{t.local.interfaceCustom}</option>
+          </select>
+          {selectedIfaceValue === CUSTOM_IP_VALUE && (
+            <Input
+              id="ar-local-ip"
+              data-testid="local-ip-input"
+              value={baseIpDraft}
+              onChange={(e) => {
+                setIpBindError(null);
+                setBaseIpDraft(e.target.value);
+              }}
+              placeholder={t.local.customIpPlaceholder}
+            />
+          )}
+        </div>
+        <div style={styles.grid2}>
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="ar-local-ssh-port">
+              {t.local.sshPort}
+            </label>
+            <Input
+              id="ar-local-ssh-port"
+              data-testid="local-ssh-port-input"
+              type="number"
+              min={1024}
+              max={65535}
+              value={sshPortDraft}
+              onChange={(e) => {
+                setAutoPortHint(null);
+                setSshPortDraft(e.target.value);
+              }}
+            />
+          </div>
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="ar-local-web-port">
+              {t.local.webPort}
+            </label>
+            <Input
+              id="ar-local-web-port"
+              data-testid="local-web-port-input"
+              type="number"
+              min={1024}
+              max={65535}
+              value={webPortDraft}
+              onChange={(e) => {
+                setAutoPortHint(null);
+                setWebPortDraft(e.target.value);
+              }}
+            />
+          </div>
+        </div>
+
+        <div style={styles.rowBetween}>
+          <div>
+            {validationError ? (
+              <span
+                style={styles.errorText}
+                data-testid="local-modal-validation-error"
               >
-                {scanningPorts ? t.local.scanningPorts : t.local.autoAssignPorts}
-              </Button>
-            </div>
-          </>
-        )}
-        {!viaRemote && localCfg.enabled &&
+                {validationError}
+              </span>
+            ) : autoPortHint ? (
+              <span style={styles.muted} data-testid="local-ports-auto-hint">
+                {autoPortHint}
+              </span>
+            ) : null}
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="local-auto-ports-btn"
+            disabled={busy || scanningPorts || !IPV4_RE.test(trimmedBaseIp)}
+            onClick={() =>
+              void runSuggestPorts(
+                trimmedBaseIp,
+                parseStrictPort(sshPortDraft) ?? 2222,
+                parseStrictPort(webPortDraft) ?? 3000,
+              )
+            }
+          >
+            {scanningPorts ? t.local.scanningPorts : t.local.autoAssignPorts}
+          </Button>
+        </div>
+        {localCfg.enabled &&
           localServer.status === "running" &&
-          (localCfg.baseIp === "0.0.0.0" || snapshot.dshRemoteHost.deviceId) && (
+          localCfg.baseIp === "0.0.0.0" && (
             <div style={styles.flatDividerRow}>
               <label style={styles.label} htmlFor="ar-local-share-target">
                 {t.local.shareTarget}
@@ -1395,27 +1286,22 @@ function LocalServerEditor({
                     {formatInterfaceLabel(iface, t, networkInterfaces)}
                   </option>
                 ))}
-                {snapshot.dshRemoteHost.deviceId && (
-                  <option value="stream">{t.local.dshRemoteTitle} · {snapshot.dshRemoteHost.deviceId}</option>
-                )}
               </select>
             </div>
           )}
 
-        {!viaRemote && (
-          <div style={styles.flatDividerRow}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-testid="local-refresh-agents-btn"
-              disabled={busy}
-              onClick={() => void onRefreshAgents()}
-            >
-              {t.local.refreshAgents}
-            </Button>
-          </div>
-        )}
+        <div style={styles.flatDividerRow}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="local-refresh-agents-btn"
+            disabled={busy}
+            onClick={() => void onRefreshAgents()}
+          >
+            {t.local.refreshAgents}
+          </Button>
+        </div>
       </form>
     </InlineEditor>
   );
@@ -1618,6 +1504,7 @@ export function AgentRemoteSettingsPage({
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editor, setEditor] = React.useState<
+    | { kind: "local-remote" }
     | { kind: "local"; mode: "edit" | "first-enable" }
     | { kind: "remote"; card: RemoteServerCard | null }
     | { kind: "member"; member: SharedMemberInfo | null }
@@ -1824,7 +1711,8 @@ export function AgentRemoteSettingsPage({
 
   const networkInterfaces = resolveNetworkInterfaces(snapshot.networkInterfaces);
   const effectiveShareTarget = resolveShareTarget(
-    networkInterfaces, shareTarget, localCfg.baseIp, snapshot.dshRemoteHost.deviceId,
+    networkInterfaces, localCfg.enabled ? shareTarget : "stream", localCfg.baseIp,
+    localCfg.remoteEnabled && snapshot.dshRemoteHost.registered ? snapshot.dshRemoteHost.deviceId : undefined,
   );
 
   const remoteEditor = editor?.kind === "remote" && (
@@ -2009,68 +1897,138 @@ export function AgentRemoteSettingsPage({
       )}
 
       <details className="ar-settings-group" open data-testid="local-sharing-section">
-        <GroupSummary title={t.local.gatewayTitle}>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="local-settings-btn"
-            disabled={localBusy}
-            aria-expanded={editor?.kind === "local"}
-            onClick={() => setEditor(editor?.kind === "local" ? null : { kind: "local", mode: "edit" })}
-          >
-            {t.local.settings}
-          </Button>
-        </GroupSummary>
+        <GroupSummary title={t.local.gatewayTitle} />
         <div className="ar-settings-list">
           <div data-testid="local-server-row" aria-busy={localBusy} style={styles.flatRow}>
-            <div style={styles.rowBetween}>
-              <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
-                <strong style={styles.rowTitle} data-testid="local-host-name">
-                  {formatLocalHostname(snapshot.hostname)}
-                </strong>
-                {localCfg.enabled && localCfg.transport === "dsh-remote-p2p" && localCfg.baseIp === "127.0.0.1" ? (
-                  <span className="ar-transport-tag"><Tag tone="info">{t.remote.modal.transportP2p}</Tag></span>
-                ) : localCfg.enabled && (
+            <div data-testid="local-ssh-row" style={styles.rowBetween}>
+              <div style={{ ...styles.row, flex: "1 1 0", minWidth: 0 }}>
+                {t.remote.modal.transportDirect}
+                {localCfg.enabled && (
                   <span style={styles.monoAddress} data-testid="local-address-summary">
                     {localCfg.baseIp}:{localCfg.sshPort}
                   </span>
                 )}
-                <StateDot
-                  state={
-                    localBusy ? "ongoing" : localCfg.enabled ? getLocalStatusDot(localServer.status) : "idle"
-                  }
+                <StateDot state={localCfg.enabled ? getLocalStatusDot(localServer.status) : "idle"} />
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="local-settings-btn"
+                disabled={localBusy}
+                aria-label={`${t.remote.edit} ${t.remote.modal.transportDirect}`}
+                aria-expanded={editor?.kind === "local"}
+                onClick={() => setEditor(editor?.kind === "local" ? null : { kind: "local", mode: "edit" })}
+              >
+                {t.remote.edit}
+              </Button>
+              <span data-testid="local-enabled-switch">
+                <Switch
+                  checked={localCfg.enabled}
+                  disabled={localBusy}
+                  label={t.remote.modal.transportDirect}
+                  onChange={(next) => {
+                    if (next && !localCfg.configured) {
+                      setEditor({ kind: "local", mode: "first-enable" });
+                      return;
+                    }
+                    void runRowAction("local", "toggle", () => api.updateLocalServer({ enabled: next }));
+                  }}
                 />
-              </div>
-
-              <div style={styles.row}>
-                <span data-testid="local-enabled-switch">
-                  <Switch
-                    checked={localCfg.enabled}
-                    disabled={localBusy}
-                    label={t.local.enabled}
-                    onChange={(next) => {
-                      if (next && !localCfg.configured && !localCfg.enabled) {
-                        setEditor({ kind: "local", mode: "first-enable" });
-                        return;
-                      }
-                      void runRowAction("local", "toggle", () =>
-                        api.updateLocalServer({ enabled: next }),
-                      );
-                    }}
-                  />
-                </span>
-              </div>
+              </span>
             </div>
-
-            {localServer.agents.length > 0 && (
-              <div className="ar-agent-tags" data-testid="local-agent-badges">
-                {localServer.agents.map((agent) => (
-                  <Tag key={agent.id} tone="neutral">
-                    {agent.name}
-                  </Tag>
-                ))}
+            {editor?.kind === "local" && (
+              <LocalServerEditor
+                key={editor.mode}
+                mode={editor.mode}
+                snapshot={snapshot}
+                t={t}
+                busy={localBusy}
+                shareTarget={shareTarget}
+                onShareTargetChange={setShareTarget}
+                onSuggestPorts={(input) => api.suggestLocalPorts(input)}
+                onClose={() => setEditor(current => current === editor ? null : current)}
+                onSave={(patch) => runRowAction("local", "save", () => api.updateLocalServer(patch))}
+                onRefreshAgents={() => runRowAction("local", "probe", () => api.probeLocalAgents())}
+              />
+            )}
+            <div data-testid="local-remote-row" style={styles.rowBetween}>
+              <div style={{ ...styles.row, flex: "1 1 0", minWidth: 0 }}>
+                {t.remote.modal.transportP2p}
+                {!snapshot.dshRemoteHost.registered && (
+                  <span style={styles.muted}>{t.local.remoteUnavailable}</span>
+                )}
+                <StateDot state={localCfg.remoteEnabled && snapshot.dshRemoteHost.registered
+                  ? getLocalStatusDot(localServer.status) : "idle"} />
               </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="local-remote-settings-btn"
+                disabled={localBusy}
+                aria-label={`${t.remote.edit} ${t.remote.modal.transportP2p}`}
+                aria-expanded={editor?.kind === "local-remote"}
+                onClick={() => setEditor(editor?.kind === "local-remote" ? null : { kind: "local-remote" })}
+              >
+                {t.remote.edit}
+              </Button>
+              <span data-testid="local-remote-enabled-switch">
+                <Switch
+                  checked={Boolean(localCfg.remoteEnabled)}
+                  disabled={localBusy || (!localCfg.remoteEnabled && !snapshot.dshRemoteHost.registered)}
+                  label={t.remote.modal.transportP2p}
+                  onChange={(next) => {
+                    void runRowAction("local", "toggle", () => api.updateLocalServer({ remoteEnabled: next }));
+                  }}
+                />
+              </span>
+            </div>
+            {editor?.kind === "local-remote" && (
+              <InlineEditor
+                title={t.remote.modal.transportP2p}
+                onClose={() => setEditor(null)}
+                footer={<Button type="button" variant="outline" size="sm" onClick={() => setEditor(null)}>{t.remote.modal.close}</Button>}
+              >
+                {snapshot.dshRemoteHost.deviceId && (
+                  <div style={styles.row}>
+                    <span style={styles.muted}>{t.remote.modal.deviceIdLabel}</span>
+                    <span style={styles.monoAddress}>{snapshot.dshRemoteHost.deviceId}</span>
+                  </div>
+                )}
+                <div style={styles.section} data-testid="dsh-remote-host-bar">
+                  <div style={styles.rowBetween}>
+                    <span style={{ ...styles.muted, flex: "1 1 240px" }} data-testid="stream-host-instructions">
+                      {snapshot.dshRemoteHost.registered
+                        ? t.remote.modal.streamAuth
+                        : t.remote.modal.dshClientUnavailable}
+                    </span>
+                    {localCfg.remoteEnabled && localServer.status === "running" && snapshot.dshRemoteHost.registered &&
+                      snapshot.dshRemoteHost.deviceId && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          icon={<IconCopyOutlineRegular size={13} />}
+                          data-testid="copy-p2p-share-link-btn"
+                          onClick={() =>
+                            copyText(
+                              "p2p-share-uri",
+                              buildP2pShareUri({
+                                deviceId: snapshot.dshRemoteHost.deviceId!,
+                                fingerprint: localServer.sshFingerprint,
+                              }),
+                            )
+                          }
+                        >
+                          {copiedKey === "p2p-share-uri"
+                            ? t.local.shareLinkCopied
+                            : t.local.copyShareLink}
+                        </Button>
+                      )}
+                  </div>
+                </div>
+              </InlineEditor>
             )}
 
             {localServer.error && (
@@ -2078,26 +2036,9 @@ export function AgentRemoteSettingsPage({
             )}
           </div>
           {rowErrors.local && <div role="alert" style={styles.errorText}>{rowErrors.local}</div>}
-          {editor?.kind === "local" && (
-            <LocalServerEditor
-              key={editor.mode}
-              mode={editor.mode}
-              snapshot={snapshot}
-              t={t}
-              busy={localBusy}
-              copiedKey={copiedKey}
-              shareTarget={shareTarget}
-              onShareTargetChange={setShareTarget}
-              onCopyText={copyText}
-              onSuggestPorts={(input) => api.suggestLocalPorts(input)}
-              onClose={() => setEditor(current => current === editor ? null : current)}
-              onSave={(patch) => runRowAction("local", "save", () => api.updateLocalServer(patch))}
-              onRefreshAgents={() => runRowAction("local", "probe", () => api.probeLocalAgents())}
-            />
-          )}
         </div>
 
-        {localCfg.enabled && localServer.status === "running" && (
+        {sharingEnabled(localCfg) && localServer.status === "running" && (
           <details className="ar-settings-group" data-testid="shared-members-section">
             <GroupSummary title={t.members.title} nested>
               <Button
@@ -2162,6 +2103,7 @@ export function AgentRemoteSettingsPage({
                               variant="ghost"
                               size="sm"
                               icon={<IconCopyOutlineRegular size={13} />}
+                              disabled={!localCfg.enabled && effectiveShareTarget !== "stream"}
                               data-testid={`member-copy-uri-${member.id}`}
                               onClick={() =>
                                 copyText(copyKey, computeMemberShareUri(member))

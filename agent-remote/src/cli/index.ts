@@ -18,6 +18,7 @@ import {
   ensureKoffiAddonExtracted,
   ensureNativeAssetsExtracted,
 } from "../runtime/native-assets.ts";
+import { extractBearerToken, matchesControlToken } from "../web/middleware.ts";
 import { createWebApp } from "../web/index.ts";
 
 function parsePort(raw: string, flagName: string): number {
@@ -103,7 +104,8 @@ const serveCommand = defineCommand({
     const deviceKey = process.env.AGENT_REMOTE_DSH_KEY;
     delete process.env.AGENT_REMOTE_DSH_KEY;
     const webPort = parsePort(args["web-port"], "--web-port");
-    const sshPort = parsePort(args["ssh-port"], "--ssh-port");
+    const directEnabled = args["ssh-port"] !== "off";
+    const sshPort = parsePort(directEnabled ? args["ssh-port"] : process.env.AGENT_REMOTE_DIRECT_PORT ?? "2222", "--ssh-port");
     const webHost = args["web-host"];
     const sshHost = args["ssh-host"];
     const trustProxy = Boolean(args["trust-proxy"]);
@@ -170,6 +172,7 @@ const serveCommand = defineCommand({
     const { createBunWsSshBridge, startSshGatewayServer } = await import("../ssh/index.ts");
     const sshServer = await startSshGatewayServer({
       deviceKey,
+      directEnabled,
       db: dbCtx.db,
       host: sshHost,
       port: sshPort,
@@ -190,6 +193,17 @@ const serveCommand = defineCommand({
       hostname: webHost,
       port: webPort,
       fetch(req, server) {
+        if (deviceKey && req.method === "POST" && new URL(req.url).pathname === "/internal/direct-ssh") {
+          if (!isLoopbackRequest(req) || !matchesControlToken(extractBearerToken(req), process.env.AGENT_REMOTE_CONTROL_TOKEN)) {
+            return new Response(null, { status: 403 });
+          }
+          const value = req.headers.get("X-Direct-SSH");
+          if (value !== "on" && value !== "off") return new Response(null, { status: 400 });
+          return sshServer.setDirectEnabled(value === "on").then(
+            () => new Response(null, { status: 204 }),
+            () => new Response(null, { status: 409 }),
+          );
+        }
         const wsRes = wsBridge.tryUpgrade(req, server);
         if (wsRes !== false) {
           return wsRes;
@@ -203,6 +217,7 @@ const serveCommand = defineCommand({
       `[agent-remote] Control plane listening on http://${webServer.hostname}:${webServer.port} (db: ${args.db})`,
     );
     console.info(
+      !directEnabled ? `DSH direct SSH off (${sshServer.hostKeyFingerprint})` :
       `[agent-remote] SSH ACP gateway listening on ${sshServer.host}:${sshServer.port} (fingerprint: ${sshServer.hostKeyFingerprint})`,
     );
 

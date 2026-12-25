@@ -106,6 +106,7 @@ import {
   type DshPluginContext,
   type DshPluginManagerService,
   type DshTypertService,
+  sharingEnabled,
   type LocalServerConfig,
   type NetworkInterfaceOption,
   type PluginSettingsState,
@@ -379,7 +380,7 @@ export async function createAgentRemotePlugin(
 
   const memberDevices = new MemberDevices(path.join(path.dirname(settingsFilePath), "member-devices.json"));
   const streamHost = new AgentShareStreamHost(ctx, () =>
-    localServerManager.getConfig().enabled && localServerManager.getState().status === "running"
+    localServerManager.getConfig().remoteEnabled && localServerManager.getState().status === "running"
       ? localServerManager.deviceGateway
       : null, memberDevices);
 
@@ -575,7 +576,7 @@ export async function createAgentRemotePlugin(
     async ensureBinary() {
       const binPath = await binaryManager.ensureBinary();
       const cfg = localServerManager.getConfig();
-      if (cfg.enabled || cfg.exposeLocalRuntime || settings.sandboxFeatureEnabled) {
+      if (sharingEnabled(cfg) || cfg.exposeLocalRuntime || settings.sandboxFeatureEnabled) {
         await localServerManager.probeLocalAgents(binPath).catch(() => {});
       }
       await syncAcp();
@@ -585,11 +586,12 @@ export async function createAgentRemotePlugin(
     async updateLocalServer(patch: Partial<LocalServerConfig>) {
       const prevExpose = localServerManager.getConfig().exposeLocalRuntime;
       await localServerManager.applyConfig(patch);
+      if (!localServerManager.getConfig().remoteEnabled) streamHost.disconnect();
       await persistSettings();
       if (
         patch.exposeLocalRuntime === true &&
         !prevExpose &&
-        !localServerManager.getConfig().enabled &&
+        !sharingEnabled(localServerManager.getConfig()) &&
         !binaryManager.resolveExistingBinaryPath()
       ) {
         triggerBackgroundBinaryEnsure();
@@ -879,17 +881,17 @@ export async function createAgentRemotePlugin(
     await remoteServersManager.materializeAllCardClientConfigs().catch(() => {});
 
     const needsBinary =
-      settings.localServer.enabled ||
+      sharingEnabled(settings.localServer) ||
       settings.remoteServers.some((c: RemoteServerCard) => c.enabled);
 
     if (needsBinary) {
       try {
         await binaryManager.ensureBinary();
-        if (settings.localServer.enabled) {
+        if (sharingEnabled(settings.localServer)) {
           await localServerManager.start();
           await refreshSharedMembers();
         }
-        if (settings.localServer.enabled || settings.localServer.exposeLocalRuntime) {
+        if (sharingEnabled(settings.localServer) || settings.localServer.exposeLocalRuntime) {
           await localServerManager.probeLocalAgents().catch(() => {});
         }
       } catch (err) {

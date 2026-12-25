@@ -51,7 +51,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 ### 场景一：把你本机的 Agent 共享给朋友
 
 1. 重启或重载 DSH，打开 **设置 → 插件 → DSH Agent Share**。
-2. 在 **本机Agent 共享** 区域打开开关：
+2. 在 **本地共享** 区域打开开关：
    - **直连 / Tailscale**：首次开启会弹窗确认监听网卡（Tailscale 置顶、局域网/公网次之、`localhost` 置底）并自动扫描空闲端口。
    - **免公网穿透（推荐）**：若两端都装了支持 PluginStream 的 `ds-harness-remote`，网关只绑定 `127.0.0.1` 即可；在本机 Remote 设置的 **第三方插件授权** 中勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**，无需开放任何端口。
 3. 插件会校验本机运行时并探测已安装的 Agent。
@@ -59,7 +59,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 
 ### 场景二：使用朋友分享给你的 Agent
 
-1. 打开 **设置 → 插件 → DSH Agent Share**，在 **远程Agent 接入** 区域点击 **添加连接**。
+1. 打开 **设置 → 插件 → DSH Agent Share**，在 **远程接入** 区域点击 **添加连接**。
 2. 粘贴朋友发来的 `agent-remote://...` 连接串，DS Harness Remote 使用已授权设备身份免密连接，直连需要账号和密码（或 SSH 私钥）。保存并探测，核对 SSH 主机指纹即可。
 3. **可选**，如需在主会话中使用共享 Agent，请先安装[兼容的 ACP 适配器](dsh/README.md)。回到自己的本地项目新建会话，直接在右下角 **模型选择器** 中切换到朋友共享的 Agent、挑选模型并调节思考强度。
 4. 聊天时，文件读写和命令执行固定在当前 DSH 会话的本机工作区。
@@ -70,7 +70,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 
 ## 主要特性
 
-- **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → DSH Agent Share** 中分别管理「本机Agent 共享」和「远程Agent 接入」，不用跳出 DSH。
+- **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → DSH Agent Share** 中分别管理「本地共享」和「远程接入」，不用跳出 DSH。
 - **一键复制连接串，粘贴即连**：本机开启共享时自动识别 **Tailscale（置顶）/ 局域网 / 公网** 网卡并扫描空闲端口，点击 **复制连接串**（`agent-remote://...`）发给朋友，朋友粘贴即可接入。
 - **无公网 IP 也能共享（联动 `ds-harness-remote`）**：支持通过 `ds-harness-remote` 的 PluginStream 加密流穿透直连或中继，号主无需公网 IP、无需开放 Web 或 SSH 端口，在 Remote 设置里勾选精确授权即可。
 - **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，每次写文件和执行命令都在本地可控审批。

@@ -63,6 +63,7 @@ export interface StartSshGatewayOptions {
   authTimeoutMs?: number;
   /** Ephemeral local capability, only supplied by the managed DSH gateway. */
   deviceKey?: string;
+  directEnabled?: boolean;
   onSessionCleanup?: () => void;
 }
 
@@ -72,6 +73,7 @@ export interface SshGatewayServer {
   readonly port: number;
   readonly hostKeyFingerprint: string;
   readonly devicePort?: number;
+  setDirectEnabled(enabled: boolean): Promise<void>;
   readonly activeConnectionCount: number;
   injectSocket(stream: Duplex, remoteIp?: string): void;
   close(): Promise<void>;
@@ -181,6 +183,7 @@ export async function startSshGatewayServer(
     throw new Error("Exhausted virtual reverse-forward ports");
   };
 
+  const directConnections = new Set<Connection>();
   const makeServer = (device?: string) => new Ssh2Server(
     {
       hostKeys: [hostPrivateKeyPem],
@@ -193,6 +196,7 @@ export async function startSshGatewayServer(
       }
 
       activeConnections.add(client);
+      if (!device) directConnections.add(client);
       const remoteIp = info.ip || "unknown";
       let authenticatedUser: AuthenticatedSshUser | null = null;
       const forwards = new Map<number, ForwardedBind>();
@@ -215,6 +219,7 @@ export async function startSshGatewayServer(
       const cleanupConnection = () => {
         clearAuthTimeout();
         activeConnections.delete(client);
+        directConnections.delete(client);
         forwards.clear();
         for (const dispose of Array.from(activeDisposers)) {
           activeDisposers.delete(dispose);
@@ -596,18 +601,27 @@ export async function startSshGatewayServer(
   );
 
   const server = makeServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(listenPort, listenHost, () => {
-      server.off("error", reject);
-      resolve();
+  let directPort = 0;
+  const setDirectEnabled = async (enabled: boolean) => {
+    if (enabled === Boolean(directPort)) return;
+    if (!enabled) {
+      directPort = 0;
+      server.close();
+      for (const client of directConnections) client.end();
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(listenPort, listenHost, () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
-
-  const addr = server.address();
-  if (!addr || typeof addr === "string") {
-    throw new Error("Failed to determine SSH gateway listening address");
-  }
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing SSH listening address");
+    directPort = addr.port;
+  };
+  await setDirectEnabled(options.directEnabled ?? true);
 
   let deviceListener: net.Server | undefined;
   let devicePort: number | undefined;
@@ -644,12 +658,17 @@ export async function startSshGatewayServer(
     devicePort,
     server,
     host: listenHost,
-    port: addr.port,
+    get port() { return directPort; },
+    setDirectEnabled,
     hostKeyFingerprint,
     get activeConnectionCount() {
       return activeConnections.size;
     },
     injectSocket(stream: Duplex, remoteIp?: string) {
+      if (!directPort) {
+        stream.destroy();
+        return;
+      }
       const socketLike = stream as Duplex & {
         remoteAddress?: string;
         remoteFamily?: string;
@@ -674,6 +693,7 @@ export async function startSshGatewayServer(
         conn.end();
       }
       activeConnections.clear();
+      if (!directPort) return;
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });

@@ -31,13 +31,12 @@
     "retry": "重试"
   },
   "local": {
-    "settings": "共享设置",
-    "modalTitle": "本机设置",
-    "enableModalTitle": "开启本机共享",
+    "modalTitle": "SSH 直连设置",
+    "enableModalTitle": "开启 SSH 直连",
     "enableConfirm": "开启",
-    "remoteLoopback": "通过 DS Harness Remote 共享时，服务仅监听本机地址 127.0.0.1。",
+    "remoteUnavailable": "暂不可用",
     "featuresTitle": "本机功能",
-    "gatewayTitle": "本机Agent 共享",
+    "gatewayTitle": "本地共享",
     "runtimeTitle": "本机 Agent",
     "enabled": "共享本机",
     "baseIp": "监听网卡 / IP",
@@ -80,7 +79,7 @@
     }
   },
   "remote": {
-    "title": "远程Agent 接入",
+    "title": "远程接入",
     "add": "添加连接",
     "edit": "编辑",
     "delete": "删除",

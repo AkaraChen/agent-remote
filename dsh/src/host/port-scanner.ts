@@ -225,6 +225,7 @@ export async function suggestLocalPorts(
 }
 
 export interface ValidateLocalServerConfigOptions {
+  skipSsh?: boolean;
   checkBindable?: boolean;
   checkPortsAvailable?: boolean;
 }
@@ -283,7 +284,7 @@ export async function validateLocalServerConfig(
       ? new Set<number>([selfHeld.webPort])
       : undefined;
 
-    const sshAvailable = await isPortAvailableOnIp(
+    const sshAvailable = options.skipSsh || await isPortAvailableOnIp(
       config.sshPort,
       baseIp,
       sshExemptPorts,
