@@ -2993,4 +2993,79 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await cleanup();
     }
   });
+
+  it("mounts ACP trigger busy uniform-dimming style on apply and removes it on cleanup", async () => {
+    const clientMod = await import("../src/client/index.tsx");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+    const { namespace } = createMockTypertRemoteNamespace({
+      hostname: "busy-style-box",
+      settings: {
+        sandboxFeatureEnabled: true,
+        localServer: { ...DEFAULT_LOCAL_SERVER_CONFIG },
+        remoteServers: [],
+      },
+      binary: {
+        state: "ready",
+        binaryPath: "/opt/agent-remote",
+        version: "0.1.0",
+        source: "cache",
+        downloadedBytes: 100,
+        totalBytes: 100,
+        percent: 100,
+        error: null,
+      },
+      localServer: {
+        status: "stopped",
+        pid: null,
+        webUrl: null,
+        sshAddress: null,
+        sshFingerprint: null,
+        initialAdminPassword: null,
+        error: null,
+        agents: [],
+        sandboxAvailable: true,
+      },
+      acpAdapterInstalled: true,
+      syncedEntryIds: [],
+      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteClient: { available: false },
+      networkInterfaces: [],
+      sandboxCapabilities: {
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: false,
+      },
+    });
+
+    const ctx: Record<string, unknown> = {
+      locale: { getLocale: () => ({ active: "zh" }) },
+      remote: {
+        $mount: async () => () => {},
+        agentRemote: namespace,
+      },
+    };
+
+    expect(
+      domWindow!.document.getElementById(clientMod.ACP_TRIGGER_BUSY_STYLE_ID),
+    ).toBeNull();
+    const cleanup = await clientMod.apply(
+      ctx as unknown as Parameters<typeof clientMod.apply>[0],
+    );
+    try {
+      const styleEl = domWindow!.document.getElementById(
+        clientMod.ACP_TRIGGER_BUSY_STYLE_ID,
+      );
+      expect(styleEl).toBeTruthy();
+      expect(styleEl!.textContent).toContain(
+        'button:is([data-acp-agent-menu-trigger], [data-acp-expanded-setting]):is(:disabled, [aria-disabled="true"], [aria-busy="true"]) *',
+      );
+      expect(styleEl!.textContent).toContain(
+        "color: var(--dsw-alias-label-dimmed) !important;",
+      );
+    } finally {
+      await cleanup();
+    }
+    expect(
+      domWindow!.document.getElementById(clientMod.ACP_TRIGGER_BUSY_STYLE_ID),
+    ).toBeNull();
+  });
 });

@@ -166,6 +166,43 @@ export interface DshClientContext {
 }
 
 export const SANDBOX_TAB_DEFINITION_ID = `${PLUGIN_ID}#sandbox`;
+export const ACP_TRIGGER_BUSY_STYLE_ID = `${PLUGIN_ID}-acp-busy-style`;
+export const ACP_TRIGGER_BUSY_CSS = `
+button:is([data-acp-agent-menu-trigger], [data-acp-expanded-setting]):is(:disabled, [aria-disabled="true"], [aria-busy="true"]),
+button:is([data-acp-agent-menu-trigger], [data-acp-expanded-setting]):is(:disabled, [aria-disabled="true"], [aria-busy="true"]) * {
+  color: var(--dsw-alias-label-dimmed) !important;
+}
+`.trim();
+
+const styleRefCounts = new WeakMap<Document, number>();
+
+export function mountAcpTriggerBusyStyle(
+  doc: Document | null | undefined,
+): (() => void) | undefined {
+  if (!doc?.head || typeof doc.createElement !== "function") {
+    return undefined;
+  }
+  const prevCount = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prevCount + 1);
+  if (!doc.getElementById(ACP_TRIGGER_BUSY_STYLE_ID)) {
+    const styleEl = doc.createElement("style");
+    styleEl.id = ACP_TRIGGER_BUSY_STYLE_ID;
+    styleEl.textContent = ACP_TRIGGER_BUSY_CSS;
+    doc.head.appendChild(styleEl);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = (styleRefCounts.get(doc) ?? 1) - 1;
+    if (count <= 0) {
+      styleRefCounts.delete(doc);
+      doc.getElementById(ACP_TRIGGER_BUSY_STYLE_ID)?.remove();
+    } else {
+      styleRefCounts.set(doc, count);
+    }
+  };
+}
 
 export interface SlotViewProps extends Partial<AgentRemoteSettingsPageProps> {
   view?: "summary" | "page";
@@ -334,6 +371,32 @@ export async function apply(
   }
 
   let cleanedUp = false;
+
+  const disposeMainBusyStyle = mountAcpTriggerBusyStyle(
+    typeof document !== "undefined" ? document : undefined,
+  );
+  if (disposeMainBusyStyle) {
+    disposers.push(disposeMainBusyStyle);
+  }
+  const mountedOwnerDocs = new Set<Document>();
+  const ensureOwnerDocBusyStyle = (doc: Document | null | undefined) => {
+    if (
+      !doc ||
+      (typeof document !== "undefined" && doc === document) ||
+      mountedOwnerDocs.has(doc) ||
+      cleanedUp
+    ) {
+      return;
+    }
+    const dispose = mountAcpTriggerBusyStyle(doc);
+    if (dispose) {
+      mountedOwnerDocs.add(doc);
+      disposers.push(() => {
+        mountedOwnerDocs.delete(doc);
+        dispose();
+      });
+    }
+  };
 
   const remoteLlm =
     readOptionalClientService<DshRemoteLlmNamespaceLike>(ctx, "remote.llm") ??
@@ -589,21 +652,39 @@ export async function apply(
       Boolean(modelDirectoriesSvc?.directoryFor) ||
       typeof props.useProjection === "function";
 
-    if (!api || !featureEnabled) return null;
+    const isCrossFrame =
+      typeof window !== "undefined" &&
+      Boolean(window.parent) &&
+      window.parent !== window;
+    const iframeStyleProbe = isCrossFrame
+      ? React.createElement("span", {
+          hidden: true,
+          ref: (node: HTMLSpanElement | null) => {
+            if (node?.ownerDocument) {
+              ensureOwnerDocBusyStyle(node.ownerDocument);
+            }
+          },
+        })
+      : null;
+
+    if (!api || !featureEnabled) return iframeStyleProbe;
     if (
       hasProviderContext &&
       (typeof effectiveProvider !== "string" ||
         !isBuiltinDshProvider(effectiveProvider))
     ) {
-      return null;
+      return iframeStyleProbe;
     }
 
-    return React.createElement(SandboxPill, {
+    const pillEl = React.createElement(SandboxPill, {
       api,
       sessionId: props.sessionId,
       locale: activeLocale,
       sidebarRight,
     });
+    return iframeStyleProbe
+      ? React.createElement(React.Fragment, null, iframeStyleProbe, pillEl)
+      : pillEl;
   };
 
   const SandboxSidebarTabSlot = (props: SlotViewProps) => {

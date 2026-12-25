@@ -45,7 +45,12 @@ export function ShieldIcon({ size = 14 }: { size?: number }): React.ReactElement
 }
 
 const pillStyles = {
-  container: (enabled: boolean, hovered: boolean, menuOpen: boolean): React.CSSProperties => ({
+  container: (
+    enabled: boolean,
+    hovered: boolean,
+    menuOpen: boolean,
+    busy: boolean,
+  ): React.CSSProperties => ({
     display: "inline-flex",
     alignItems: "center",
     height: "28px",
@@ -59,12 +64,13 @@ const pillStyles = {
     color: enabled
       ? "var(--dsw-alias-state-business-primary)"
       : "var(--dsw-alias-label-secondary)",
+    opacity: busy ? 0.55 : 1,
     fontSize: "13px",
     lineHeight: "20px",
     fontWeight: enabled ? 500 : 400,
     userSelect: "none",
   }),
-  mainBtn: (enabled: boolean): React.CSSProperties => ({
+  mainBtn: (enabled: boolean, busy: boolean): React.CSSProperties => ({
     display: "inline-flex",
     alignItems: "center",
     gap: "5px",
@@ -76,10 +82,10 @@ const pillStyles = {
     fontSize: "13px",
     lineHeight: "20px",
     fontWeight: "inherit",
-    cursor: "pointer",
+    cursor: busy ? "default" : "pointer",
     whiteSpace: "nowrap",
   }),
-  chevronBtn: {
+  chevronBtn: (busy: boolean): React.CSSProperties => ({
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
@@ -88,8 +94,8 @@ const pillStyles = {
     border: "none",
     background: "transparent",
     color: "inherit",
-    cursor: "pointer",
-  },
+    cursor: busy ? "default" : "pointer",
+  }),
 };
 
 function formatBackendDisplayName(backend: string | null | undefined): string {
@@ -276,7 +282,7 @@ export function SandboxPill({
 
   return (
     <div
-      style={pillStyles.container(enabled, hovered, menuOpen)}
+      style={pillStyles.container(enabled, hovered, menuOpen, busy)}
       data-testid="sandbox-pill"
       data-enabled={enabled ? "true" : "false"}
       data-network-mode={effectiveMode}
@@ -285,7 +291,7 @@ export function SandboxPill({
     >
       <button
         type="button"
-        style={pillStyles.mainBtn(enabled)}
+        style={pillStyles.mainBtn(enabled, busy)}
         data-testid="sandbox-pill-toggle"
         disabled={busy}
         aria-pressed={enabled}
@@ -311,7 +317,7 @@ export function SandboxPill({
           anchor={
             <button
               type="button"
-              style={pillStyles.chevronBtn}
+              style={pillStyles.chevronBtn(busy)}
               data-testid="sandbox-pill-menu-trigger"
               aria-label={t.sandbox.pillLabel}
               aria-haspopup="menu"

@@ -1,79 +1,85 @@
 <div align="center">
 
-# agent-remote
+# agent-share
 
-**把你机器上的 Coding Agent 优雅地借给朋友用——不交账号、不碰密码、不离本地仓库。**
+**把你闲置的 Coding Agent 借给朋友用——发个连接串就能开写，不交账号、不传代码。**
 
-单文件开箱 · 15+ 主流 Agent · 零配置 Web 面板 · 原生接入 [`acpc`](https://github.com/AkaraChen/acpc)
+单二进制开箱 · 15+ 主流 Agent · DeepSeek Harness 原生插件 · 兼容 [`acpc`](https://github.com/AkaraChen/acpc) 与 Lody
 
 </div>
 
 <br />
 
 <p align="center">
-  <img src="assets/ui-connect.png" alt="agent-remote 连接 Agent 面板" width="100%" />
+  <img src="assets/ui-connect.png" alt="agent-share 连接面板" width="100%" />
 </p>
 
 ---
 
-## 为什么做这个？
+## 为什么做 `agent-share`？
 
-你手里可能同时养着 Claude Max、ChatGPT Pro、Antigravity、Grok、Kimi、Qwen……平时自己用不完，朋友临时想借用一下：
+你手上可能同时订阅了 Claude Code、Codex、Antigravity、Grok Build、Kimi Code、Qwen Code……平时自己用不完，或者想在另一台电脑、借给朋友临时用一下：
 
-- 直接给账号密码？异地登录、风控封号、会话串台，谁都不安心。
-- 开个远程桌面或系统 SSH？等于把整台电脑交出去，还得折腾代码同步。
+- 直接发账号密码，容易触发异地登录风控，会话还会混在一起。
+- 开远程桌面或直接给 SSH，还得折腾代码同步、环境重配。
 
-**`agent-remote` 把这件事压缩到极致简单**：你在一台机器上跑起一个单文件服务，给朋友开个账号；朋友在**自己的电脑、自己的终端、自己的代码目录**里直接用上你的 Agent，写文件、跑测试、本地审批，体验和本机装了一模一样。
-
----
-
-## 核心价值
-
-- **共享能力，不共享账号**
-  你的所有订阅与凭证永远留在自己的机器上，朋友连上来只能使用 Agent 能力，永远拿不到你的 Token、Cookie 或登录态，零异地登录风险。
-
-- **远端大脑，本地干活（也可一键切沙盒）**
-  朋友不需要把代码上传到你的服务器——Agent 直接操作他自己电脑上的项目目录，每次写文件或执行命令都在他本地弹出确认。如果想跑临时实验，也可以一键切到隔离沙盒，不碰本机文件。
-
-- **多 Agent 统一入口**
-  自动识别你机器上已安装的 Coding Agent（Claude Code、Codex、Antigravity、Grok Build、Pi、Kimi Code、Qwen Code、OpenCode、Devin 等），不用为每个工具单独折腾接入方式。
-
-- **真正把人当“傻子”做的极简体验**
-  服务端、客户端、Web 面板全部打包进**一个可执行文件**，不需要装数据库、不需要配环境变量。管理员开关权限只需点一下，朋友打开网页复制两行命令就能开写。
+**`agent-share` 只做一件事：把「分享 Agent 能力」变得像发一条链接一样简单。** Agent 继续跑在号主自己的机器上，朋友连上后直接操作自己电脑里的代码仓库，挑模型、调思考强度（Thinking Effort）、审批每次改动，用起来和本机装了一模一样。
 
 ---
 
-## 面板一览
+## 两种分享方式
 
-### 一键连接：选好 Agent，复制两行命令就开写
+### 1. DeepSeek Harness (`dsh`) 一键互享
 
-渐进式披露设计，默认只给你最直接的 `acpc` 接入与续传命令；工作目录位置与运行模式收在高级选项里按需展开。
+最适合熟人之间直接共享、或跨设备自用：
+
+- **号主**：安装插件后，在设置页打开「本机」（自动列出 Tailscale / 局域网 / 公网地址，也可以配合 `ds-harness-remote` 免公网打洞），点一下 **复制连接串**。
+- **朋友**：点 **添加服务器**，粘贴 `agent-remote://...` 即可，远端可用的 Agent 会直接出现在模型选择器里，随时切换。
+
+### 2. 单文件服务 + Web 面板（多人长期共享 / 终端用户）
+
+适合在固定主机或开发机上跑一个轻量网关，随时给多位朋友开号：
+
+- 单个可执行文件自带 SQLite 与 Web 面板，零配置启动。
+- **5 秒开号、按人授权**：决定每人能看到和使用哪些 Agent，随时启停或绑定 SSH 公钥。
+- **多端一键接入**：面板直接为 **DeepSeek Harness**、**[`acpc`](https://github.com/AkaraChen/acpc)** 和 **Lody** 生成可复制的安装与启动命令。
 
 <p align="center">
-  <img src="assets/ui-connect-drawer.png" alt="一键获取连接命令抽屉" width="100%" />
+  <img src="assets/ui-connect-drawer.png" alt="一键获取连接命令" width="100%" />
 </p>
 
-### 极简管控：全局启停 + 按人授权
-
-自动探测本机已装 Agent，卡片网格一目了然；对外地址配一次，全员连接命令自动同步。
-
 <p align="center">
-  <img src="assets/ui-admin-agents.png" alt="Agent 设置卡片网格" width="100%" />
+  <img src="assets/ui-admin-agents.png" alt="Agent 启停设置" width="100%" />
 </p>
 
-### 成员管理：5 秒给朋友开个号
-
-只填用户名和初始密码即可创建账号，随时按成员细粒度禁用指定 Agent、代管 SSH 公钥或一键封禁。
-
 <p align="center">
-  <img src="assets/ui-admin-users.png" alt="用户管理表格" width="100%" />
+  <img src="assets/ui-admin-users.png" alt="成员与权限管理" width="100%" />
 </p>
 
 ---
 
-## 三步上手
+## 放心分享的底层保障
 
-### 1. 构建并启动服务（号主机器）
+这些能力安静地工作在后台，只是为了让「借出去」没有后顾之忧：
+
+- **凭证不出号主本机**：订阅态与静态 API Key 都留在号主机器上，对方只能调用 Agent 能力，拿不到任何 Token、Cookie 或登录态；默认也会挡住宿主机隐私目录与内网访问。
+- **需要时顺手开隔离**：平时直接操作本地项目目录最顺手；想跑临时实验或不想动本地文件时，也可以在会话里随时切到隔离沙盒，不用额外折腾容器或虚拟机。
+
+---
+
+## 快速开始
+
+### 在 DeepSeek Harness 中安装
+
+```sh
+dsh plugin --profile web add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote
+# 或桌面端：
+dsh plugin --profile desktop add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote
+```
+
+插件会自动从 [GitHub Releases](https://github.com/AkaraChen/agent-share/releases) 下载并校验对应的单二进制文件，开箱即用。
+
+### 独立运行单二进制服务
 
 ```sh
 bun install
@@ -84,49 +90,27 @@ bun run compile
   --ssh-host 0.0.0.0 --ssh-port 2222
 ```
 
-首次启动会自动初始化数据库并在终端打印默认 `admin` 密码。打开 `http://<你的地址>:3000`，在 **Agent 设置** 填好对外 SSH 地址，在 **用户管理** 给朋友建个账号即可。
+首次启动会自动建库迁移，并在终端打印默认 `admin` 密码。打开 `http://<你的地址>:3000`，填好对外 SSH 地址并给朋友建个账号即可开始分享。
 
-### 2. 登录并绑定本机（朋友机器，仅首次）
-
-朋友登录 Web 面板，点击顶部「首次使用」展开指引，按提示安装 [`acpc`](https://github.com/AkaraChen/acpc) 并完成一次登录（或在「账号安全」绑定 SSH 公钥免密）：
-
-```sh
-# macOS / Linux 安装 acpc
-curl -fsSL https://raw.githubusercontent.com/AkaraChen/acpc/main/install.sh | sh
-
-# 登录远程网关（自动保存主机指纹与凭据）
-agent-remote login --host <对外地址>:2222 --user <用户名>
-```
-
-### 3. 选一个 Agent，在本地仓库开写
-
-在面板里点开任意可用 Agent，复制生成的命令到终端：
-
-```sh
-acpc add --slug remote-claude --name "Claude Code (Remote)" agent-remote --host <对外地址>:2222 --user <用户名> --agent claude
-acpc -a remote-claude
-```
-
-下次想接着上次聊，直接 `acpc resume -a remote-claude`。
-
----
-
-## 常用启动选项
+### 常用启动参数
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `--web-host` / `--web-port` | `127.0.0.1` / `3000` | Web 面板监听地址与端口 |
-| `--ssh-host` / `--ssh-port` | `0.0.0.0` / `2222` | 远程连接监听地址与端口（可配合 Tailscale / Cloudflare Tunnel 暴露） |
-| `--db` | `./agent-remote.db` | 本地数据文件路径（自动建库迁移） |
-| `--data-dir` | `./data` | 会话与沙盒工作区目录 |
+| `--web-host` / `--web-port` | `127.0.0.1` / `3000` | Web 面板监听地址与端口（远程访问建议经 Tailscale / Cloudflare Tunnel / HTTPS 反代） |
+| `--ssh-host` / `--ssh-port` | `0.0.0.0` / `2222` | 远程连接监听地址与端口 |
+| `--db` | `./agent-remote.db` | 本地 SQLite 数据库路径（启动时自动迁移） |
+| `--data-dir` | `./data` | 会话与工作区数据目录 |
 
 ---
 
-## 安全提示
+## 仓库结构
 
-- **`outside` 订阅态信任边界**：使用宿主机订阅态运行 `outside` Agent 时，Agent 进程运行在宿主机用户环境下；仅向可信朋友开放，建议用独立低权限 Linux 用户或容器运行 `agent-remote serve`。
-- **Web 面板勿裸露明文公网 HTTP**：`--web-host` 默认绑定 `127.0.0.1`，远程访问请通过 Tailscale、Cloudflare Tunnel 或 HTTPS 反向代理暴露。
-- **客户端目录保护**：客户端信任所连接的服务端，默认禁止在 `$HOME` 或 `/` 目录启动本地工具模式（`--tools client`）以免暴露本机私钥或凭据；请进入具体项目目录运行，或显式传 `--allow-home` 覆盖。
+```text
+.
+├── agent-remote/   # 单二进制服务端与客户端（SSH / ACP / Web 面板 / 隔离运行时）
+├── dsh/            # DeepSeek Harness 插件（0 运行时依赖，自动下载校验单二进制）
+└── docs/           # 架构说明
+```
 
 ---
 
