@@ -143,3 +143,19 @@ it("only uses legacy settings when both the adapter and namespace API exist", as
   await new AcpAdapterSynchronizer({ plugins, settings }).sync({});
   expect(writes).toEqual([{ agents: { manual: { command: "keep" } } }]);
 });
+
+it("reports a missing local device CLI before requesting a bridge key", async () => {
+  const { RemoteServersManager } = await import("../src/host/remote-servers.ts");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const missing = join(tmpdir(), "missing-agent-remote-" + randomBytes(8).toString("hex"));
+  const bridgeKey = mock(() => "unused");
+  const manager = new RemoteServersManager({
+    dshHome: tmpdir(), initialCards: [{ ...card, enabled: true }],
+    ensureBinary: async () => missing, resolveCardHost: () => "127.0.0.1:1", bridgeKey,
+  });
+  await expect(manager.probeCard(card.id)).rejects.toThrow("Local agent-remote");
+  expect(manager.getCard(card.id)?.lastError).toContain(missing);
+  expect(manager.getCard(card.id)?.lastError).toContain("ENOENT");
+  expect(bridgeKey).not.toHaveBeenCalled();
+});

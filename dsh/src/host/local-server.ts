@@ -84,14 +84,14 @@ export function execBinaryJson<T>(
       finish(() => reject(err));
     });
 
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       const stdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
       const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
       finish(() => {
         if (code !== 0) {
           reject(
             new Error(
-              stderr || stdout || `Command failed with exit code ${code}: ${args.join(" ")}`,
+              stderr || stdout || `Command failed with ${signal || "exit code " + code}: ${args.join(" ")}`,
             ),
           );
           return;

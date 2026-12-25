@@ -492,11 +492,19 @@ export class RemoteServersManager {
       ];
 
       if (card.authMode === "device") {
-        const capability = await execBinaryJson<{ version: number }>(
-          binaryPath, ["__dsh-device-auth"], { timeoutMs: 5000 },
-        ).catch(() => null);
-        if (capability?.version !== 1) {
-          throw new Error("Upgrade agent-remote on both devices for DSH device authentication.");
+        try {
+          const capability = await execBinaryJson<{ version: number }>(
+            binaryPath, ["__dsh-device-auth"], { timeoutMs: 15000 },
+          );
+          if (capability?.version !== 1) {
+            throw new Error("Expected device authentication protocol v1");
+          }
+        } catch (err) {
+          const reason = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+          const message = `Local agent-remote device authentication check failed (${binaryPath}): ${reason}. Check the configured path or install the matching offline plugin package.`;
+          this.cards[idx] = sanitizeCardForStorage({ ...card, lastError: message });
+          await this.onChange?.(this.listCards());
+          throw new Error(message);
         }
         const bridgeKey = this.bridgeKey?.(card.id);
         if (!bridgeKey) throw new Error("DSH device bridge unavailable");
