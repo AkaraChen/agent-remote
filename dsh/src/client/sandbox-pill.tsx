@@ -15,6 +15,7 @@ import { getLocaleBundle } from "./i18n.ts";
 import {
   emitSessionSandboxState,
   getSandboxFeatureEnabled,
+  subscribeSandboxBinaryReady,
   subscribeSandboxFeatureEnabled,
   subscribeSessionSandboxState,
 } from "./sandbox-bus.ts";
@@ -156,14 +157,17 @@ export function SandboxPill({
       return;
     }
     let active = true;
-    void api
-      .getSessionSandbox(effectiveSessionId)
-      .then((next) => {
-        if (active) setState(next);
-      })
-      .catch(() => {
-        // Ignore transient fetch errors
-      });
+    const refresh = () => {
+      void api
+        .getSessionSandbox(effectiveSessionId)
+        .then((next) => {
+          if (active) setState(next);
+        })
+        .catch(() => {
+          // Ignore transient fetch errors
+        });
+    };
+    refresh();
 
     const unsub = subscribeSessionSandboxState((next) => {
       if (active && next.sessionId === effectiveSessionId) {
@@ -171,9 +175,16 @@ export function SandboxPill({
       }
     });
 
+    const unsubBinary = subscribeSandboxBinaryReady((ready) => {
+      if (active && ready) {
+        refresh();
+      }
+    });
+
     return () => {
       active = false;
       unsub();
+      unsubBinary();
     };
   }, [api, effectiveSessionId, featureEnabled]);
 
@@ -205,6 +216,34 @@ export function SandboxPill({
       if (!next.enabled) {
         setMenuOpen(false);
       }
+    } catch {
+      // Ignore transient RPC errors; state remains unchanged
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleNotReadyClick = async () => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      const fresh = await api.getSessionSandbox(effectiveSessionId);
+      setState(fresh);
+      if (fresh.binaryReady !== false) {
+        const next = await api.setSessionSandbox(effectiveSessionId, {
+          enabled: true,
+        });
+        setState(next);
+        emitSessionSandboxState(next);
+        setMenuOpen(false);
+      } else {
+        setMenuOpen(true);
+      }
+    } catch {
+      setMenuOpen(true);
     } finally {
       setBusy(false);
     }
@@ -316,7 +355,7 @@ export function SandboxPill({
               aria-pressed={false}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((prev) => !prev)}
+              onClick={() => void handleNotReadyClick()}
             >
               <IconShieldOutlineRegular
                 size={15}

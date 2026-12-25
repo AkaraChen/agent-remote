@@ -37,7 +37,10 @@ import {
   type UpdateSharedMemberInput,
 } from "../shared/types.ts";
 import { getLocaleBundle, type LocaleBundle } from "./i18n.ts";
-import { emitSandboxFeatureEnabled } from "./sandbox-bus.ts";
+import {
+  emitSandboxBinaryReady,
+  emitSandboxFeatureEnabled,
+} from "./sandbox-bus.ts";
 
 export interface AgentRemoteSettingsPageProps {
   api: AgentRemoteRpcApi;
@@ -1482,6 +1485,7 @@ export function AgentRemoteSettingsPage({
     setSnapshot(next);
     setBinaryPathDraft(next.settings.binaryPath ?? "");
     emitSandboxFeatureEnabled(Boolean(next.settings.sandboxFeatureEnabled));
+    emitSandboxBinaryReady(next.binary.state === "ready");
   }, []);
 
   React.useEffect(() => {
@@ -1618,9 +1622,16 @@ export function AgentRemoteSettingsPage({
 
   const triggerManualBinaryDownload = () => {
     setManualDownloadActive(true);
-    void runAction(() => api.ensureBinary()).finally(() => {
-      setManualDownloadActive(false);
-    });
+    setErrorMsg(null);
+    void api
+      .ensureBinary()
+      .then(syncDrafts)
+      .catch((err) => {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setManualDownloadActive(false);
+      });
   };
 
   return (
@@ -2097,7 +2108,7 @@ export function AgentRemoteSettingsPage({
                 variant="outline"
                 size="sm"
                 data-testid="local-runtime-download-btn"
-                disabled={busy || isBinaryDownloading}
+                disabled={busy || manualDownloadActive || isBinaryDownloading}
                 onClick={triggerManualBinaryDownload}
               >
                 {t.local.downloadComponent}

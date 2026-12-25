@@ -3366,4 +3366,286 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(savedRemoteInputs.at(-1)?.username).toBe("alice");
     expect(savedRemoteInputs.at(-1)?.password).toBe("mySecret24CharsToken1234");
   });
+
+  it("Stage 19 review regressions: SandboxPill recovers from stale !binaryReady via bus & click re-fetch, SandboxSidebarPanel disables switch & catches errors, and manual download does not lock SettingsPage", async () => {
+    const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
+    const { SandboxSidebarPanel } = await import("../src/client/sandbox-sidebar.tsx");
+    const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
+    const sandboxBus = await import("../src/client/sandbox-bus.ts");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+    const { createRoot } = await import("react-dom/client");
+
+    sandboxBus.emitSandboxFeatureEnabled(true);
+    sandboxBus.emitSandboxBinaryReady(false);
+
+    let backendBinaryReady = false;
+    let sandboxEnabled = false;
+    let setSessionSandboxCalls = 0;
+    let failSetSessionSandbox = false;
+    let releaseEnsureBinary: (() => void) | null = null;
+
+    const makeSandboxState = (sessionId: string): SessionSandboxState => ({
+      sessionId,
+      enabled: sandboxEnabled,
+      binaryReady: backendBinaryReady,
+      networkMode: "none",
+      effectiveNetworkMode: "none",
+      workspacePath: "/tmp/ws",
+      workerStatus: "idle",
+      workerError: null,
+      backend: backendBinaryReady ? "bubblewrap" : null,
+      canEnforceNoneNetwork: backendBinaryReady,
+      canEnforcePublicOnlyNetwork: false,
+      publicOnlyUnavailableReason: null,
+      auditEvents: [],
+      updatedAt: new Date().toISOString(),
+    });
+
+    const mockApi: AgentRemoteRpcApi = {
+      async getState() {
+        return {
+          hostname: "stage19-reg-box",
+          settings: {
+            sandboxFeatureEnabled: false,
+            localServer: {
+              ...DEFAULT_LOCAL_SERVER_CONFIG,
+              exposeLocalRuntime: true,
+            },
+            remoteServers: [],
+          },
+          binary: {
+            state: backendBinaryReady ? "ready" : "idle",
+            binaryPath: backendBinaryReady ? "/cache/agent-remote" : null,
+            version: "0.1.0",
+            source: backendBinaryReady ? "download" : null,
+            downloadedBytes: backendBinaryReady ? 100 : 0,
+            totalBytes: 100,
+            percent: backendBinaryReady ? 100 : null,
+            error: null,
+          },
+          localServer: {
+            status: "stopped",
+            pid: null,
+            webUrl: null,
+            sshAddress: null,
+            sshFingerprint: null,
+            initialAdminPassword: null,
+            error: null,
+            agents: [],
+            sandboxAvailable: backendBinaryReady,
+          },
+          acpAdapterInstalled: true,
+          acpAdapterRecommendedSpec: "@zaimokuza/dsh-acp-adapter",
+          syncedEntryIds: [],
+          dshRemoteHost: { installed: false, registered: false },
+          dshRemoteClient: { available: false },
+          networkInterfaces: [],
+          sandboxCapabilities: {
+            canEnforceNoneNetwork: backendBinaryReady,
+            canEnforcePublicOnlyNetwork: false,
+          },
+          sharedMembers: [],
+        };
+      },
+      async setBinaryPath() {
+        return this.getState();
+      },
+      async ensureBinary() {
+        await new Promise<void>((resolve) => {
+          releaseEnsureBinary = resolve;
+        });
+        backendBinaryReady = true;
+        return this.getState();
+      },
+      async updateLocalServer() {
+        return this.getState();
+      },
+      async suggestLocalPorts(input) {
+        return {
+          baseIp: input.baseIp,
+          ipBindable: true,
+          sshPort: input.preferredSshPort ?? 2222,
+          webPort: input.preferredWebPort ?? 3000,
+          sshPortChanged: false,
+          webPortChanged: false,
+        };
+      },
+      async probeLocalAgents() {
+        return this.getState();
+      },
+      async saveRemoteServer() {
+        return this.getState();
+      },
+      async deleteRemoteServer() {
+        return this.getState();
+      },
+      async toggleRemoteServer() {
+        return this.getState();
+      },
+      async probeRemoteServer() {
+        return this.getState();
+      },
+      async listDshRemoteDevices() {
+        return [];
+      },
+      async installAcpAdapter() {
+        return this.getState();
+      },
+      async setSandboxFeatureEnabled() {
+        return this.getState();
+      },
+      async getSessionSandbox(sessionId) {
+        return makeSandboxState(sessionId);
+      },
+      async setSessionSandbox(sessionId, patch) {
+        setSessionSandboxCalls += 1;
+        if (failSetSessionSandbox) {
+          throw new Error("Simulated sandbox toggle failure");
+        }
+        sandboxEnabled = patch.enabled ?? sandboxEnabled;
+        return makeSandboxState(sessionId);
+      },
+      async clearSessionSandboxAudit(sessionId) {
+        return makeSandboxState(sessionId);
+      },
+      async createSharedMember() {
+        return this.getState();
+      },
+      async updateSharedMember() {
+        return this.getState();
+      },
+      async deleteSharedMember() {
+        return this.getState();
+      },
+    };
+
+    root = createRoot(container!);
+
+    // 1. SandboxPill starts !binaryReady -> first click shows guidance menu -> close menu ->
+    //    background becomes ready -> next click re-fetches and directly enables sandbox
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxPill, {
+          api: mockApi,
+          sessionId: "sess-stale",
+          locale: "zh",
+        }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("false");
+
+    await act(async () => {
+      (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
+    });
+    expect(setSessionSandboxCalls).toBe(0);
+    expect(container!.textContent).toContain("请先前往「设置 → Agent Share」完成沙盒组件下载");
+
+    // Close menu, then backend finishes downloading without any bus event
+    await act(async () => {
+      (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
+    });
+    backendBinaryReady = true;
+
+    // Clicking again re-fetches getSessionSandbox, sees binaryReady=true, and enables sandbox immediately
+    await act(async () => {
+      (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
+    });
+    expect(setSessionSandboxCalls).toBe(1);
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-enabled"),
+    ).toBe("true");
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("true");
+
+    // 1b. Bus notification emitSandboxBinaryReady(true) auto-refreshes mounted SandboxPill
+    backendBinaryReady = false;
+    sandboxEnabled = false;
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxPill, {
+          api: mockApi,
+          sessionId: "sess-bus",
+          locale: "zh",
+        }),
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("false");
+    backendBinaryReady = true;
+    await act(async () => {
+      sandboxBus.emitSandboxBinaryReady(true);
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-pill"]')?.getAttribute("data-binary-ready"),
+    ).toBe("true");
+
+    // 2. SandboxSidebarPanel disables switch & shows guidance when !binaryReady, and catches errors cleanly
+    backendBinaryReady = false;
+    await act(async () => {
+      root!.render(
+        React.createElement(SandboxSidebarPanel, {
+          api: mockApi,
+          sessionId: "sess-sidebar",
+          locale: "zh",
+        }),
+      );
+    });
+    const sidebarSwitch = container!.querySelector(
+      '[data-testid="sandbox-sidebar-switch"] [role="switch"]',
+    ) as HTMLButtonElement;
+    expect(sidebarSwitch.disabled).toBe(true);
+    expect(
+      container!.querySelector('[data-testid="sandbox-sidebar-binary-hint"]')?.textContent,
+    ).toContain("请先前往「设置 → Agent Share」完成沙盒组件下载");
+
+    // When ready and setSessionSandbox rejects, error is caught and shown (no unhandled rejection)
+    backendBinaryReady = true;
+    failSetSessionSandbox = true;
+    sandboxBus.emitSandboxBinaryReady(false);
+    await act(async () => {
+      sandboxBus.emitSandboxBinaryReady(true);
+    });
+    expect(sidebarSwitch.disabled).toBe(false);
+    await act(async () => {
+      sidebarSwitch.click();
+    });
+    expect(
+      container!.querySelector('[data-testid="sandbox-sidebar-error"]')?.textContent,
+    ).toContain("Simulated sandbox toggle failure");
+
+    // 3. SettingsPage triggerManualBinaryDownload disables ONLY the download button, NOT the whole page
+    backendBinaryReady = false;
+    await act(async () => {
+      root!.render(
+        React.createElement(AgentRemoteSettingsPage, {
+          api: mockApi,
+          locale: "zh",
+        }),
+      );
+    });
+    const downloadBtn = container!.querySelector(
+      '[data-testid="local-runtime-download-btn"]',
+    ) as HTMLButtonElement;
+    const sandboxFeatureSwitch = container!.querySelector(
+      '[data-testid="sandbox-feature-switch"] [role="switch"]',
+    ) as HTMLButtonElement;
+    expect(downloadBtn.disabled).toBe(false);
+    expect(sandboxFeatureSwitch.disabled).toBe(false);
+
+    await act(async () => {
+      downloadBtn.click();
+    });
+    // While ensureBinary() is in-flight: download button is disabled, other switches stay interactive!
+    expect(downloadBtn.disabled).toBe(true);
+    expect(sandboxFeatureSwitch.disabled).toBe(false);
+
+    await act(async () => {
+      releaseEnsureBinary?.();
+    });
+    expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeNull();
+  });
 });
