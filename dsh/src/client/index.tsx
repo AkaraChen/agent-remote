@@ -1,3 +1,4 @@
+import { installNativePermission, type PermissionEntry } from "./native-permission.tsx";
 import * as React from "react";
 import { IconShieldOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import {
@@ -140,6 +141,9 @@ export interface DshSidebarRightTabsServiceLike {
 }
 
 export interface DshClientSlotsService {
+  entries?(name: string): readonly PermissionEntry[];
+  entriesOfSlot?(name: string): readonly PermissionEntry[];
+  subscribe?(name: string, listener: () => void): () => void;
   inject(
     slotName: string,
     factory: () => (() => void) | void,
@@ -817,6 +821,13 @@ export async function apply(
   }
 
   if (ctx.slots) {
+    const disposePermission = installNativePermission(
+      ctx.slots,
+      async () => (await resolveRemoteApi(ctx)?.getState())?.syncedEntryIds ?? [],
+      sessionId => modelDirectoriesSvc?.directoryFor?.(sessionId),
+    );
+    if (disposePermission) disposers.push(disposePermission);
+
     const disposeBundleConfig = ctx.slots.inject("plugins.bundle.config", () =>
       ctx.slots!.register(
         {

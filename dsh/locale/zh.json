@@ -8,13 +8,17 @@
   },
   "banner": {
     "acpAdapterMissingTitle": "ACP 适配器（可选）",
-    "acpAdapterMissingBody": "在 DSH 主会话中使用远端 Agent 时需要安装。仅共享本机 Agent 无需安装。",
+    "acpAdapterMissingBody": "如需在 DSH 主会话中选择远程 Agent，请安装此适配器。",
     "copyPackage": "复制包名和版本号",
     "copied": "已复制",
     "copyFailedPrefix": "复制失败，请手动复制："
   },
+  "components": {
+    "title": "组件管理",
+    "installed": "已安装"
+  },
   "binary": {
-    "title": "二进制环境",
+    "title": "运行时组件",
     "status": {
       "idle": "未检查",
       "checking": "检查中",
@@ -23,21 +27,17 @@
       "ready": "就绪",
       "error": "异常"
     },
-    "customPathLabel": "自定义二进制路径（可选）",
-    "customPathPlaceholder": "/path/to/agent-remote",
-    "resolvedPathLabel": "当前路径",
-    "savePath": "保存",
     "recheck": "重新检查",
-    "retry": "重试",
-    "expand": "展开",
-    "collapse": "收起"
+    "retry": "重试"
   },
   "local": {
     "settings": "共享设置",
     "modalTitle": "本机设置",
     "enableModalTitle": "开启本机共享",
     "enableConfirm": "开启",
-    "gatewayTitle": "共享本机 Agent",
+    "remoteLoopback": "通过 DS Harness Remote 共享时，服务仅监听本机地址 127.0.0.1。",
+    "featuresTitle": "本机功能",
+    "gatewayTitle": "本机Agent 共享",
     "runtimeTitle": "本机 Agent",
     "enabled": "共享本机",
     "baseIp": "监听网卡 / IP",
@@ -62,7 +62,7 @@
     "shareLinkCopied": "已复制",
     "exposeLocalRuntime": "本机 Agent",
     "exposeRuntimeTitle": "本机子 Agent",
-    "exposeRuntimeDescription": "允许 DSH 调用本机 Agent 执行子任务，不添加到 ACP 模型列表。",
+    "exposeRuntimeDescription": "允许 DSH 调用本机 Agent 执行子任务。",
     "downloadComponent": "下载组件",
     "toolsClient": "本机目录",
     "toolsSandbox": "远端沙盒",
@@ -80,7 +80,7 @@
     }
   },
   "remote": {
-    "title": "远程 Agent",
+    "title": "远程Agent 接入",
     "add": "添加连接",
     "edit": "编辑",
     "delete": "删除",
@@ -98,9 +98,14 @@
       "pasteInvalid": "未检测到有效的 agent-remote:// 连接串",
       "pastePermissionDenied": "剪贴板读取权限被拒绝，请在输入框按 Ctrl+V / ⌘V 粘贴连接串",
       "p2pPastePlaceholder": "按 Ctrl+V / ⌘V 粘贴 agent-remote:// 连接串自动回填",
+      "deviceHost": "主机名",
+      "alias": "别名（选填）",
+      "connectionDetails": "连接详情",
+      "deviceIdLabel": "设备 ID",
+      "remoteLinkRequired": "请粘贴 DS Harness Remote 连接串",
       "fingerprintPreset": "已预设主机指纹",
       "transport": "连接方式",
-      "transportDirect": "直连",
+      "transportDirect": "SSH 直连",
       "transportP2p": "DS Harness Remote",
       "dshDevice": "已配对设备",
       "dshDevicePlaceholder": "请选择已配对设备",
@@ -142,7 +147,7 @@
     "workspaceLabel": "工作目录",
     "networkPolicyLabel": "网络策略",
     "featureSectionTitle": "会话沙盒",
-    "featureSectionDescription": "在对话输入框提供本机工作区隔离沙盒（限制文件范围、屏蔽本机密钥与内网）",
+    "featureSectionDescription": "在对话输入框提供沙盒开关，限制文件和网络访问。",
     "panelTitle": "沙盒",
     "guideTitle": "沙盒",
     "guideDescription": "隔离文件读写与命令执行",

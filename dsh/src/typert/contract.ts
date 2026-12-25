@@ -93,6 +93,7 @@ export const BinaryStatusSchema = z.strictObject({
 export const LocalServerConfigSchema = z.strictObject({
   enabled: z.boolean(),
   configured: z.boolean().optional(),
+  transport: RemoteTransportModeSchema.optional(),
   baseIp: z.string(),
   sshPort: z.number(),
   webPort: z.number(),
@@ -104,6 +105,7 @@ export const LocalServerConfigSchema = z.strictObject({
 export const LocalServerConfigPatchSchema = z.strictObject({
   enabled: z.boolean().optional(),
   configured: z.boolean().optional(),
+  transport: RemoteTransportModeSchema.optional(),
   baseIp: z.string().optional(),
   sshPort: z.number().optional(),
   webPort: z.number().optional(),
@@ -205,6 +207,8 @@ export const SharedMemberInfoSchema = z.strictObject({
   id: z.string(),
   username: z.string(),
   isDevice: z.boolean().optional(),
+  deviceName: z.string().optional(),
+  devicePlatform: z.string().optional(),
   banned: z.boolean(),
   disabledAgents: z.array(z.string()),
   shareSecret: z.string().nullable(),

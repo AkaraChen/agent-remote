@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import { createHash } from "node:crypto";
+import { MemberDevices } from "../src/host/member-devices.ts";
 import { mockRemote } from "./stream-fixture.ts";
 
 import { fetchRemoteAgents } from "../../agent-remote/src/client/ssh-client.ts";
@@ -260,10 +262,16 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         }),
       ).rejects.toThrow();
       const remote = mockRemote("dev-lab-gpu");
+      const file = path.join(dshHome, "member-devices.json");
+      const labels = new MemberDevices(file);
+      remote.host.hostStatus = () => ({
+        deviceId: "dev-lab-gpu",
+        connectedClients: [{ deviceId: "peer", name: "Office Mac", platform: "darwin" }],
+      });
       provider = new AgentShareStreamHost({ get: () => remote.host }, () => ({
         port: sshServer!.devicePort!,
         key,
-      }));
+      }), labels);
       const acpEntry: CordisEntryLike = {
         id: "dsh-acp-adapter",
         options: {
@@ -357,6 +365,20 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
 
         expect(migrated.settings.remoteServers[0]?.dshRemoteWebPort).toBeUndefined();
         expect(migrated.settings.remoteServers[0]?.fingerprint).toBe(sshServer.hostKeyFingerprint);
+        expect(migrated.settings.remoteServers[0]?.agents.map(a => a.id)).toContain("p2p-test-agent");
+        const member = {
+          id: "dsh-" + createHash("sha256").update("peer").digest("hex"),
+          isDevice: true, username: "DSH legacy", banned: false, disabledAgents: [], shareSecret: null,
+        };
+        expect(new MemberDevices(file).describe(member)).toMatchObject({
+          deviceName: "Office Mac", devicePlatform: "darwin", username: "DSH legacy",
+        });
+        expect(labels.describe({ ...member, isDevice: false }).deviceName).toBeUndefined();
+        labels.forget(member.id);
+        expect(new MemberDevices(file).describe(member).deviceName).toBeUndefined();
+        provider.status([member]);
+        expect(labels.describe(member).deviceName).toBe("Office Mac");
+        remote.host.hostStatus = () => ({ deviceId: "dev-lab-gpu" });
         const probedSnap = await controller.rpc.probeRemoteServer("lab-p2p");
         const p2pCard = probedSnap.settings.remoteServers.find((c) => c.id === "lab-p2p");
         expect(p2pCard?.authMode).toBe("device");
@@ -488,6 +510,11 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         dbCtx.sqlite.exec("UPDATE user SET banned = 0");
         await controller.rpc.toggleRemoteServer("lab-p2p", false);
         expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
+
+        expect(acpEntry.options.config?.agents).not.toHaveProperty("ar-lab-p2p-p2p-test-agent");
+        await controller.rpc.toggleRemoteServer("lab-p2p", true);
+        expect(acpEntry.options.config?.agents).toHaveProperty("ar-lab-p2p-p2p-test-agent");
+        await controller.rpc.toggleRemoteServer("lab-p2p", false);
 
         // Probing a disabled P2P card temporarily opens the bridge and closes it cleanly in finally
         await controller.rpc.probeRemoteServer("lab-p2p");

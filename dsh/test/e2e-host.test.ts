@@ -654,11 +654,11 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       const adminPassword1 = (await remoteServer1.getAdminPassword())!;
       expect(adminPassword1).toBeTruthy();
 
-      // 1. Add remote server card with password
+      // 1. Save disabled, then enable without a separate probe.
       const savedSnap = await plugin.rpc.saveRemoteServer({
         id: "prod-box",
         name: "Prod Box",
-        enabled: true,
+        enabled: false,
         host: `127.0.0.1:${sshPort}`,
         username: "admin",
         authMode: "password",
@@ -709,8 +709,8 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         await reloaded.dispose();
       }
 
-      // 2. First probe -> TOFU locks fingerprint & populates agents
-      const probedSnap = await plugin.rpc.probeRemoteServer("prod-box");
+      // Enabling a never-probed host performs TOFU and discovers agents.
+      const probedSnap = await plugin.rpc.toggleRemoteServer("prod-box", true);
       const cardAfterProbe = probedSnap.settings.remoteServers[0]!;
       expect(cardAfterProbe.fingerprint).toBe(srv1State.sshFingerprint ?? undefined);
       expect(cardAfterProbe.fingerprintMismatch).toBeNull();

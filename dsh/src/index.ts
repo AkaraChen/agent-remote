@@ -1,3 +1,4 @@
+import { MemberDevices } from "./host/member-devices.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -376,10 +377,11 @@ export async function createAgentRemotePlugin(
     credentials: credentialsSvc,
   });
 
+  const memberDevices = new MemberDevices(path.join(path.dirname(settingsFilePath), "member-devices.json"));
   const streamHost = new AgentShareStreamHost(ctx, () =>
     localServerManager.getConfig().enabled && localServerManager.getState().status === "running"
       ? localServerManager.deviceGateway
-      : null);
+      : null, memberDevices);
 
   const acpSync = new AcpAdapterSynchronizer(ctx);
   const p2pBridgeManager = new DshRemoteP2pBridgeManager(ctx);
@@ -526,24 +528,28 @@ export async function createAgentRemotePlugin(
     },
   });
 
-  const getSnapshot = (): PluginStateSnapshot => ({
-    hostname: os.hostname(),
-    settings: {
-      ...settings,
-      localServer: localServerManager.getConfig(),
-      remoteServers: remoteServersManager.listCards(),
-    },
-    binary: binaryManager.getStatus(),
-    localServer: localServerManager.getState(),
-    acpAdapterInstalled: detectAcpAdapterInstalled(ctx),
-    acpAdapterRecommendedSpec,
-    syncedEntryIds: acpSync.getSyncedEntryIds(),
-    dshRemoteHost: streamHost.status(),
-    dshRemoteClient: getDshRemoteClientStatus(ctx),
-    networkInterfaces: cachedNetworkInterfaces.map((n) => ({ ...n })),
-    sandboxCapabilities: getSandboxCapabilities(),
-    sharedMembers: localMembersManager.getCachedMembers(),
-  });
+  const getSnapshot = (): PluginStateSnapshot => {
+    const members = localMembersManager.getCachedMembers();
+    const dshRemoteHost = streamHost.status(members);
+    return {
+      hostname: os.hostname(),
+      settings: {
+        ...settings,
+        localServer: localServerManager.getConfig(),
+        remoteServers: remoteServersManager.listCards(),
+      },
+      binary: binaryManager.getStatus(),
+      localServer: localServerManager.getState(),
+      acpAdapterInstalled: detectAcpAdapterInstalled(ctx),
+      acpAdapterRecommendedSpec,
+      syncedEntryIds: acpSync.getSyncedEntryIds(),
+      dshRemoteHost,
+      dshRemoteClient: getDshRemoteClientStatus(ctx),
+      networkInterfaces: cachedNetworkInterfaces.map((n) => ({ ...n })),
+      sandboxCapabilities: getSandboxCapabilities(),
+      sharedMembers: members.map(member => memberDevices.describe(member)),
+    };
+  };
 
   const rpc: AgentRemoteRpcApi = {
     async getState() {
@@ -606,7 +612,23 @@ export async function createAgentRemotePlugin(
     },
 
     async saveRemoteServer(input: RemoteServerInput) {
-      await remoteServersManager.saveCard(input);
+      const card = await remoteServersManager.saveCard(input);
+      // New connections default to enabled. Discover their Agents immediately
+      // so the adapter can publish them without a separate Probe click.
+      if (card.enabled && !card.agents.length) {
+        // The management tool deliberately imports passwordless SSH links.
+        // Wait for the user to supply credentials before starting the CLI.
+        if (card.authMode === "password" && !await resolveCredentialSecret(
+          credentialsSvc, getRemotePasswordCredentialKey(card.id),
+        )) return getSnapshot();
+        try {
+          await remoteServersManager.probeCard(card.id);
+        } catch (error) {
+          // Keep the saved row and its actionable error (e.g. fingerprint
+          // mismatch) visible instead of submitting a second copy on retry.
+          if (!remoteServersManager.getCard(card.id)?.lastError) throw error;
+        }
+      }
       return getSnapshot();
     },
 
@@ -616,6 +638,14 @@ export async function createAgentRemotePlugin(
     },
 
     async toggleRemoteServer(id: string, enabled: boolean) {
+      if (enabled) {
+        const card = remoteServersManager.getCard(id);
+        if (card && (!card.agents.length || card.fingerprintMismatch)) {
+          await remoteServersManager.probeCard(id);
+        } else if (card && !binaryManager.getStatus().binaryPath) {
+          await binaryManager.ensureBinary();
+        }
+      }
       await remoteServersManager.toggleCard(id, enabled);
       return getSnapshot();
     },
@@ -715,6 +745,7 @@ export async function createAgentRemotePlugin(
 
     async deleteSharedMember(userId: string) {
       await localMembersManager.deleteMember(userId);
+      memberDevices.forget(userId.trim());
       return getSnapshot();
     },
   };

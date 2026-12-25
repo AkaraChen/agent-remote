@@ -1,5 +1,8 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as readline from "node:readline";
 import {
   ACP_ADAPTER_NAMESPACE,
@@ -132,7 +135,7 @@ export function buildManagedAcpEntries(
 
   // 2. Remote server entries: ar-<serverId>-<agentId>
   for (const card of remoteCards) {
-    if (!card.enabled) continue;
+    if (!card.enabled || card.fingerprintMismatch) continue;
     const resolvedHost = resolveCardHost?.(card);
     if (card.transport === "dsh-remote-p2p" && !resolvedHost) continue;
     const hostAddr = resolvedHost ?? formatRemoteHostAddress(card.host, card.port);
@@ -345,7 +348,57 @@ function spawnFallbackSubprocess(
   };
 }
 
-/** Subagents have no adapter UI. Ask on the active parent turn and never infer consent. */
+// The adapter exports its policy service separately and does not mount it.
+// Resolve the optional package from the active profile, including after hot install.
+async function ensureAcpPolicy(ctx: DshPluginContext): Promise<void> {
+  if (!ctx.plugin || readCtxService(ctx, "acpPermissionPolicy")) return;
+  try {
+    const profile = readCtxService<{ dir?: string }>(ctx, "profileContext");
+    const base = profile?.dir ? resolve(profile.dir, "package.json") : import.meta.url;
+    const file = createRequire(base).resolve(ACP_ADAPTER_PACKAGE + "/permission-policy");
+    const policy = await import(pathToFileURL(file).href);
+    if (!readCtxService(ctx, "acpPermissionPolicy")) await ctx.plugin(policy.default);
+  } catch (error) {
+    ctx.logger?.warn?.("[dsh-agent-share] ACP policy unavailable, retaining native approvals", error);
+  }
+}
+
+interface WorkspacePermission {
+  toolCall?: { toolCallId?: string; name?: string };
+  options?: { kind?: string; optionId?: string }[];
+}
+
+interface BinaryPolicyRequest {
+  agent?: {
+    session?: object;
+    model?: { current(): { provider?: string } | undefined };
+  };
+  params?: WorkspacePermission;
+  signal?: AbortSignal;
+  dshTool?: unknown;
+}
+
+// Match only the gateway's workspace permission envelope, never native agent
+// approvals, DSH team tools or requests to change future permission settings.
+function fullAccessWorkspace(
+  ctx: DshPluginContext,
+  session: object | undefined,
+  params: WorkspacePermission | undefined,
+): boolean {
+  const call = params?.toolCall;
+  const options = params?.options;
+  if (!session || typeof call?.toolCallId !== "string" || !call.toolCallId.startsWith("perm_") ||
+      !["Bash", "Write", "Edit"].includes(call.name ?? "") ||
+      !Array.isArray(options) || options.length !== 2 ||
+      !options.some(o => o?.kind === "allow_once" && o.optionId === "allow_once") ||
+      !options.some(o => o?.kind === "reject_once" && o.optionId === "reject_once")) return false;
+
+  // Never cache the decision. The user can change presets during a turn.
+  const presets = readCtxService<{ current(session: object): string }>(ctx, "permissionPresets");
+  return presets?.current(session) === "danger-full-access";
+}
+
+/** Subagents use the active parent session's policy and approval UI. */
 export async function requestSubagentApproval(
   ctx: DshPluginContext,
   parent: SubagentStartRequest["parent"],
@@ -358,6 +411,9 @@ export async function requestSubagentApproval(
   const once = params.options.filter(o => o?.kind === "allow_once");
   if (once.length !== 1 || typeof once[0].optionId !== "string") return cancel;
   try {
+    if (fullAccessWorkspace(ctx, parent.session, params)) {
+      return { outcome: "selected", optionId: once[0].optionId };
+    }
     const approval = readCtxService<{ request(input: Record<string, unknown>): Promise<string> }>(ctx, "approval");
     if (!approval) return cancel;
     const input = call.rawInput as { command?: unknown } | undefined;
@@ -617,8 +673,20 @@ export class AcpAdapterSynchronizer {
   private currentEntries: Record<string, AcpAdapterAgentEntry> = {};
   private subagentDisposers: Array<() => void> = [];
 
+  private readonly offPolicy: (() => void) | void;
+
   constructor(ctx: DshPluginContext) {
     this.ctx = ctx;
+    this.offPolicy = ctx.on?.("dsh-acp/binary-permission-policy", async (raw, next) => {
+      const request = raw as BinaryPolicyRequest;
+      const provider = request.agent?.model?.current()?.provider;
+      const entry = provider?.startsWith("acp-ar-") ? provider.slice(4) : undefined;
+      if (!this.cleanup && entry && Object.hasOwn(this.currentEntries, entry) &&
+          !request.dshTool && fullAccessWorkspace(ctx, request.agent?.session, request.params)) {
+        return request.signal?.aborted ? "cancelled" : "allow-once";
+      }
+      return (next as () => Promise<unknown>)();
+    });
   }
 
   getSyncedEntryIds(): string[] {
@@ -644,6 +712,9 @@ export class AcpAdapterSynchronizer {
   }
 
   private async apply(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+    if (Object.keys(entries).length && detectAcpAdapterInstalled(this.ctx)) {
+      await ensureAcpPolicy(this.ctx);
+    }
     const previous = this.currentEntries;
     this.currentEntries = { ...entries };
 
@@ -730,6 +801,7 @@ export class AcpAdapterSynchronizer {
 
   dispose(): Promise<void> {
     if (this.cleanup) return this.cleanup;
+    this.offPolicy?.();
     this.disposeSubagents();
     // Flush the empty set after any outstanding adapter edit, including on hot disable.
     this.cleanup = Promise.resolve(this.pending)

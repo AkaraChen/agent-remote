@@ -94,6 +94,7 @@ export interface BinaryStatus {
 export interface LocalServerConfig {
   enabled: boolean;
   configured?: boolean;
+  transport?: RemoteTransportMode;
   baseIp: string;
   sshPort: number;
   webPort: number;
@@ -222,6 +223,8 @@ export interface SharedMemberInfo {
   id: string;
   username: string;
   isDevice?: boolean;
+  deviceName?: string;
+  devicePlatform?: string;
   banned: boolean;
   disabledAgents: string[];
   shareSecret: string | null;
@@ -562,6 +565,7 @@ export interface DshSkillsService {
 }
 
 export interface DshPluginContext {
+  plugin?(plugin: unknown): unknown;
   inject?(keys: string[], callback: () => () => void): unknown;
   settings?: DshSettingsService;
   configEditor?: DshConfigEditorService;

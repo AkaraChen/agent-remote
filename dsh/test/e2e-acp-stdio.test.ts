@@ -686,7 +686,11 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         placement: "outside",
       });
 
-      await plugin.rpc.probeRemoteServer("ssh-box");
+      // Saving an enabled connection must publish the discovered profiles.
+      expect(acpEntry.options.config?.agents).toHaveProperty("ar-ssh-box-claude");
+      await plugin.rpc.toggleRemoteServer("ssh-box", false);
+      expect(acpEntry.options.config?.agents).not.toHaveProperty("ar-ssh-box-claude");
+      await plugin.rpc.toggleRemoteServer("ssh-box", true);
 
       // Pull RAW entry straight from synced dsh-acp-adapter config
       const syncedAcp = acpEntry.options.config as {

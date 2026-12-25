@@ -1,8 +1,9 @@
+import type { ConnectedClient, MemberDevices } from "./member-devices.ts";
 import * as net from "node:net";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   PLUGIN_ID, readCtxService, type DshPluginContext, type DshRemoteClientStatus,
-  type DshRemoteDeviceInfo, type DshRemoteHostStatus, type RemoteServerCard,
+  type DshRemoteDeviceInfo, type DshRemoteHostStatus, type RemoteServerCard, type SharedMemberInfo,
 } from "../shared/types.ts";
 
 export const SSH_ENDPOINT = "dsh-agent-share/sshDevice";
@@ -19,7 +20,7 @@ export interface PluginStream {
 export type StreamHandler = (stream: PluginStream, peerDeviceId: string) => Promise<void>;
 interface RemoteHost {
   registerPluginStream?(ctx: DshPluginContext, endpoint: string, handler: StreamHandler): () => void;
-  hostStatus?(): { deviceId?: string };
+  hostStatus?(): { deviceId?: string; connectedClients?: ConnectedClient[] };
 }
 
 interface RemoteClient {
@@ -85,7 +86,11 @@ export class AgentShareStreamHost {
   private streams = new Set<PluginStream>();
   private disposed = false;
 
-  constructor(private ctx: DshPluginContext, private gateway: () => { port: number; key: string } | null) {
+  constructor(
+    private ctx: DshPluginContext,
+    private gateway: () => { port: number; key: string } | null,
+    private devices?: MemberDevices,
+  ) {
     // Keep the plugin's own context for Cordis owner verification, including late injection.
     ctx.inject?.(["dsHarnessRemote"], () => {
       this.refresh();
@@ -109,10 +114,19 @@ export class AgentShareStreamHost {
         }
         this.streams.add(stream);
         try {
+          const digest = createHash("sha256").update(peer).digest();
+          if (this.devices) {
+            try {
+              const client = host.hostStatus?.().connectedClients?.find(c => c.deviceId === peer);
+              if (client) this.devices.remember("dsh-" + digest.toString("hex"), client);
+            } catch {
+              // Optional Remote status must not interrupt the SSH stream.
+            }
+          }
           const socket = net.connect(bound.port, "127.0.0.1");
           socket.write(Buffer.concat([
             Buffer.from(bound.key, "hex"),
-            createHash("sha256").update(peer).digest(),
+            digest,
           ]));
           await pipeSsh(socket, stream);
         } finally {
@@ -125,9 +139,18 @@ export class AgentShareStreamHost {
     }
   }
 
-  status(): DshRemoteHostStatus {
+  status(members: SharedMemberInfo[] = []): DshRemoteHostStatus {
     this.refresh();
-    const deviceId = this.unregister && this.host?.hostStatus?.().deviceId;
+    const status = this.unregister && this.host?.hostStatus?.();
+    const deviceId = status?.deviceId;
+    if (this.devices && status?.connectedClients?.length && members.length) {
+      const known = new Set(members.filter(m => m.isDevice).map(m => m.id));
+      for (const client of status.connectedClients) {
+        if (!client.deviceId) continue;
+        const id = "dsh-" + createHash("sha256").update(client.deviceId).digest("hex");
+        if (known.has(id)) this.devices.remember(id, client);
+      }
+    }
     return { installed: !!this.host, registered: !!this.unregister, ...(deviceId ? { deviceId } : {}) };
   }
 

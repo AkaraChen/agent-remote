@@ -464,6 +464,8 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
       expect(stateAfterImport.settings.remoteServers[0]?.name).toBe("Imported Box");
       expect(stateAfterImport.settings.remoteServers[0]?.fingerprint).toBe("SHA256:importedfp");
       expect(stateAfterImport.settings.remoteServers[0]?.username).toBe("alice");
+      expect(stateAfterImport.settings.remoteServers[0]?.lastError).toBeFalsy();
+      expect(stateAfterImport.settings.remoteServers[0]?.lastProbedAt).toBeFalsy();
     } finally {
       await plugin.dispose();
     }

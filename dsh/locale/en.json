@@ -13,8 +13,12 @@
     "copied": "Copied",
     "copyFailedPrefix": "Copy failed, please copy manually: "
   },
+  "components": {
+    "title": "Components",
+    "installed": "Installed"
+  },
   "binary": {
-    "title": "Binary Runtime",
+    "title": "Agent runtime",
     "status": {
       "idle": "Not checked",
       "checking": "Checking",
@@ -23,20 +27,16 @@
       "ready": "Ready",
       "error": "Error"
     },
-    "customPathLabel": "Custom binary path (optional)",
-    "customPathPlaceholder": "/path/to/agent-remote",
-    "resolvedPathLabel": "Active path",
-    "savePath": "Save",
     "recheck": "Recheck",
-    "retry": "Retry",
-    "expand": "Expand",
-    "collapse": "Collapse"
+    "retry": "Retry"
   },
   "local": {
     "settings": "Sharing Settings",
     "modalTitle": "Local Server Settings",
     "enableModalTitle": "Enable Local Server",
     "enableConfirm": "Enable",
+    "remoteLoopback": "Sharing via DS Harness Remote starts the service on 127.0.0.1 only.",
+    "featuresTitle": "Local Features",
     "gatewayTitle": "Share Local Agents",
     "runtimeTitle": "Local Agents",
     "enabled": "Share this device",
@@ -62,7 +62,7 @@
     "shareLinkCopied": "Copied",
     "exposeLocalRuntime": "Local Agents",
     "exposeRuntimeTitle": "Local subagents",
-    "exposeRuntimeDescription": "Let DSH delegate tasks to local agents without adding them to the ACP model list.",
+    "exposeRuntimeDescription": "Let DSH delegate tasks to local agents.",
     "downloadComponent": "Download Component",
     "toolsClient": "Local",
     "toolsSandbox": "Remote sandbox",
@@ -98,9 +98,14 @@
       "pasteInvalid": "No valid agent-remote:// share link found",
       "pastePermissionDenied": "Clipboard read permission denied. Press Ctrl+V / ⌘V in the input to paste the share link.",
       "p2pPastePlaceholder": "Press Ctrl+V / ⌘V to paste agent-remote:// share link",
+      "deviceHost": "Host name",
+      "alias": "Alias (optional)",
+      "connectionDetails": "Connection details",
+      "deviceIdLabel": "Device ID",
+      "remoteLinkRequired": "Paste a DS Harness Remote connection link.",
       "fingerprintPreset": "Preset host fingerprint",
       "transport": "Connection",
-      "transportDirect": "Direct",
+      "transportDirect": "Direct SSH",
       "transportP2p": "DS Harness Remote",
       "dshDevice": "Paired Device",
       "dshDevicePlaceholder": "Select a paired device",
@@ -142,7 +147,7 @@
     "workspaceLabel": "Workspace",
     "networkPolicyLabel": "Network policy",
     "featureSectionTitle": "Session Sandbox",
-    "featureSectionDescription": "Provides a local workspace sandbox in the chat composer (restricts files, hides host keys, blocks LAN).",
+    "featureSectionDescription": "Show a sandbox toggle in the composer to limit file and network access.",
     "panelTitle": "Sandbox",
     "guideTitle": "Sandbox",
     "guideDescription": "Isolate file and command execution",
