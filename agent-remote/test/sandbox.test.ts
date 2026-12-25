@@ -37,6 +37,20 @@ afterEach(() => {
 });
 
 describe("sandbox placement & network policy invariants", () => {
+  test.skipIf(process.platform !== "darwin")(
+    "cancellable public-only commands keep the managed Seatbelt proxy in __sandbox-exec",
+    async () => {
+      const result = await runInSandbox({
+        workspaceRoot: fs.realpathSync(makeTempDir("seatbelt-workspace-")),
+        networkMode: "public-only",
+        command: "printf sandbox-ok",
+        signal: new AbortController().signal,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("sandbox-ok");
+    },
+  );
+
   test("assertPlacementAllowed rejects inside placement without static API key", () => {
     expect(() =>
       assertPlacementAllowed({ placement: "outside", hasStaticApiKey: false }),
