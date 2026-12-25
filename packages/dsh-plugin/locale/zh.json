@@ -12,7 +12,8 @@
     "installAcpAdapter": "一键安装",
     "installing": "安装中...",
     "copyCommand": "复制命令",
-    "copied": "已复制"
+    "copied": "已复制",
+    "copyFailedPrefix": "复制失败，请手动复制："
   },
   "binary": {
     "title": "二进制环境",
@@ -97,6 +98,8 @@
       "pasteShareLink": "粘贴连接串",
       "pasteApplied": "已从连接串自动回填",
       "pasteInvalid": "未检测到有效的 agent-remote:// 连接串",
+      "pastePermissionDenied": "剪贴板读取权限被拒绝，请在输入框按 Ctrl+V / ⌘V 粘贴连接串",
+      "p2pPastePlaceholder": "按 Ctrl+V / ⌘V 粘贴 agent-remote:// 连接串自动回填",
       "fingerprintPreset": "已预设主机指纹",
       "transport": "连接方式",
       "transportDirect": "直连",

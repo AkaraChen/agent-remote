@@ -43,6 +43,59 @@ export interface AgentRemoteSettingsPageProps {
 const ACP_INSTALL_CMD = "dsh plugin add @zaimokuza/dsh-acp-adapter";
 const CUSTOM_IP_VALUE = "__custom__";
 
+function execCommandCopy(text: string): boolean {
+  if (typeof document === "undefined") return false;
+  const prevActive = document.activeElement as HTMLElement | null;
+  const mountParent =
+    (prevActive?.closest?.('[role="dialog"]') as HTMLElement | null) ??
+    document.body;
+  if (!mountParent) return false;
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.style.cssText =
+    "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:none;outline:none;opacity:0;pointer-events:none;";
+
+  mountParent.appendChild(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    return Boolean(document.execCommand?.("copy"));
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    prevActive?.focus?.({ preventScroll: true });
+  }
+}
+
+export function copyToClipboard(text: string): Promise<boolean> {
+  const isInsecure =
+    typeof window !== "undefined" && window.isSecureContext === false;
+  if (
+    isInsecure ||
+    typeof navigator === "undefined" ||
+    typeof navigator.clipboard?.writeText !== "function"
+  ) {
+    return Promise.resolve(execCommandCopy(text));
+  }
+  return navigator.clipboard
+    .writeText(text)
+    .then(() => true)
+    .catch(() => execCommandCopy(text));
+}
+
+function canReadClipboard(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.readText === "function" &&
+    (typeof window === "undefined" || window.isSecureContext !== false)
+  );
+}
+
 const styles = {
   root: {
     display: "flex",
@@ -289,7 +342,10 @@ function RemoteServerModal({
   );
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const [pasteNotice, setPasteNotice] = React.useState<string | null>(null);
+  const [p2pPasteValue, setP2pPasteValue] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
+  const hostInputRef = React.useRef<HTMLInputElement | null>(null);
+  const clipboardReadable = canReadClipboard();
 
   const showTransportToggle =
     dshRemoteClientAvailable || transport === "dsh-remote-p2p";
@@ -339,8 +395,27 @@ function RemoteServerModal({
       if (!text || !applyShareUri(text)) {
         setError(t.remote.modal.pasteInvalid);
       }
-    } catch {
-      setError(t.remote.modal.pasteInvalid);
+    } catch (err) {
+      const errName =
+        typeof err === "object" && err !== null && "name" in err
+          ? String((err as { name?: unknown }).name)
+          : "";
+      const errMsg = err instanceof Error ? err.message : String(err ?? "");
+      const isPermissionError =
+        errName === "NotAllowedError" ||
+        errName === "SecurityError" ||
+        /not\s*allowed|permission|denied/i.test(errMsg);
+      if (isPermissionError) {
+        const hostEl =
+          hostInputRef.current ??
+          (typeof document !== "undefined"
+            ? (document.getElementById("ar-remote-host") as HTMLInputElement | null)
+            : null);
+        hostEl?.focus?.();
+        setError(t.remote.modal.pastePermissionDenied);
+      } else {
+        setError(t.remote.modal.pasteInvalid);
+      }
     }
   };
 
@@ -486,22 +561,50 @@ function RemoteServerModal({
               </div>
             )}
 
+            {!clipboardReadable && (
+              <div style={styles.field}>
+                <Input
+                  data-testid="remote-p2p-paste-input"
+                  aria-label={t.remote.modal.pasteShareLink}
+                  value={p2pPasteValue}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData("text") ?? "";
+                    if (isAgentRemoteShareUri(pasted) && applyShareUri(pasted)) {
+                      e.preventDefault();
+                      setP2pPasteValue("");
+                    }
+                  }}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (isAgentRemoteShareUri(next) && applyShareUri(next)) {
+                      setP2pPasteValue("");
+                      return;
+                    }
+                    setP2pPasteValue(next);
+                  }}
+                  placeholder={t.remote.modal.p2pPastePlaceholder}
+                />
+              </div>
+            )}
+
             <div style={styles.field}>
               <div style={styles.rowBetween}>
                 <label style={styles.label} htmlFor="ar-remote-dsh-device">
                   {t.remote.modal.dshDevice}
                 </label>
                 <div style={styles.row}>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    icon={<IconLinkOutlineRegular size={13} />}
-                    data-testid="remote-paste-uri-btn"
-                    onClick={() => void handlePasteShareLink()}
-                  >
-                    {t.remote.modal.pasteShareLink}
-                  </Button>
+                  {clipboardReadable && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      icon={<IconLinkOutlineRegular size={13} />}
+                      data-testid="remote-paste-uri-btn"
+                      onClick={() => void handlePasteShareLink()}
+                    >
+                      {t.remote.modal.pasteShareLink}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
@@ -612,18 +715,21 @@ function RemoteServerModal({
                 <label style={styles.label} htmlFor="ar-remote-host">
                   {t.remote.modal.host}
                 </label>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  icon={<IconLinkOutlineRegular size={13} />}
-                  data-testid="remote-paste-uri-btn"
-                  onClick={() => void handlePasteShareLink()}
-                >
-                  {t.remote.modal.pasteShareLink}
-                </Button>
+                {clipboardReadable && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    icon={<IconLinkOutlineRegular size={13} />}
+                    data-testid="remote-paste-uri-btn"
+                    onClick={() => void handlePasteShareLink()}
+                  >
+                    {t.remote.modal.pasteShareLink}
+                  </Button>
+                )}
               </div>
               <Input
+                ref={hostInputRef}
                 id="ar-remote-host"
                 data-testid="remote-input-host"
                 required
@@ -1395,17 +1501,24 @@ export function AgentRemoteSettingsPage({
   };
 
   const copyText = (key: string, text: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
-    setCopiedKey(key);
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedKey((prev) => (prev === key ? null : prev));
-    }, 1500);
+    void copyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopiedKey(key);
+        setErrorMsg((prev) =>
+          prev?.startsWith(t.banner.copyFailedPrefix) ? null : prev,
+        );
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedKey((prev) => (prev === key ? null : prev));
+        }, 1500);
+      } else {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+        setErrorMsg(`${t.banner.copyFailedPrefix}${text}`);
+      }
+    });
   };
 
   if (!snapshot) {
