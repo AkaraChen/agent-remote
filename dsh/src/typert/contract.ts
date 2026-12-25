@@ -82,7 +82,7 @@ export const BinaryStatusSchema = z.strictObject({
   state: z.enum(["idle", "checking", "downloading", "verifying", "ready", "error"]),
   binaryPath: z.string().nullable(),
   version: z.string(),
-  source: z.enum(["custom", "env", "cache", "download"]).nullable(),
+  source: z.enum(["custom", "env", "package", "cache", "download"]).nullable(),
   downloadedBytes: z.number(),
   totalBytes: z.number().nullable(),
   percent: z.number().nullable(),

@@ -26,53 +26,84 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run --cwd dsh build
       - run: bun run --cwd dsh typecheck
-      - name: Compile the CLI for the SSH integration test
-        working-directory: agent-remote
-        run: bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote
-      - run: bun test dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts dsh/test/client-ui.test.tsx dsh/test/network-and-skill.test.ts
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bun run --cwd agent-remote compile
+      - run: bun test dsh/test/binary-manager.test.ts dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts dsh/test/client-ui.test.tsx dsh/test/network-and-skill.test.ts
         env:
           TEST_AGENT_REMOTE_BIN: ${{ github.workspace }}/agent-remote/dist/agent-remote
-      - run: npm pack
-        working-directory: dsh
-      - name: Check packed plugin
+      - name: Test standalone npm pack
         run: |
-          tar -xzf dsh/dsh-agent-share-*.tgz -C "$RUNNER_TEMP"
-          node dsh/scripts/check-package.mjs "$RUNNER_TEMP/package"
+          cd dsh
+          npm pack
+          tar -xzf dsh-agent-share-*.tgz -C "$RUNNER_TEMP"
+          node scripts/check-package.mjs "$RUNNER_TEMP/package"
+          node scripts/check-native.mjs "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v4
         with:
           name: dsh-agent-share
           path: dsh/dsh-agent-share-*.tgz
+          compression-level: 0
           if-no-files-found: error
 
-  publish:
-    needs: package
-    if: github.repository == 'AkaraChen/agent-share' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_npm == true))
+  native:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+
+  registry:
+    needs: [package, native]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - uses: oven-sh/setup-bun@v2
-      - name: Ensure npm supports OIDC Trusted Publishing
-        run: npm install -g npm@latest
       - run: bun install --frozen-lockfile
-      - name: Sync version from git tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: dsh
-        env:
-          TAG_VERSION: ${{ github.ref_name }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.version = process.env.TAG_VERSION.replace(/^v/, "");
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-          '
       - run: bun run --cwd dsh build
-      - name: Publish to npm via Trusted Publishing (OIDC)
-        working-directory: dsh
-        run: npm publish --provenance --access public
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: npm-native-*
+          path: packages
+          merge-multiple: true
+      - name: Pin all native package versions and verify the Linux installation
+        env:
+          TAG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          node dsh/scripts/package-native.mjs registry packages packages
+          mkdir -p check/node_modules/dsh-agent-share-linux-x64
+          tar -xzf packages/dsh-agent-share-[0-9]*.tgz -C check
+          tar -xzf packages/dsh-agent-share-linux-x64-*.tgz --strip-components=1 -C check/node_modules/dsh-agent-share-linux-x64
+          node dsh/scripts/check-package.mjs check/package
+          node dsh/scripts/check-native.mjs check/package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-registry
+          path: packages/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: registry
+    if: github.repository == 'AkaraChen/agent-share' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_npm == true))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install -g npm@latest
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-registry
+          path: packages
+      - name: Publish exact verified tarballs, plugin last
+        run: |
+          for file in packages/dsh-agent-share-[a-z]*.tgz packages/dsh-agent-share-[0-9]*.tgz; do
+            npm publish "$file" --provenance --access public
+          done

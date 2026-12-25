@@ -54,7 +54,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 2. 在 **服务器** 列表置顶的 **本机** 一行打开开关：
    - **直连 / Tailscale**：首次开启会弹窗确认监听网卡（Tailscale 置顶、局域网/公网次之、`localhost` 置底）并自动扫描空闲端口。
    - **免公网穿透（推荐）**：若两端都装了支持 PluginStream 的 `ds-harness-remote`，网关只绑定 `127.0.0.1` 即可；在本机 Remote 设置的 **第三方插件授权** 中勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**，无需开放任何端口。
-3. 插件会自动下载校验单二进制并探测你本机已安装的 Agent 标签。
+3. 插件会校验本机运行时并探测已安装的 Agent。
 4. 点击 **复制连接串**（`agent-remote://...`，不含密码）发给朋友；需要调整账号密码或管理多人权限时，点旁边的 **设置** 或打开管理面板即可。
 
 ### 场景二：使用朋友分享给你的 Agent
@@ -75,7 +75,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 - **无公网 IP 也能共享（联动 `ds-harness-remote`）**：支持通过 `ds-harness-remote` 的 PluginStream 加密流穿透直连或中继，号主无需公网 IP、无需开放 Web 或 SSH 端口，在 Remote 设置里勾选精确授权即可。
 - **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，每次写文件和执行命令都在本地可控审批；需要时也可以在会话输入框里随时切到远端沙盒。
 - **模型与思考强度完整透传**：通过标准 ACP 协议透传远端 Agent 的真实模型列表与 Thinking Effort 档位，切换如本地模型一样顺滑。
-- **零配置自动下载单二进制**：DSH 插件本身零运行时依赖，首次启用会自动从 GitHub Releases 下载并校验 SHA-256 对应的单二进制运行时，内置 `/agent-remote` 技能方便排查与管理。
+- **按平台安装运行时**：npm 自动选择匹配的原生包，离线插件包内置对应平台的二进制。首次使用时自动校验 SHA-256。Git 源码安装仍可从 GitHub Releases 下载或指定本地路径。
 - **放心借出的底层保障**：订阅登录态与静态 API Key 永远留在号主本机，默认屏蔽隐私目录与内网访问，无需操心凭证外泄。
 
 ## 支持的接入方式

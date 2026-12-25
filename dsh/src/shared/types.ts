@@ -77,7 +77,7 @@ export type BinaryStatusState =
   | "ready"
   | "error";
 
-export type BinarySource = "custom" | "env" | "cache" | "download" | null;
+export type BinarySource = "custom" | "env" | "package" | "cache" | "download" | null;
 
 export interface BinaryStatus {
   state: BinaryStatusState;

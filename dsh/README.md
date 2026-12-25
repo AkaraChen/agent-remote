@@ -24,7 +24,9 @@ dsh plugin --profile web add ./dsh-agent-share-*.tgz
 
 本机共享、SSH 和 Remote 流无需 ACP adapter。要在主会话中使用同步的 Agent，请另行选择与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`。目前 npm 的 `0.2.2-rc.5.7` 声明仅兼容 DSH `0.2.2-rc.5`，请勿在 DSH 0.3 上强制安装该版本。
 
-重启对应的 DSH 配置，在设置中打开 **Agent Share**。首次使用时插件会下载并校验对应平台的 agent-remote，也可指定本地二进制路径。
+重启对应的 DSH 配置，在设置中打开 **Agent Share**。npm 安装会按系统和 CPU 选择同版本的原生包，请保留可选依赖。离线安装可从 Actions 下载对应平台的 `dsh-agent-share-<平台>-offline` 工件，解压后安装其中的 `.tgz`。两种安装都不依赖安装脚本，首次使用时插件会在本地解压、校验 SHA-256 并缓存。
+
+手动指定的二进制路径及 `AGENT_REMOTE_BIN` 优先于随包版本，切换回随包版本请清空这些覆盖项。Git 安装不含平台包，仍沿用缓存或 GitHub Releases 下载。
 
 ## 连接远端服务器
 
@@ -59,4 +61,8 @@ Remote 负责选择直连或中继。消费端为每张卡提供仅监听 `127.0
 
 在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。Git 安装直接加载仓库内的 `dsh/dist`。修改插件后请同步提交构建产物。npm 发包时由 `prepack` 重新构建。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
 
-在 `dsh/` 下运行 `npm pack` 可本地生成插件压缩包。GitHub Actions 在校验打包产物后，于推送 `v*` 标签或手动触发 `workflow_dispatch`（勾选 `publish_npm`）时通过 npm Trusted Publishing（OIDC）自动发布到 npm 并附带 provenance。
+先在根目录执行 `bun run compile`，再到 `dsh/` 运行 `npm pack`，生成包含当前平台二进制的独立插件包。需要 Node.js 24.22.3+。本地打包前请确认 CLI 来自同一份源码。
+
+发布工作流先构建 Linux x64/arm64、macOS x64/arm64 和 Windows x64，再生成同版本的独立安装包和 npm 平台包。主包通过 `optionalDependencies` 精确锁定版本，内含各平台二进制的大小与 SHA-256。若平台包缺失或校验失败，插件会报错，不会切换到其他版本。
+
+首次发布前，维护者须为主包和 `dsh-agent-share-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64}` 五个平台包分别配置 npm Trusted Publishing，绑定 `dsh-agent-share.yml`。新包需先由有权限的维护者完成首次发布。推送新版 `v*` 标签或手动勾选 `publish_npm` 时，仅上游仓库会通过 OIDC 依次发布平台包，最后发布主包。手动构建不勾选发布选项即可只生成工件。

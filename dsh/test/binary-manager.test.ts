@@ -173,3 +173,41 @@ describe("BinaryManager", () => {
     expect(m2.getStatus().source).toBe("env");
   });
 });
+
+describe("packaged CLI", () => {
+  it("extracts a verified executable once and rejects modified cache entries", async () => {
+    const { packagedBinary } = await import("../src/host/packaged-binary.ts");
+    const { zstdCompressSync } = await import("node:zlib");
+    const root = createTempDir("device-native-");
+    const manifest = path.join(root, "manifest.json");
+    const data = Buffer.from("agent-remote");
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    fs.writeFileSync(manifest, JSON.stringify({
+      version: "1.0.0", platforms: { "linux-x64": { size: data.length, sha256 } },
+    }));
+    fs.writeFileSync(path.join(root, "agent-remote.zst"), zstdCompressSync(data));
+    const bin = packagedBinary(root, "linux", "x64", manifest)!;
+    expect(fs.readFileSync(await bin.install())).toEqual(data);
+    if (process.platform !== "win32") expect(fs.statSync(bin.executable).mode & 0o777).toBe(0o700);
+    expect(await bin.install()).toBe(bin.executable);
+    fs.writeFileSync(bin.executable, "tampered");
+    await expect(bin.install()).rejects.toThrow(/checksum mismatch/);
+    expect(() => packagedBinary(root, "linux", "arm64", manifest)).toThrow(/linux-arm64/);
+  });
+
+  it("rejects a broken payload or missing optional package without using a download", async () => {
+    const { packagedBinary } = await import("../src/host/packaged-binary.ts");
+    const root = createTempDir("device-native-");
+    const manifest = path.join(root, "manifest.json");
+    const entry = { sha256: "0".repeat(64), size: 42 };
+    fs.writeFileSync(manifest, JSON.stringify({ version: "1", platforms: { "linux-x64": entry } }));
+    fs.writeFileSync(path.join(root, "agent-remote.zst"), "broken");
+    const bin = packagedBinary(root, "linux", "x64", manifest)!;
+    await expect(bin.install()).rejects.toThrow();
+    expect(fs.readdirSync(path.dirname(bin.executable))).toEqual([]);
+    fs.writeFileSync(manifest, JSON.stringify({
+      version: "1", platforms: { "linux-x64": { ...entry, package: "dsh-agent-share-linux-x64" } },
+    }));
+    await expect(packagedBinary(root, "linux", "x64", manifest)!.install()).rejects.toThrow(/optional dependencies/);
+  });
+});
