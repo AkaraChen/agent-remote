@@ -34,6 +34,9 @@
     "collapse": "Collapse"
   },
   "local": {
+    "badge": "Local",
+    "settings": "Settings",
+    "modalTitle": "Local Server Settings",
     "gatewayTitle": "Share This Device",
     "runtimeTitle": "Local Agents",
     "enabled": "Share this device",
@@ -68,7 +71,7 @@
     }
   },
   "remote": {
-    "title": "Remote Servers",
+    "title": "Servers",
     "add": "Add Server",
     "edit": "Edit",
     "delete": "Delete",

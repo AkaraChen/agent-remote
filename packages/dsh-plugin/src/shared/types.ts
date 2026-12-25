@@ -198,6 +198,7 @@ export interface PluginSettingsState {
 }
 
 export interface PluginStateSnapshot {
+  hostname?: string;
   settings: PluginSettingsState;
   binary: BinaryStatus;
   localServer: LocalServerState;

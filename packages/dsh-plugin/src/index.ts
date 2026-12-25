@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   AcpAdapterSynchronizer,
@@ -385,6 +386,7 @@ export async function createAgentRemotePlugin(
   });
 
   const getSnapshot = (): PluginStateSnapshot => ({
+    hostname: os.hostname(),
     settings: {
       ...settings,
       localServer: localServerManager.getConfig(),
@@ -654,7 +656,7 @@ export async function createAgentRemotePlugin(
       const readyBinary = binaryManager.resolveExistingBinaryPath();
       if (readyBinary) {
         await localServerManager
-          .probeSandboxCapabilities(readyBinary)
+          .probeLocalAgents(readyBinary)
           .catch(() => {});
       }
     }
