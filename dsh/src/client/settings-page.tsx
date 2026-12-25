@@ -302,6 +302,7 @@ function RemoteServerModal({
   t,
   busy,
   dshRemoteClientAvailable,
+  dshRemoteInstalled,
   onListDevices,
   onClose,
   onSave,
@@ -311,6 +312,7 @@ function RemoteServerModal({
   t: LocaleBundle;
   busy: boolean;
   dshRemoteClientAvailable: boolean;
+  dshRemoteInstalled: boolean;
   onListDevices: () => Promise<DshRemoteDeviceInfo[]>;
   onClose: () => void;
   onSave: (input: RemoteServerInput) => Promise<void>;
@@ -323,9 +325,7 @@ function RemoteServerModal({
   const [dshRemoteDeviceId, setDshRemoteDeviceId] = React.useState(
     initial?.dshRemoteDeviceId ?? "",
   );
-  const [dshRemoteWebPort, setDshRemoteWebPort] = React.useState(
-    String(initial?.dshRemoteWebPort ?? 3000),
-  );
+  const [legacy, setLegacy] = React.useState(initial?.dshRemoteWebPort !== undefined);
   const [devices, setDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [username, setUsername] = React.useState(initial?.username ?? "");
@@ -342,7 +342,7 @@ function RemoteServerModal({
   const clipboardReadable = canReadClipboard();
 
   const showTransportToggle =
-    dshRemoteClientAvailable || transport === "dsh-remote-p2p";
+    dshRemoteInstalled || dshRemoteClientAvailable || transport === "dsh-remote-p2p";
 
   const applyShareUri = React.useCallback(
     (raw: string): boolean => {
@@ -351,7 +351,7 @@ function RemoteServerModal({
       setTransport(parsed.transport);
       if (parsed.transport === "dsh-remote-p2p") {
         setDshRemoteDeviceId(parsed.dshRemoteDeviceId ?? "");
-        setDshRemoteWebPort(String(parsed.dshRemoteWebPort ?? 3000));
+        setLegacy(!!parsed.legacyP2p);
         setHost(parsed.host);
       } else {
         setHost(parsed.host);
@@ -362,9 +362,7 @@ function RemoteServerModal({
       } else if (!name.trim()) {
         setName(parsed.dshRemoteDeviceId ?? parsed.host);
       }
-      if (parsed.fingerprint) {
-        setFingerprint(parsed.fingerprint);
-      }
+      setFingerprint(parsed.fingerprint ?? "");
       setPasteNotice(t.remote.modal.pasteApplied);
       setError(null);
       return true;
@@ -435,10 +433,13 @@ function RemoteServerModal({
 
   const submitForm = async () => {
     setError(null);
-    const parsedWebPort = Number(dshRemoteWebPort) || 3000;
     const isP2p = transport === "dsh-remote-p2p";
+    if (isP2p && !dshRemoteClientAvailable) {
+      setError(t.remote.modal.dshClientUnavailable);
+      return;
+    }
     const effectiveHost = isP2p
-      ? `dsh-remote://${dshRemoteDeviceId.trim()}:${parsedWebPort}`
+      ? `dsh-remote://${dshRemoteDeviceId.trim()}`
       : host.trim();
     const effectiveName =
       name.trim() ||
@@ -454,7 +455,6 @@ function RemoteServerModal({
         ...(isP2p
           ? {
               dshRemoteDeviceId: dshRemoteDeviceId.trim(),
-              dshRemoteWebPort: parsedWebPort,
             }
           : {}),
         username: username.trim(),
@@ -500,7 +500,7 @@ function RemoteServerModal({
             variant="primary"
             size="sm"
             data-testid="remote-modal-save"
-            disabled={busy}
+            disabled={busy || (transport === "dsh-remote-p2p" && !dshRemoteClientAvailable)}
             onClick={() => void submitForm()}
           >
             {t.remote.modal.save}
@@ -614,12 +614,7 @@ function RemoteServerModal({
                 required
                 value={dshRemoteDeviceId}
                 onChange={(e) => {
-                  const nextId = e.target.value;
-                  setDshRemoteDeviceId(nextId);
-                  const dev = devices.find((d) => d.id === nextId);
-                  if (dev?.allowedPorts && dev.allowedPorts.length > 0) {
-                    setDshRemoteWebPort(String(dev.allowedPorts[0]));
-                  }
+                  setDshRemoteDeviceId(e.target.value);
                 }}
               >
                 <option value="">
@@ -643,58 +638,23 @@ function RemoteServerModal({
               </select>
             </div>
 
-            <div style={styles.grid2}>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-remote-dsh-port">
-                  {t.remote.modal.dshWebPort}
-                </label>
-                <Input
-                  id="ar-remote-dsh-port"
-                  data-testid="remote-input-dsh-web-port"
-                  type="number"
-                  min={1024}
-                  max={65535}
-                  required
-                  value={dshRemoteWebPort}
-                  onChange={(e) => setDshRemoteWebPort(e.target.value)}
-                />
-              </div>
-              <div style={styles.field}>
-                <label style={styles.label} htmlFor="ar-remote-user">
-                  {t.remote.modal.username}
-                </label>
-                <Input
-                  id="ar-remote-user"
-                  data-testid="remote-input-username"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="alice"
-                />
-              </div>
+            <div style={styles.field}>
+              <label style={styles.label} htmlFor="ar-remote-user">
+                {t.remote.modal.username}
+              </label>
+              <Input
+                id="ar-remote-user"
+                data-testid="remote-input-username"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="alice"
+              />
             </div>
 
-            {selectedDevice?.allowedPorts && selectedDevice.allowedPorts.length > 0 && (
-              <div style={styles.field}>
-                <span style={styles.label}>{t.remote.modal.allowedPorts}</span>
-                <div style={styles.row}>
-                  {selectedDevice.allowedPorts.map((port) => (
-                    <Button
-                      key={port}
-                      type="button"
-                      variant={
-                        Number(dshRemoteWebPort) === port ? "primary" : "outline"
-                      }
-                      size="sm"
-                      data-testid={`remote-port-chip-${port}`}
-                      onClick={() => setDshRemoteWebPort(String(port))}
-                    >
-                      :{port}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div style={styles.muted} data-testid="stream-auth-help">
+              {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
+            </div>
           </div>
         ) : (
           <>
@@ -916,9 +876,15 @@ function parseStrictPort(raw: string): number | null {
   return parsed;
 }
 
-function resolveDefaultShareTarget(
+function resolveShareTarget(
   networkInterfaces: NetworkInterfaceOption[],
+  selection: string,
+  baseIp: string,
+  deviceId?: string,
 ): string {
+  if (selection === "stream" && deviceId) return "stream";
+  if (baseIp !== "0.0.0.0") return baseIp;
+  if (selection && selection !== "stream") return selection;
   const candidates = networkInterfaces.filter((i) => i.kind !== "any");
   return (
     candidates.find((i) => i.kind === "tailscale")?.address ??
@@ -936,14 +902,12 @@ function LocalServerModal({
   busy,
   copiedKey,
   shareTarget,
-  p2pDevices,
   onShareTargetChange,
   onCopyText,
   onSuggestPorts,
   onClose,
   onSave,
   onRefreshAgents,
-  onAllowP2pPort,
 }: {
   open: boolean;
   mode: "edit" | "first-enable";
@@ -952,14 +916,12 @@ function LocalServerModal({
   busy: boolean;
   copiedKey: string | null;
   shareTarget: string;
-  p2pDevices: DshRemoteDeviceInfo[];
   onShareTargetChange: (next: string) => void;
   onCopyText: (key: string, text: string) => void;
   onSuggestPorts: (input: SuggestLocalPortsInput) => Promise<SuggestedLocalPorts>;
   onClose: () => void;
   onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
   onRefreshAgents: () => Promise<boolean>;
-  onAllowP2pPort: () => Promise<boolean>;
 }) {
   const localCfg = snapshot.settings.localServer;
   const localServer = snapshot.localServer;
@@ -1045,9 +1007,11 @@ function LocalServerModal({
       ? CUSTOM_IP_VALUE
       : baseIpDraft;
 
-  const shareHostCandidates = networkInterfaces.filter((i) => i.kind !== "any");
-  const effectiveShareTarget =
-    shareTarget || resolveDefaultShareTarget(networkInterfaces);
+  const shareHostCandidates = networkInterfaces.filter((i) =>
+    localCfg.baseIp === "0.0.0.0" ? i.kind !== "any" : i.address === localCfg.baseIp);
+  const effectiveShareTarget = resolveShareTarget(
+    networkInterfaces, shareTarget, localCfg.baseIp, snapshot.dshRemoteHost.deviceId,
+  );
 
   const parsedSshPort = parseStrictPort(sshPortDraft);
   const parsedWebPort = parseStrictPort(webPortDraft);
@@ -1245,7 +1209,7 @@ function LocalServerModal({
 
         {localCfg.enabled &&
           localServer.status === "running" &&
-          localCfg.baseIp === "0.0.0.0" && (
+          (localCfg.baseIp === "0.0.0.0" || snapshot.dshRemoteHost.deviceId) && (
             <div style={styles.flatDividerRow}>
               <label style={styles.label} htmlFor="ar-local-share-target">
                 {t.local.shareTarget}
@@ -1263,11 +1227,9 @@ function LocalServerModal({
                     {formatInterfaceLabel(iface, t, networkInterfaces)}
                   </option>
                 ))}
-                {p2pDevices.map((dev) => (
-                  <option key={`p2p:${dev.id}`} value={`p2p:${dev.id}`}>
-                    P2P: {dev.name} ({dev.id})
-                  </option>
-                ))}
+                {snapshot.dshRemoteHost.deviceId && (
+                  <option value="stream">Remote · {snapshot.dshRemoteHost.deviceId}</option>
+                )}
               </select>
             </div>
           )}
@@ -1302,24 +1264,9 @@ function LocalServerModal({
         {snapshot.dshRemoteHost?.installed && (
           <div style={styles.flatDividerRow} data-testid="dsh-remote-host-bar">
             <span style={styles.label}>{t.local.dshRemoteTitle}</span>
-            {snapshot.dshRemoteHost.loopbackPortAllowed ? (
-              <span data-testid="dsh-remote-port-allowed-badge">
-                <Tag tone="success">
-                  {t.local.dshRemotePortAllowed} (:{localCfg.webPort})
-                </Tag>
-              </span>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="dsh-remote-allow-port-btn"
-                disabled={busy}
-                onClick={() => void onAllowP2pPort()}
-              >
-                {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
-              </Button>
-            )}
+            <span data-testid="stream-host-instructions">
+              {snapshot.dshRemoteHost.registered ? t.remote.modal.streamAuth : t.remote.modal.dshClientUnavailable}
+            </span>
           </div>
         )}
 
@@ -1361,7 +1308,6 @@ export function AgentRemoteSettingsPage({
   const [snapshot, setSnapshot] = React.useState<PluginStateSnapshot | null>(null);
   const [binaryPathDraft, setBinaryPathDraft] = React.useState("");
   const [shareTarget, setShareTarget] = React.useState("");
-  const [p2pDevices, setP2pDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
   const [busy, setBusy] = React.useState(false);
   const [installingAcp, setInstallingAcp] = React.useState(false);
   const [probingId, setProbingId] = React.useState<string | null>(null);
@@ -1389,26 +1335,6 @@ export function AgentRemoteSettingsPage({
     setBinaryPathDraft(next.settings.binaryPath ?? "");
     emitSandboxFeatureEnabled(next.settings.sandboxFeatureEnabled !== false);
   }, []);
-
-  React.useEffect(() => {
-    if (
-      snapshot?.settings.localServer.enabled &&
-      snapshot.localServer.status === "running" &&
-      snapshot.settings.localServer.baseIp === "0.0.0.0" &&
-      snapshot.dshRemoteClient?.available
-    ) {
-      void api
-        .listDshRemoteDevices()
-        .then((list) => setP2pDevices(list))
-        .catch(() => {});
-    }
-  }, [
-    api,
-    snapshot?.settings.localServer.enabled,
-    snapshot?.localServer.status,
-    snapshot?.settings.localServer.baseIp,
-    snapshot?.dshRemoteClient?.available,
-  ]);
 
   React.useEffect(() => {
     let active = true;
@@ -1487,33 +1413,16 @@ export function AgentRemoteSettingsPage({
     showTopBinaryAlert || Boolean(settings.binaryPath?.trim());
 
   const networkInterfaces = resolveNetworkInterfaces(snapshot.networkInterfaces);
-  const effectiveShareTarget =
-    shareTarget || resolveDefaultShareTarget(networkInterfaces);
+  const effectiveShareTarget = resolveShareTarget(
+    networkInterfaces, shareTarget, localCfg.baseIp, snapshot.dshRemoteHost.deviceId,
+  );
 
   const computeShareUri = (): string => {
-    if (localCfg.baseIp === "0.0.0.0") {
-      if (effectiveShareTarget.startsWith("p2p:")) {
-        const deviceId = effectiveShareTarget.slice("p2p:".length);
-        return buildP2pShareUri({
-          deviceId,
-          webPort: localCfg.webPort,
-          username: "admin",
-          fingerprint: localServer.sshFingerprint,
-        });
-      }
-      return buildDirectShareUri({
-        host: effectiveShareTarget,
-        sshPort: localCfg.sshPort,
-        username: "admin",
-        fingerprint: localServer.sshFingerprint,
-      });
+    const shared = { username: "admin", fingerprint: localServer.sshFingerprint };
+    if (effectiveShareTarget === "stream" && snapshot.dshRemoteHost.deviceId) {
+      return buildP2pShareUri({ ...shared, deviceId: snapshot.dshRemoteHost.deviceId });
     }
-    return buildDirectShareUri({
-      host: localCfg.baseIp,
-      sshPort: localCfg.sshPort,
-      username: "admin",
-      fingerprint: localServer.sshFingerprint,
-    });
+    return buildDirectShareUri({ ...shared, host: effectiveShareTarget, sshPort: localCfg.sshPort });
   };
 
   return (
@@ -1718,11 +1627,11 @@ export function AgentRemoteSettingsPage({
                   <strong style={{ fontWeight: 600 }}>{card.name}</strong>
                   <span style={styles.monoAddress}>
                     {card.transport === "dsh-remote-p2p"
-                      ? `${card.username}@${card.dshRemoteDeviceId ?? card.host}:${card.dshRemoteWebPort ?? 3000}`
+                      ? `${card.username}@${card.dshRemoteDeviceId ?? card.host}`
                       : `${card.username}@${card.host}`}
                   </span>
                   {card.transport === "dsh-remote-p2p" && (
-                    <Tag tone="info">P2P</Tag>
+                    <Tag tone="info">PluginStream</Tag>
                   )}
                 </div>
 
@@ -1780,6 +1689,15 @@ export function AgentRemoteSettingsPage({
                   </span>
                 </div>
               </div>
+
+              {card.transport === "dsh-remote-p2p" &&
+                (card.dshRemoteWebPort !== undefined || !snapshot.dshRemoteClient.available || card.lastError) && (
+                <div style={styles.muted}>
+                  {card.dshRemoteWebPort !== undefined ? t.remote.modal.migrate :
+                    !snapshot.dshRemoteClient.available ? t.remote.modal.dshClientUnavailable :
+                    t.remote.modal.streamAuth}
+                </div>
+              )}
 
               {card.agents.length > 0 && (
                 <div style={styles.row}>
@@ -1928,14 +1846,12 @@ export function AgentRemoteSettingsPage({
           busy={busy}
           copiedKey={copiedKey}
           shareTarget={shareTarget}
-          p2pDevices={p2pDevices}
           onShareTargetChange={setShareTarget}
           onCopyText={copyText}
           onSuggestPorts={(input) => api.suggestLocalPorts(input)}
           onClose={() => setLocalModalMode(null)}
           onSave={(patch) => runAction(() => api.updateLocalServer(patch))}
           onRefreshAgents={() => runAction(() => api.probeLocalAgents())}
-          onAllowP2pPort={() => runAction(() => api.allowLocalPortInDshRemote())}
         />
       )}
 
@@ -1945,6 +1861,7 @@ export function AgentRemoteSettingsPage({
           initial={editingCard}
           t={t}
           busy={busy}
+          dshRemoteInstalled={Boolean(snapshot.dshRemoteClient?.installed)}
           dshRemoteClientAvailable={Boolean(snapshot.dshRemoteClient?.available)}
           onListDevices={() => api.listDshRemoteDevices()}
           onClose={() => setModalOpen(false)}

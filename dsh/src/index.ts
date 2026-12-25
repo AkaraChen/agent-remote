@@ -32,12 +32,11 @@ import {
 } from "./host/port-scanner.ts";
 import {
   DshRemoteP2pBridgeManager,
-  allowLocalPortInDshRemoteConfig,
-  findDshRemoteConfigEntry,
+  AgentShareStreamHost,
   getDshRemoteClientStatus,
-  getDshRemoteHostStatus,
   listDshRemoteDevices,
-} from "./host/p2p-loopback-bridge.ts";
+  STREAM_UPGRADE,
+} from "./host/plugin-stream.ts";
 import {
   RemoteServersManager,
   formatRemoteHostAddress,
@@ -121,7 +120,6 @@ export {
   TYPERT,
   TYPERT_INVOCATIONS,
   TYPERT_REMOTE,
-  allowLocalPortInDshRemoteConfig,
   buildDirectShareUri,
   buildManagedAcpEntries,
   buildP2pShareUri,
@@ -129,12 +127,11 @@ export {
   detectAcpAdapterInstalled,
   detectNetworkInterfaces,
   findAcpAdapterConfigEntry,
-  findDshRemoteConfigEntry,
   formatAcpEntryId,
   formatRemoteHostAddress,
   getCachedBinaryPath,
+  AgentShareStreamHost,
   getDshRemoteClientStatus,
-  getDshRemoteHostStatus,
   getRemotePasswordCredentialKey,
   getSessionSandboxesFilePath,
   isAgentRemoteShareUri,
@@ -323,7 +320,14 @@ export async function createAgentRemotePlugin(
     dshHome,
     ensureBinary: () => binaryManager.ensureBinary(),
     config: settings.localServer,
+    onStateChange: state => {
+      if (state.status !== "running") streamHost.disconnect();
+    },
   });
+
+  const streamHost = new AgentShareStreamHost(ctx, () =>
+    localServerManager.getConfig().enabled && localServerManager.getState().status === "running"
+      ? localServerManager.getBoundEndpoints() : null);
 
   const acpSync = new AcpAdapterSynchronizer(ctx);
   const p2pBridgeManager = new DshRemoteP2pBridgeManager(ctx);
@@ -398,6 +402,12 @@ export async function createAgentRemotePlugin(
     initialCards: settings.remoteServers,
     resolveCardHost: async (card, opts) => {
       if (card.transport === "dsh-remote-p2p") {
+        if (card.dshRemoteWebPort !== undefined || !getDshRemoteClientStatus(ctx).available) {
+          if (opts?.forProbe) throw new Error(card.dshRemoteWebPort !== undefined
+            ? "Legacy Remote card. Authorize stream dsh-agent-share/ssh and save the card again."
+            : STREAM_UPGRADE);
+          return undefined;
+        }
         if (!card.enabled && !opts?.forProbe) {
           return undefined;
         }
@@ -429,7 +439,7 @@ export async function createAgentRemotePlugin(
     localServer: localServerManager.getState(),
     acpAdapterInstalled: detectAcpAdapterInstalled(ctx),
     syncedEntryIds: acpSync.getSyncedEntryIds(),
-    dshRemoteHost: getDshRemoteHostStatus(ctx, localServerManager.getConfig().webPort),
+    dshRemoteHost: streamHost.status(),
     dshRemoteClient: getDshRemoteClientStatus(ctx),
     networkInterfaces: cachedNetworkInterfaces.map((n) => ({ ...n })),
     sandboxCapabilities: getSandboxCapabilities(),
@@ -499,11 +509,6 @@ export async function createAgentRemotePlugin(
       return getSnapshot();
     },
 
-    async allowLocalPortInDshRemote() {
-      const webPort = localServerManager.getConfig().webPort;
-      await allowLocalPortInDshRemoteConfig(ctx, webPort);
-      return getSnapshot();
-    },
 
     async listDshRemoteDevices() {
       return await listDshRemoteDevices(ctx);
@@ -624,6 +629,27 @@ export async function createAgentRemotePlugin(
   }
 
   let disposed = false;
+  // Optional services can arrive after Agent Share or disappear on a Remote reload.
+  // Restore saved cards when available and drop all listeners on service disposal.
+  ctx.inject?.(["dsHarnessRemoteClient"], () => {
+    let attached = true;
+    const refresh = async () => {
+      if (disposed) return;
+      const cards = remoteServersManager.listCards();
+      if (!cards.some(card => card.transport === "dsh-remote-p2p")) return;
+      await p2pBridgeManager.syncCards(cards);
+      if (!attached || disposed) return;
+      await remoteServersManager.materializeAllCardClientConfigs();
+      if (attached && !disposed) await syncAcp();
+    };
+    void refresh().catch(() => ctx.logger?.warn?.("Unable to restore Remote SSH streams"));
+    return async () => {
+      attached = false;
+      if (disposed) return;
+      await p2pBridgeManager.syncCards([]);
+      if (!disposed) await syncAcp();
+    };
+  });
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
@@ -660,6 +686,7 @@ export async function createAgentRemotePlugin(
     }
     await sessionSandbox.dispose();
     acpSync.dispose();
+    streamHost.dispose();
     await p2pBridgeManager.dispose();
     await localServerManager.dispose();
   };
@@ -694,7 +721,7 @@ export async function createAgentRemotePlugin(
         }
       } catch (err) {
         ctx.logger?.warn?.(
-          `[dsh-plugin-agent-remote] Startup binary/local init warning: ${err instanceof Error ? err.message : String(err)}`,
+          `[dsh-agent-share] Startup binary/local init warning: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }

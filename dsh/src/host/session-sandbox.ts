@@ -1309,7 +1309,7 @@ export class SessionSandboxController {
       if (token === "status") {
         return {
           kind: "success",
-          text: "Session sandbox feature is disabled in Agent Remote plugin settings.",
+          text: "Session sandbox feature is disabled in Agent Share plugin settings.",
         };
       }
       if (token === "off" || token === "disable") {
@@ -1321,7 +1321,7 @@ export class SessionSandboxController {
       }
       return {
         kind: "error",
-        text: "Session sandbox feature is disabled in Agent Remote plugin settings. Re-enable it in Settings -> Agent Remote.",
+        text: "Session sandbox feature is disabled in Agent Share plugin settings. Re-enable it in Settings -> Agent Share.",
       };
     }
 

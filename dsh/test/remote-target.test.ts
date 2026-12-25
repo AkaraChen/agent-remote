@@ -1,0 +1,138 @@
+import { expect, it, mock } from "bun:test";
+import { connect, createServer, type Socket } from "node:net";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import {
+  AgentShareStreamHost, DshRemoteP2pBridgeManager, getDshRemoteClientStatus,
+} from "../src/host/plugin-stream.ts";
+import type { RemoteServerCard } from "../src/shared/types.ts";
+import { mockRemote } from "./stream-fixture.ts";
+
+const card: RemoteServerCard = {
+  id: "test", name: "Test", enabled: true, transport: "dsh-remote-p2p",
+  dshRemoteDeviceId: "B", host: "never-direct", username: "admin",
+  authMode: "password", placement: "outside", tools: "client", agents: [],
+};
+
+function dial(address: string) {
+  return connect(Number(address.split(":")[1]), "127.0.0.1");
+}
+
+it("does not substitute an active peer when Remote is old or the selected device is denied", async () => {
+  const fallback = mock(() => { throw new Error("unsafe fallback"); });
+  const old = { activeRemote: fallback, acquireBorrowRemote: fallback, withToolRemote: fallback };
+  const remote = mockRemote("A");
+  let service: unknown = old;
+  const ctx = { get: () => service };
+  expect(getDshRemoteClientStatus(ctx)).toEqual({ available: false, installed: true });
+  const manager = new DshRemoteP2pBridgeManager(ctx);
+  try {
+    await expect(manager.ensureBridge({ ...card, dshRemoteDeviceId: "" })).rejects.toThrow();
+    const address = await manager.ensureBridge(card);
+    await once(dial(address), "close");
+    service = { ...old, ...remote.client };
+    await once(dial(address), "close");
+    expect(remote.requests).toEqual(["B"]);
+    expect(fallback).not.toHaveBeenCalled();
+  } finally {
+    await manager.dispose();
+  }
+});
+
+it("cancels an in-flight open when the listener is disabled", async () => {
+  const opening = Promise.withResolvers<AbortSignal>();
+  const manager = new DshRemoteP2pBridgeManager({ get: () => ({
+    openPluginStream(_ctx: unknown, _id: string, _pkg: string, _endpoint: string, signal: AbortSignal) {
+      opening.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    },
+  }) });
+  const socket = dial(await manager.ensureBridge(card));
+  const signal = await opening.promise;
+  await manager.syncCards([]);
+  expect(signal.aborted).toBe(true);
+  expect(manager.getBridgeAddress(card.id)).toBeUndefined();
+  socket.destroy();
+  await manager.dispose();
+});
+
+function collect(socket: Socket, size: number) {
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    socket.on("data", chunk => {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= size) resolve(Buffer.concat(chunks));
+    });
+    socket.once("close", () => reject(new Error("early close")));
+  });
+}
+
+it("runs concurrent full-duplex streams and closes sockets on revoke, disconnect, disable and unload", async () => {
+  const remote = mockRemote("B");
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const bound = server.address();
+  if (!bound || typeof bound === "string") throw new Error("no port");
+  const host = new AgentShareStreamHost({ get: () => remote.host }, () => ({
+    baseIp: "0.0.0.0", sshPort: bound.port, webPort: 3000,
+  }));
+  const manager = new DshRemoteP2pBridgeManager({ get: () => remote.client });
+  const sockets: Socket[] = [];
+  const open = async () => {
+    const incoming = once(server, "connection");
+    const local = dial(await manager.ensureBridge(card));
+    const [peer] = await incoming as [Socket];
+    sockets.push(local, peer);
+    return { local, peer };
+  };
+  try {
+    expect(host.status()).toEqual({ installed: true, registered: true, deviceId: "B" });
+    const pairs = [await open(), await open()];
+    await Promise.all(pairs.map(async ({ local, peer }) => {
+      const a = randomBytes(1024 * 1024 + 3);
+      const b = randomBytes(1024 * 1024 + 7);
+      const up = collect(peer, a.length);
+      const down = collect(local, b.length);
+      local.write(a);
+      peer.write(b);
+      expect((await up).equals(a)).toBe(true);
+      expect((await down).equals(b)).toBe(true);
+    }));
+    expect(remote.active.size).toBe(2);
+    const closed = sockets.map(s => once(s, "close"));
+    remote.revoke();
+    await Promise.all(closed);
+    for (const action of ["disconnect", "disable", "unload"]) {
+      const { local, peer } = await open();
+      const ended = Promise.all([once(local, "close"), once(peer, "close")]);
+      if (action === "disconnect") local.destroy();
+      if (action === "disable") await manager.syncCards([]);
+      if (action === "unload") host.dispose();
+      await ended;
+      expect(remote.active.size).toBe(0);
+    }
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    host.dispose();
+    await manager.dispose();
+    server.close();
+  }
+}, 15_000);
+
+it("only uses legacy settings when both the adapter and namespace API exist", async () => {
+  const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
+  const writes: unknown[] = [];
+  const settings = {
+    get<T>() { return { agents: { manual: { command: "keep" } } } as T; },
+    set(_key: string, value: unknown) { writes.push(value); },
+  };
+  const plugins = { has: () => true };
+  await new AcpAdapterSynchronizer({ settings }).sync({});
+  await new AcpAdapterSynchronizer({ plugins, settings: { set: settings.set } }).sync({});
+  expect(writes).toHaveLength(0);
+  await new AcpAdapterSynchronizer({ plugins, settings }).sync({});
+  expect(writes).toEqual([{ agents: { manual: { command: "keep" } } }]);
+});

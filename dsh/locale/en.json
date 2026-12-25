@@ -1,14 +1,14 @@
 {
   "meta": {
-    "title": "Agent Remote",
+    "title": "Agent Share",
     "description": "Connect to remote agents or share local agents with other devices."
   },
   "nav": {
-    "title": "Agent Remote"
+    "title": "Agent Share"
   },
   "banner": {
     "acpAdapterMissingTitle": "@zaimokuza/dsh-acp-adapter is not installed",
-    "acpAdapterMissingBody": "Install the ACP adapter plugin to expose synced local and remote agents in main sessions:",
+    "acpAdapterMissingBody": "Sharing works without the adapter. To use synced agents in main sessions, check adapter compatibility with your DSH version before installing.",
     "installAcpAdapter": "Install Now",
     "installing": "Installing...",
     "copyCommand": "Copy command",
@@ -71,9 +71,7 @@
     "copyPassword": "Copy",
     "noAgents": "No local agents detected",
     "refreshAgents": "Refresh",
-    "dshRemoteTitle": "P2P Tunnel",
-    "dshRemotePortAllowed": "P2P allowed",
-    "dshRemoteAllowPort": "Allow P2P port",
+    "dshRemoteTitle": "DSH Remote",
     "status": {
       "stopped": "Stopped",
       "starting": "Starting",
@@ -103,15 +101,13 @@
       "fingerprintPreset": "Preset host fingerprint",
       "transport": "Connection",
       "transportDirect": "Direct",
-      "transportP2p": "P2P Tunnel",
+      "transportP2p": "DSH Remote",
       "dshDevice": "Paired Device",
       "dshDevicePlaceholder": "Select a paired device",
       "refreshDevices": "Refresh",
       "loadingDevices": "Loading...",
       "noDevices": "No paired devices found",
-      "dshClientUnavailable": "ds-harness-remote client service is unavailable",
-      "dshWebPort": "Remote Web Port",
-      "allowedPorts": "Allowed Ports",
+      "dshClientUnavailable": "Install or upgrade ds-harness-remote on both devices for PluginStream.",
       "deviceOnline": "online",
       "deviceOffline": "offline",
       "name": "Name (optional)",
@@ -129,7 +125,9 @@
       "placementOutside": "Standard",
       "placementInside": "Sandbox",
       "cancel": "Cancel",
-      "save": "Save"
+      "save": "Save",
+      "streamAuth": "On the Host, authorize dsh-agent-share · stream dsh-agent-share/ssh in Remote’s local third-party plugin settings. No port grant is needed.",
+      "migrate": "Legacy port link. Upgrade both Remote installations, authorize stream dsh-agent-share/ssh and save again to remove the old port."
     }
   },
   "sandbox": {

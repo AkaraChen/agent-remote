@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
 const DIST_DIR = path.join(PKG_DIR, "dist");
-const PLUGIN_ID = "dsh-plugin-agent-remote";
+const PLUGIN_ID = "dsh-agent-share";
 
 async function main(): Promise<void> {
   fs.rmSync(DIST_DIR, { recursive: true, force: true });
@@ -20,7 +20,7 @@ async function main(): Promise<void> {
     target: "node",
     format: "esm",
     splitting: false,
-    minify: false,
+    minify: true,
   });
 
   if (!hostResult.success) {
@@ -41,7 +41,7 @@ async function main(): Promise<void> {
     target: "browser",
     format: "cjs",
     external: [...ALLOWED_CLIENT_EXTERNALS],
-    minify: false,
+    minify: true,
   });
 
   if (!clientResult.success || clientResult.outputs.length === 0) {

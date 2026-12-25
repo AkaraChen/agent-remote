@@ -27,7 +27,7 @@ export const AGENT_REMOTE_SKILL_RANK = 600;
 export const AGENT_REMOTE_MANAGE_TOOL_NAME = "agent_remote_manage";
 
 const SKILL_DESCRIPTION =
-  "Manage agent-remote gateways, Tailscale/NIC addresses, share links, P2P ports, and session sandboxes.";
+  "Manage agent-remote gateways, Tailscale/NIC addresses, share links, Remote streams, and session sandboxes.";
 
 const SKILL_INVOCATION = {
   modelInvocable: true,
@@ -35,9 +35,9 @@ const SKILL_INVOCATION = {
 } as const;
 
 const FALLBACK_SKILL_CONTENT = [
-  "# Agent Remote (`/agent-remote`)",
+  "# Agent Share (`/agent-remote`)",
   "",
-  "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway or P2P loopback port, and import passwordless `agent-remote://` share URIs.",
+  "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway, and import passwordless `agent-remote://` share URIs.",
 ].join("\n");
 
 function resolveBuiltinSkillLocation(): {
@@ -86,7 +86,6 @@ const ManageParamsSchema = z.object({
       "probe_local",
       "probe_remote",
       "toggle_gateway",
-      "allow_p2p_port",
       "import_uri",
     ])
     .describe("Management or diagnostic action to perform"),
@@ -133,7 +132,6 @@ const MANAGE_PARAMETERS_JSON_SCHEMA: Record<string, unknown> = {
         "probe_local",
         "probe_remote",
         "toggle_gateway",
-        "allow_p2p_port",
         "import_uri",
       ],
       description: "Management or diagnostic action to perform",
@@ -247,7 +245,6 @@ function redactSnapshotForTool(snapshot: PluginStateSnapshot) {
       transport: card.transport ?? "direct",
       host: card.host,
       dshRemoteDeviceId: card.dshRemoteDeviceId,
-      dshRemoteWebPort: card.dshRemoteWebPort,
       username: card.username,
       authMode: card.authMode,
       fingerprint: card.fingerprint,
@@ -267,7 +264,7 @@ export function createAgentRemoteManageTool(
   return {
     name: AGENT_REMOTE_MANAGE_TOOL_NAME,
     description:
-      "Passwordless diagnostic and management tool for agent-remote: query status and Tailscale/NIC IPs, build share URIs, probe local or remote nodes, toggle the local gateway or P2P port, and import passwordless agent-remote:// URIs.",
+      "Passwordless diagnostic and management tool for agent-remote: query status and Tailscale/NIC IPs, build share URIs, probe local or remote nodes, toggle the local gateway, and import passwordless agent-remote:// URIs.",
     host: "independent",
     parameters: MANAGE_PARAMETERS_JSON_SCHEMA,
     output: {
@@ -300,16 +297,15 @@ export function createAgentRemoteManageTool(
             const cfg = snap.settings.localServer;
             const username = input.username?.trim() || "admin";
             if (input.transport === "dsh-remote-p2p") {
-              const deviceId = input.deviceId?.trim();
-              if (!deviceId) {
+              const deviceId = snap.dshRemoteHost.deviceId;
+              if (!deviceId || (input.deviceId && input.deviceId !== deviceId)) {
                 return {
-                  text: "deviceId is required when generating a P2P share URI.",
+                  text: "Select the local Remote Host ID and enable PluginStream before sharing.",
                   isError: true,
                 };
               }
               const uri = buildP2pShareUri({
                 deviceId,
-                webPort: cfg.webPort,
                 username,
                 fingerprint: snap.localServer.sshFingerprint,
               });
@@ -388,14 +384,6 @@ export function createAgentRemoteManageTool(
             });
           }
 
-          case "allow_p2p_port": {
-            const snap = await rpc.allowLocalPortInDshRemote();
-            return toLosslessJson({
-              text: JSON.stringify(snap.dshRemoteHost, null, 2),
-              data: snap.dshRemoteHost,
-            });
-          }
-
           case "import_uri": {
             if (!input.uri?.trim()) {
               return { text: "uri is required for import_uri.", isError: true };
@@ -403,9 +391,12 @@ export function createAgentRemoteManageTool(
             const parsed = parseAgentRemoteShareUri(input.uri);
             if (!parsed) {
               return {
-                text: "Invalid agent-remote:// URI. Expected agent-remote://user@host:port?fp=... or agent-remote://p2p/<deviceId>:<webPort>?user=...",
+                text: "Invalid agent-remote:// URI. Expected agent-remote://user@host:port?fp=... or agent-remote://p2p/<deviceId>?user=...",
                 isError: true,
               };
+            }
+            if (parsed.legacyP2p) {
+              return { text: "Legacy Remote link. Request a new PluginStream link or migrate in Agent Share settings.", isError: true };
             }
             const authMode = input.identityPath?.trim() ? "identity" : "password";
             const snap = await rpc.saveRemoteServer({
@@ -420,9 +411,6 @@ export function createAgentRemoteManageTool(
               ...(parsed.port !== undefined ? { port: parsed.port } : {}),
               ...(parsed.dshRemoteDeviceId
                 ? { dshRemoteDeviceId: parsed.dshRemoteDeviceId }
-                : {}),
-              ...(parsed.dshRemoteWebPort !== undefined
-                ? { dshRemoteWebPort: parsed.dshRemoteWebPort }
                 : {}),
               username: parsed.username,
               authMode,
@@ -440,7 +428,7 @@ export function createAgentRemoteManageTool(
                   imported: created ?? null,
                   note:
                     authMode === "password"
-                      ? "Imported without password. Enter the password in DSH Settings -> Agent Remote -> Edit server."
+                      ? "Imported without password. Enter the password in DSH Settings -> Agent Share -> Edit server."
                       : "Imported with SSH identity path.",
                 },
                 null,

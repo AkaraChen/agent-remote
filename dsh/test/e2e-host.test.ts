@@ -268,7 +268,7 @@ describe("Real DSH package & Typert manifest contracts", () => {
       events: [],
       objects: [],
     });
-    expect(typertHost.TYPERT.invocations.length).toBe(17);
+    expect(typertHost.TYPERT.invocations.length).toBe(16);
 
     for (const inv of typertHost.TYPERT.invocations) {
       expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);

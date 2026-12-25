@@ -498,9 +498,6 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
         ...(input.dshRemoteDeviceId
           ? { dshRemoteDeviceId: input.dshRemoteDeviceId }
           : {}),
-        ...(input.dshRemoteWebPort !== undefined
-          ? { dshRemoteWebPort: input.dshRemoteWebPort }
-          : {}),
         username: input.username,
         authMode: input.authMode,
         ...(input.fingerprint ? { fingerprint: input.fingerprint } : {}),
@@ -568,17 +565,6 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       };
       return ok(structuredClone(state));
     },
-    async allowLocalPortInDshRemote(): Promise<RemoteResult<PluginStateSnapshot>> {
-      calls.push("allowLocalPortInDshRemote");
-      state = {
-        ...state,
-        dshRemoteHost: {
-          ...state.dshRemoteHost,
-          loopbackPortAllowed: true,
-        },
-      };
-      return ok(structuredClone(state));
-    },
     async listDshRemoteDevices(): Promise<RemoteResult<DshRemoteDeviceInfo[]>> {
       calls.push("listDshRemoteDevices");
       return ok([
@@ -587,7 +573,6 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
           name: "Office GPU",
           online: true,
           platform: "linux",
-          allowedPorts: [3000, 3100],
         },
       ]);
     },
@@ -792,7 +777,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const runner = new Function("window", bundleSource);
       runner(domWindow);
 
-      expect(registeredId).toBe("dsh-plugin-agent-remote");
+      expect(registeredId).toBe("dsh-agent-share");
       expect(loadedModule).toBeTruthy();
       expect(loadedModule!.inject).toEqual(["remote", "slots", "locale"]);
 
@@ -870,7 +855,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         syncedEntryIds: ["ar-local-claude", "ar-gpu-1-claude"],
         dshRemoteHost: {
           installed: true,
-          loopbackPortAllowed: false,
+          registered: true,
+          deviceId: "this-host",
         },
         dshRemoteClient: {
           available: true,
@@ -932,8 +918,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const remoteObj = new Proxy(
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
-            expect(descriptor.package).toBe("dsh-plugin-agent-remote");
-            expect(descriptor.descriptors.length).toBe(17);
+            expect(descriptor.package).toBe("dsh-agent-share");
+            expect(descriptor.descriptors.length).toBe(16);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -1075,17 +1061,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       // 1) conversation.input.left is a `list` slot -> requires `id` (NOT `key`)
       expect(activeSlots.get("conversation.input.left")!.options).toEqual({
         name: "conversation.input.left",
-        id: "dsh-plugin-agent-remote#sandbox-pill",
+        id: "dsh-agent-share#sandbox-pill",
         order: 50,
       });
       // 2) sidebar.right.pane.tab is a `keyed` slot -> `key === tabDef.id`, NO extra `kind`
       expect(activeSlots.get("sidebar.right.pane.tab")!.options).toEqual({
         name: "sidebar.right.pane.tab",
-        key: "dsh-plugin-agent-remote#sandbox",
+        key: "dsh-agent-share#sandbox",
       });
       expect(injectCalledForSidebarTabs).toBe(true);
       expect(registeredSidebarTabs).toHaveLength(1);
-      expect(registeredSidebarTabs[0]?.id).toBe("dsh-plugin-agent-remote#sandbox");
+      expect(registeredSidebarTabs[0]?.id).toBe("dsh-agent-share#sandbox");
       expect(registeredSidebarTabs[0]?.kind).toBe("agent-remote-sandbox");
       const guide = (
         registeredSidebarTabs[0]?.guide as Array<{
@@ -1400,18 +1386,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(calls).toContain("probeLocalAgents");
 
-      // Host one-click allowLocalPortInDshRemote button inside local settings modal
-      const allowPortBtn = container!.querySelector(
-        '[data-testid="dsh-remote-allow-port-btn"]',
-      ) as HTMLButtonElement;
-      expect(allowPortBtn).toBeTruthy();
-      await act(async () => {
-        allowPortBtn.click();
-      });
-      expect(calls).toContain("allowLocalPortInDshRemote");
-      expect(
-        container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
-      ).toBeTruthy();
+      expect(container!.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="dsh-remote-allow-port-btn"]')).toBeNull();
 
       const ipSelect = container!.querySelector(
         '[data-testid="local-ip-select"]',
@@ -1502,6 +1478,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         '[data-testid="share-target-select"]',
       ) as HTMLSelectElement;
       expect(shareTargetSelect).toBeTruthy();
+      expect(shareTargetSelect.textContent).toContain("this-host");
+      expect(shareTargetSelect.textContent).not.toContain("dev-p2p-1");
       await act(async () => {
         shareTargetSelect.value = "192.168.1.88";
         shareTargetSelect.dispatchEvent(
@@ -1585,16 +1563,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       ) as HTMLSelectElement;
       expect(deviceSelect.value).toBe("dev-p2p-1");
 
-      const portChip3100 = container!.querySelector(
-        '[data-testid="remote-port-chip-3100"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        portChip3100.click();
-      });
-      const portInput = container!.querySelector(
-        '[data-testid="remote-input-dsh-web-port"]',
-      ) as HTMLInputElement;
-      expect(portInput.value).toBe("3100");
+      expect(container!.querySelector('[data-testid="remote-input-dsh-web-port"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/ssh");
 
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
@@ -1882,7 +1852,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           },
           acpAdapterInstalled: true,
           syncedEntryIds: [],
-          dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+          dshRemoteHost: { installed: false, registered: false },
           dshRemoteClient: { available: false },
           networkInterfaces: [
             {
@@ -1960,9 +1930,6 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         return this.getState();
       },
       async probeRemoteServer() {
-        return this.getState();
-      },
-      async allowLocalPortInDshRemote() {
         return this.getState();
       },
       async listDshRemoteDevices() {
@@ -2196,7 +2163,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
             },
             acpAdapterInstalled: false,
             syncedEntryIds: [],
-            dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+            dshRemoteHost: { installed: false, registered: false },
             dshRemoteClient: { available: true },
             networkInterfaces: [
               {
@@ -2246,9 +2213,6 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         async probeRemoteServer() {
           return this.getState();
         },
-        async allowLocalPortInDshRemote() {
-          return this.getState();
-        },
         async listDshRemoteDevices() {
           return [
             {
@@ -2256,7 +2220,6 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
               name: "Office GPU",
               online: true,
               platform: "linux",
-              allowedPorts: [3000, 3100],
             },
           ];
         },
@@ -2440,13 +2403,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           ) as HTMLInputElement
         ).value,
       ).toBe("bob");
-      expect(
-        (
-          container!.querySelector(
-            '[data-testid="remote-input-dsh-web-port"]',
-          ) as HTMLInputElement
-        ).value,
-      ).toBe("3100");
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/ssh");
 
       await act(async () => {
         (
@@ -2562,7 +2519,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       acpAdapterInstalled: true,
       syncedEntryIds: [],
-      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
       networkInterfaces: [],
       sandboxCapabilities: {
@@ -2763,7 +2720,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       acpAdapterInstalled: true,
       syncedEntryIds: [],
-      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
       networkInterfaces: [],
       sandboxCapabilities: {
@@ -3027,7 +2984,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       acpAdapterInstalled: true,
       syncedEntryIds: [],
-      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteHost: { installed: false, registered: false },
       dshRemoteClient: { available: false },
       networkInterfaces: [],
       sandboxCapabilities: {

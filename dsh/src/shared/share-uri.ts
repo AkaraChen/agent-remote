@@ -9,7 +9,7 @@ export interface ParsedShareUri {
   host: string;
   port?: number;
   dshRemoteDeviceId?: string;
-  dshRemoteWebPort?: number;
+  legacyP2p?: boolean;
   username: string;
   name?: string;
   fingerprint?: string;
@@ -27,7 +27,6 @@ export interface BuildDirectShareUriOptions {
 
 export interface BuildP2pShareUriOptions {
   deviceId: string;
-  webPort: number;
   username?: string;
   fingerprint?: string | null;
   name?: string;
@@ -66,7 +65,7 @@ export function buildDirectShareUri(options: BuildDirectShareUriOptions): string
 
 /**
  * Builds a passwordless P2P `agent-remote://` share URI:
- * `agent-remote://p2p/<deviceId>:<webPort>?user=admin`
+ * `agent-remote://p2p/<deviceId>?user=admin`
  */
 export function buildP2pShareUri(options: BuildP2pShareUriOptions): string {
   const deviceId = options.deviceId.trim();
@@ -81,7 +80,7 @@ export function buildP2pShareUri(options: BuildP2pShareUriOptions): string {
   if (options.name?.trim()) {
     params.set("name", options.name.trim());
   }
-  return `${SHARE_SCHEME}p2p/${encodeURIComponent(deviceId)}:${options.webPort}?${params.toString()}`;
+  return `${SHARE_SCHEME}p2p/${encodeURIComponent(deviceId)}?${params.toString()}`;
 }
 
 /**
@@ -121,23 +120,17 @@ export function parseAgentRemoteShareUri(raw: string): ParsedShareUri | null {
   const placement: AgentPlacement | undefined =
     placementRaw === "inside" || placementRaw === "outside" ? placementRaw : undefined;
 
-  // P2P form: agent-remote://p2p/<deviceId>:<webPort>?user=admin
+  // P2P form: agent-remote://p2p/<deviceId>?user=admin
   if (parsed.hostname.toLowerCase() === "p2p") {
-    const pathPart = parsed.pathname.replace(/^\/+/, "");
-    if (!pathPart) return null;
-    const lastColon = pathPart.lastIndexOf(":");
-    let deviceId = "";
-    let webPort = 3000;
-    if (lastColon > 0 && /^\d+$/.test(pathPart.slice(lastColon + 1))) {
-      deviceId = decodeURIComponent(pathPart.slice(0, lastColon)).trim();
-      webPort = Number(pathPart.slice(lastColon + 1));
-    } else {
-      deviceId = decodeURIComponent(pathPart).trim();
+    const match = /^\/([^/:]+)(?::(\d+))?$/.exec(parsed.pathname);
+    if (!match || parsed.port) return null;
+    let deviceId: string;
+    try {
+      deviceId = decodeURIComponent(match[1]!);
+    } catch {
+      return null;
     }
-    if (!deviceId) return null;
-    if (!Number.isInteger(webPort) || webPort < 1024 || webPort > 65535) {
-      webPort = 3000;
-    }
+    if (!deviceId || deviceId.trim() !== deviceId) return null;
     const username =
       parsed.searchParams.get("user")?.trim() ||
       decodeURIComponent(parsed.username || "").trim() ||
@@ -145,9 +138,9 @@ export function parseAgentRemoteShareUri(raw: string): ParsedShareUri | null {
 
     return {
       transport: "dsh-remote-p2p",
-      host: `dsh-remote://${deviceId}:${webPort}`,
+      host: `dsh-remote://${deviceId}`,
       dshRemoteDeviceId: deviceId,
-      dshRemoteWebPort: webPort,
+      ...(match[2] ? { legacyP2p: true } : {}),
       username,
       ...(name ? { name } : {}),
       ...(fingerprint ? { fingerprint } : {}),

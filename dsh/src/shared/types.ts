@@ -53,10 +53,12 @@ export interface UpdateSessionSandboxInput {
 
 export interface DshRemoteHostStatus {
   installed: boolean;
-  loopbackPortAllowed: boolean;
+  registered: boolean;
+  deviceId?: string;
 }
 
 export interface DshRemoteClientStatus {
+  installed?: boolean;
   available: boolean;
 }
 
@@ -65,7 +67,6 @@ export interface DshRemoteDeviceInfo {
   name: string;
   online: boolean;
   platform?: string;
-  allowedPorts?: number[];
 }
 
 export type BinaryStatusState =
@@ -168,6 +169,7 @@ export interface RemoteServerCard {
   host: string;
   port?: number;
   dshRemoteDeviceId?: string;
+  /** Read-only marker for a pre-PluginStream card. Removed on explicit save. */
   dshRemoteWebPort?: number;
   username: string;
   authMode: RemoteAuthMode;
@@ -189,7 +191,6 @@ export interface RemoteServerInput {
   host: string;
   port?: number;
   dshRemoteDeviceId?: string;
-  dshRemoteWebPort?: number;
   username: string;
   authMode: RemoteAuthMode;
   password?: string;
@@ -243,7 +244,6 @@ export interface AgentRemoteRpcApi {
     id: string,
     options?: { trustNewFingerprint?: boolean },
   ): Promise<PluginStateSnapshot>;
-  allowLocalPortInDshRemote(): Promise<PluginStateSnapshot>;
   listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]>;
   installAcpAdapter(): Promise<PluginStateSnapshot>;
   setSandboxFeatureEnabled(enabled: boolean): Promise<PluginStateSnapshot>;
@@ -267,7 +267,7 @@ export interface DshSettingsService {
     options?: Record<string, unknown>,
   ): DshSettingsScope | void;
   describe?(namespace?: string): unknown;
-  get<T = Record<string, unknown>>(namespace: string): T | undefined | Promise<T | undefined>;
+  get?<T = Record<string, unknown>>(namespace: string): T | undefined | Promise<T | undefined>;
   replace?<T = Record<string, unknown>>(namespace: string, value: T): void | Promise<void>;
   update?<T = Record<string, unknown>>(namespace: string, patch: Partial<T>): void | Promise<void>;
   mutate?<T = Record<string, unknown>>(
@@ -535,6 +535,7 @@ export interface DshSkillsService {
 }
 
 export interface DshPluginContext {
+  inject?(keys: string[], callback: () => () => void): unknown;
   settings?: DshSettingsService;
   configEditor?: DshConfigEditorService;
   credentials?: DshCredentialsService;
@@ -602,13 +603,11 @@ export function readCtxService<T = unknown>(
   return (ctx as Record<string, unknown>)[key] as T | undefined;
 }
 
-export const PLUGIN_ID = "dsh-plugin-agent-remote";
+export const PLUGIN_ID = "dsh-agent-share";
 export const TYPERT_NAMESPACE = "agentRemote";
-export const PLUGIN_SETTINGS_NAMESPACE = "dsh-plugin-agent-remote";
+export const PLUGIN_SETTINGS_NAMESPACE = "dsh-agent-share";
 export const ACP_ADAPTER_NAMESPACE = "dsh-acp-adapter";
 export const ACP_ADAPTER_PACKAGE = "@zaimokuza/dsh-acp-adapter";
-export const DSH_REMOTE_PACKAGE = "ds-harness-remote";
-export const DEFAULT_DSH_REMOTE_WEB_PORT = 3000;
 export const ACP_ENTRY_PREFIX = "ar-";
 export const ACP_AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 export const DEFAULT_RELEASE_BASE_URL =
