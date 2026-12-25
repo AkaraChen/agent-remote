@@ -19,6 +19,7 @@ import {
   type SubagentProvider,
 } from "../src/index.ts";
 import { LocalServerManager } from "../src/host/local-server.ts";
+import { PluginStateSnapshotSchema } from "../src/typert/contract.ts";
 
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
 const COMPILED_BIN = path.resolve(
@@ -373,6 +374,9 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       expect(registeredTypertManifests).toHaveLength(1);
 
       const snap = await plugin.rpc.getState();
+      const parsedSnap = PluginStateSnapshotSchema.parse(snap);
+      expect(typeof parsedSnap.hostname).toBe("string");
+      expect(parsedSnap.hostname!.length).toBeGreaterThan(0);
       expect(snap.acpAdapterInstalled).toBe(true);
       expect(snap.binary.state).toBe("ready");
       expect(snap.localServer.status).toBe("running");
@@ -508,8 +512,13 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     });
 
     try {
-      // With exposeLocalRuntime: false, rpc.getSessionSandbox("s1") must still auto-probe
-      // via `agent-remote probe` and detect the real host sandbox backend (bubblewrap on Linux).
+      // With enabled: false & exposeLocalRuntime: false, init() still auto-probes local agents
+      // via `agents --json` when binary is ready (excluding `dsh`) and populates sandboxCapabilities.
+      const initSnap = PluginStateSnapshotSchema.parse(await plugin.rpc.getState());
+      expect(initSnap.hostname).toBeTruthy();
+      expect(initSnap.localServer.agents.some((a) => a.id === "dsh")).toBe(false);
+      expect(plugin.localServerManager.hasProbedSandboxCapabilities()).toBe(true);
+
       const sandboxState = await plugin.rpc.getSessionSandbox("s1");
       expect(sandboxState.canEnforceNoneNetwork).toBe(true);
       expect(sandboxState.backend).toBe(

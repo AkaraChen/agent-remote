@@ -481,14 +481,23 @@ export class LocalServerManager {
     }
   }
 
-  async probeLocalAgents(): Promise<LocalAgentsProbeOutput> {
-    const binaryPath = await this.ensureBinary();
+  async probeLocalAgents(
+    binaryPathOverride?: string,
+  ): Promise<LocalAgentsProbeOutput> {
+    const binaryPath = binaryPathOverride ?? (await this.ensureBinary());
     const result = await execBinaryJson<LocalAgentsProbeOutput>(binaryPath, ["agents", "--json"], {
       timeoutMs: 15_000,
     });
-    const installedAgents = (result.agents ?? []).filter(
-      (a) => a.installed !== false && a.id !== "dsh",
-    );
+    const installedAgents: ProbedAgentInfo[] = (result.agents ?? [])
+      .filter((a) => a.installed !== false && a.id !== "dsh")
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        ...(a.installed !== undefined ? { installed: a.installed } : {}),
+        via: a.via ?? null,
+        version: a.version ?? null,
+        agentPlacement: [...(a.agentPlacement ?? [])],
+      }));
     const sandboxCaps: SandboxCapabilitiesSummary = {
       canEnforceNoneNetwork: Boolean(result.sandbox?.canEnforceNoneNetwork),
       canEnforcePublicOnlyNetwork: Boolean(result.sandbox?.canEnforcePublicOnlyNetwork),

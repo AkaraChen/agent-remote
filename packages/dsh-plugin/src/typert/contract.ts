@@ -182,6 +182,7 @@ export const PluginSettingsStateSchema = z.strictObject({
 });
 
 export const PluginStateSnapshotSchema = z.strictObject({
+  hostname: z.string().optional(),
   settings: PluginSettingsStateSchema,
   binary: BinaryStatusSchema,
   localServer: LocalServerStateSchema,

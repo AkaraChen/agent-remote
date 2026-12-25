@@ -34,6 +34,9 @@
     "collapse": "收起"
   },
   "local": {
+    "badge": "本机",
+    "settings": "设置",
+    "modalTitle": "本机设置",
     "gatewayTitle": "共享本机",
     "runtimeTitle": "本机 Agent",
     "enabled": "共享本机",
@@ -68,7 +71,7 @@
     }
   },
   "remote": {
-    "title": "远端服务器",
+    "title": "服务器",
     "add": "添加服务器",
     "edit": "编辑",
     "delete": "删除",

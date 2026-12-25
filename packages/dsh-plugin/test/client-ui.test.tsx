@@ -764,6 +764,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(loadedModule!.inject).toEqual(["remote", "slots", "locale"]);
 
       const { namespace, calls } = createMockTypertRemoteNamespace({
+        hostname: "67010581079e",
         settings: {
           binaryPath: "/opt/agent-remote",
           binaryVersion: "0.1.0",
@@ -1135,47 +1136,81 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeNull();
       expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
 
-      // 3. Dynamic locale switch ("zh" -> "en")
+      // 3. Unified Servers section in zh -> dynamic locale switch ("zh" -> "en")
+      expect(
+        container!.querySelector('[data-testid="servers-section"] h2')?.textContent,
+      ).toBe("服务器");
+      expect(
+        container!.querySelector(
+          '[data-testid="local-server-row"] [data-dsh-primitive="Tag"][data-tone="info"]',
+        )?.textContent,
+      ).toBe("本机");
+
       await act(async () => {
         activeLocale = "en";
         for (const fn of localeSubscribers) fn();
       });
       expect(
-        container!.querySelector('[data-testid="remote-servers-section"] h2')?.textContent,
-      ).toBe("Remote Servers");
+        container!.querySelector('[data-testid="servers-section"] h2')?.textContent,
+      ).toBe("Servers");
+      expect(
+        container!.querySelector(
+          '[data-testid="local-server-row"] [data-dsh-primitive="Tag"][data-tone="info"]',
+        )?.textContent,
+      ).toBe("Local");
 
-      // 4. Flat layout verification: zero card-in-card containers on sections, remote rows, and details
-      const remoteSection = container!.querySelector(
-        '[data-testid="remote-servers-section"]',
+      // 4. Flat layout verification: single unified servers-section, local row pinned first, zero card-in-card containers
+      expect(container!.querySelector('[data-testid="remote-servers-section"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-gateway-card"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-runtime-card"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
+
+      const serversSection = container!.querySelector(
+        '[data-testid="servers-section"]',
       ) as HTMLElement;
-      const localSection = container!.querySelector(
-        '[data-testid="local-gateway-card"]',
+      const localRow = container!.querySelector(
+        '[data-testid="local-server-row"]',
       ) as HTMLElement;
       const remoteRow = container!.querySelector(
         '[data-testid="remote-card-gpu-1"]',
       ) as HTMLElement;
-      expect(remoteSection.style.border).toBe("");
-      expect(remoteSection.style.background).toBe("");
-      expect(remoteSection.style.borderRadius).toBe("");
-      expect(localSection.style.border).toBe("");
-      expect(localSection.style.background).toBe("");
-      expect(localSection.style.borderRadius).toBe("");
+      expect(serversSection.style.border).toBe("");
+      expect(serversSection.style.background).toBe("");
+      expect(serversSection.style.borderRadius).toBe("");
+      expect(localRow.style.borderTop).toContain("--dsw-alias-border-l2");
+      expect(localRow.style.borderBottom).toBe("");
+      expect(localRow.style.borderLeft).toBe("");
+      expect(localRow.style.borderRight).toBe("");
+      expect(localRow.style.background).toBe("");
+      expect(localRow.style.borderRadius).toBe("");
       expect(remoteRow.style.borderTop).toContain("--dsw-alias-border-l2");
       expect(remoteRow.style.borderBottom).toBe("");
       expect(remoteRow.style.borderLeft).toBe("");
       expect(remoteRow.style.borderRight).toBe("");
       expect(remoteRow.style.background).toBe("");
       expect(remoteRow.style.borderRadius).toBe("");
+      // Local row precedes remote row inside servers-section
+      expect(
+        Boolean(localRow.compareDocumentPosition(remoteRow) & 4),
+      ).toBe(true);
 
-      // Standalone "Local Agents" card and expose switch are completely removed
-      expect(container!.querySelector('[data-testid="local-runtime-card"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeNull();
+      // Container 12-char hex hostname falls back cleanly to "localhost"
+      expect(
+        container!.querySelector('[data-testid="local-host-name"]')?.textContent,
+      ).toBe("localhost");
 
-      // Local Shared Gateway: collapsed when OFF; when ON running, ports editor collapsed by default
-      expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
+      // Disabled local row hides address summary & copy button, but still displays local agent tags
+      expect(container!.querySelector('[data-testid="local-address-summary"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+      const localAgentTag = container!.querySelector(
+        '[data-testid="local-agent-badges"] [data-dsh-primitive="Tag"]',
+      );
+      expect(localAgentTag?.getAttribute("data-tone")).toBe("neutral");
+      expect(localAgentTag?.textContent).toBe("Claude Code");
 
+      // Toggle local shared gateway ON -> address summary & copy share link appear on row 1
       const localSwitch = container!.querySelector(
         '[data-testid="local-enabled-switch"] button[role="switch"]',
       ) as HTMLButtonElement;
@@ -1185,40 +1220,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         localSwitch.click();
       });
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
-      const localDetails = container!.querySelector(
-        '[data-testid="local-gateway-details"]',
-      ) as HTMLElement;
-      expect(localDetails).toBeTruthy();
-      expect(localDetails.style.borderTop).toContain("--dsw-alias-border-l2");
-      expect(localDetails.style.borderBottom).toBe("");
-      expect(localDetails.style.borderLeft).toBe("");
-      expect(localDetails.style.borderRight).toBe("");
-      expect(localDetails.style.background).toBe("");
-      expect(localDetails.style.borderRadius).toBe("");
-      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
       expect(
-        container!.querySelector('[data-testid="local-ports-summary"]')?.textContent,
-      ).toContain("127.0.0.1 · SSH 2222 · Web 3000");
-      // Ports editor is collapsed by default when running
-      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
-
-      // Local agent tags render directly under Share This Device with tone="neutral" + Refresh button
-      const localAgentTag = container!.querySelector(
-        '[data-testid="local-agent-badges"] [data-dsh-primitive="Tag"]',
-      );
-      expect(localAgentTag?.getAttribute("data-tone")).toBe("neutral");
-      expect(localAgentTag?.textContent).toBe("Claude Code");
-      expect(container!.querySelector('[data-testid="local-sandbox-switch"]')).toBeNull();
-      expect(container!.querySelector("#ar-local-tools-sandbox")).toBeNull();
-
-      const refreshLocalAgentsBtn = container!.querySelector(
-        '[data-testid="local-refresh-agents-btn"]',
-      ) as HTMLButtonElement;
-      expect(refreshLocalAgentsBtn).toBeTruthy();
-      await act(async () => {
-        refreshLocalAgentsBtn.click();
-      });
-      expect(calls).toContain("probeLocalAgents");
+        container!.querySelector('[data-testid="local-address-summary"]')?.textContent,
+      ).toBe("127.0.0.1:2222");
 
       // Copy share link button works immediately on running gateway
       const copyShareBtn = container!.querySelector(
@@ -1232,14 +1236,42 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         "agent-remote://admin@127.0.0.1:2222?fp=SHA256%3Alocalgatewayfp",
       );
 
-      // Click Edit to expand ports editor -> reveals IP select (with Tailscale & LAN) and port inputs
-      const editPortsBtn = container!.querySelector(
-        '[data-testid="local-edit-ports-toggle"]',
+      // Click Settings button on local row -> opens native Modal (`LocalServerModal`)
+      const localSettingsBtn = container!.querySelector(
+        '[data-testid="local-settings-btn"]',
       ) as HTMLButtonElement;
+      expect(localSettingsBtn).toBeTruthy();
       await act(async () => {
-        editPortsBtn.click();
+        localSettingsBtn.click();
       });
-      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
+      expect(
+        container!.querySelector('[data-testid="local-initial-password-box"]'),
+      ).toBeTruthy();
+
+      const refreshLocalAgentsBtn = container!.querySelector(
+        '[data-testid="local-refresh-agents-btn"]',
+      ) as HTMLButtonElement;
+      expect(refreshLocalAgentsBtn).toBeTruthy();
+      await act(async () => {
+        refreshLocalAgentsBtn.click();
+      });
+      expect(calls).toContain("probeLocalAgents");
+
+      // Host one-click allowLocalPortInDshRemote button inside local settings modal
+      const allowPortBtn = container!.querySelector(
+        '[data-testid="dsh-remote-allow-port-btn"]',
+      ) as HTMLButtonElement;
+      expect(allowPortBtn).toBeTruthy();
+      await act(async () => {
+        allowPortBtn.click();
+      });
+      expect(calls).toContain("allowLocalPortInDshRemote");
+      expect(
+        container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
+      ).toBeTruthy();
+
       const ipSelect = container!.querySelector(
         '[data-testid="local-ip-select"]',
       ) as HTMLSelectElement;
@@ -1263,21 +1295,95 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(calls).toContain(
         'updateLocalServer:{"baseIp":"127.0.0.1","sshPort":2222,"webPort":3100}',
       );
-      // Saving automatically collapses ports editor
-      expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
+      // Saving closes local settings modal
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
 
-      // Host one-click allowLocalPortInDshRemote button inside expanded gateway card
-      const allowPortBtn = container!.querySelector(
-        '[data-testid="dsh-remote-allow-port-btn"]',
-      ) as HTMLButtonElement;
-      expect(allowPortBtn).toBeTruthy();
+      // Re-open local settings modal, modify draft, cancel -> does not pollute next open
       await act(async () => {
-        allowPortBtn.click();
+        localSettingsBtn.click();
       });
-      expect(calls).toContain("allowLocalPortInDshRemote");
+      const sshPortInput = container!.querySelector(
+        '[data-testid="local-ssh-port-input"]',
+      ) as HTMLInputElement;
+      expect(sshPortInput.value).toBe("2222");
+      await act(async () => {
+        setInputValue(sshPortInput, "2299");
+      });
+      const localCancelBtn = container!.querySelector(
+        '[data-testid="local-modal-cancel"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        localCancelBtn.click();
+      });
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+      await act(async () => {
+        localSettingsBtn.click();
+      });
       expect(
-        container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
-      ).toBeTruthy();
+        (
+          container!.querySelector(
+            '[data-testid="local-ssh-port-input"]',
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("2222");
+      await act(async () => {
+        domWindow!.dispatchEvent(
+          new domWindow!.KeyboardEvent("keydown", { key: "Escape" }),
+        );
+      });
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+
+      // Switch bind IP to 0.0.0.0 -> share-target-select appears in modal and drives main-row copy-share-link-btn
+      await act(async () => {
+        localSettingsBtn.click();
+      });
+      const ipSelectForAny = container!.querySelector(
+        '[data-testid="local-ip-select"]',
+      ) as HTMLSelectElement;
+      await act(async () => {
+        ipSelectForAny.value = "0.0.0.0";
+        ipSelectForAny.dispatchEvent(
+          new domWindow!.Event("change", { bubbles: true }) as unknown as Event,
+        );
+      });
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="local-apply-ports-btn"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+      await act(async () => {
+        localSettingsBtn.click();
+      });
+      const shareTargetSelect = container!.querySelector(
+        '[data-testid="share-target-select"]',
+      ) as HTMLSelectElement;
+      expect(shareTargetSelect).toBeTruthy();
+      await act(async () => {
+        shareTargetSelect.value = "192.168.1.88";
+        shareTargetSelect.dispatchEvent(
+          new domWindow!.Event("change", { bubbles: true }) as unknown as Event,
+        );
+      });
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="local-modal-cancel"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="copy-share-link-btn"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+      expect(copiedClipboard.at(-1)).toBe(
+        "agent-remote://admin@192.168.1.88:2222?fp=SHA256%3Alocalgatewayfp",
+      );
 
       // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
@@ -1537,9 +1643,20 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
   it("shows Allow network toggle when canEnforcePublicOnlyNetwork=true, hides P2P transport when unavailable, and filters dsh from local ACP entries", async () => {
     const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
     const { SandboxSidebarPanel } = await import("../src/client/sandbox-sidebar.tsx");
-    const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
+    const { AgentRemoteSettingsPage, formatLocalHostname } = await import(
+      "../src/client/settings-page.tsx"
+    );
     const { buildManagedAcpEntries } = await import("../src/host/acp-sync.ts");
     const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+
+    expect(formatLocalHostname("67010581079e")).toBe("localhost");
+    expect(formatLocalHostname("67010581079eabcdef1234567890abcdef")).toBe("localhost");
+    expect(formatLocalHostname("My-MacBook.local")).toBe("My-MacBook");
+    expect(formatLocalHostname("  studio.local  ")).toBe("studio");
+    expect(formatLocalHostname("")).toBe("localhost");
+    expect(formatLocalHostname(null)).toBe("localhost");
+    expect(formatLocalHostname("LOCALHOST.local")).toBe("localhost");
+    expect(formatLocalHostname("prod-gpu-01")).toBe("prod-gpu-01");
 
     expect(DEFAULT_LOCAL_SERVER_CONFIG.preferSandboxPlacement).toBe(true);
 
@@ -1597,6 +1714,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     const mockApi: AgentRemoteRpcApi = {
       async getState() {
         return {
+          hostname: "dev-mac.local",
           settings: {
             localServer: { ...DEFAULT_LOCAL_SERVER_CONFIG, enabled: false, exposeLocalRuntime: false },
             remoteServers: [],
@@ -1712,6 +1830,12 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
 
     // Binary ready + no custom binaryPath -> completely hidden
     expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeNull();
+    // Unified servers list: .local stripped from hostname, no empty placeholder, no empty agent placeholder
+    expect(
+      container!.querySelector('[data-testid="local-host-name"]')?.textContent,
+    ).toBe("dev-mac");
+    expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="local-agent-badges"]')).toBeNull();
 
     // Open add server modal with dshRemoteClient.available=false -> no transport SegmentedControl
     const addBtn = container!.querySelector(
