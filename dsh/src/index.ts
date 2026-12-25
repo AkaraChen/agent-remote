@@ -32,7 +32,6 @@ import {
 } from "./host/port-scanner.ts";
 import {
   DshRemoteP2pBridgeManager,
-  allowLocalPortInDshRemoteConfig,
   findDshRemoteConfigEntry,
   getDshRemoteClientStatus,
   getDshRemoteHostStatus,
@@ -121,7 +120,6 @@ export {
   TYPERT,
   TYPERT_INVOCATIONS,
   TYPERT_REMOTE,
-  allowLocalPortInDshRemoteConfig,
   buildDirectShareUri,
   buildManagedAcpEntries,
   buildP2pShareUri,
@@ -499,11 +497,6 @@ export async function createAgentRemotePlugin(
       return getSnapshot();
     },
 
-    async allowLocalPortInDshRemote() {
-      const webPort = localServerManager.getConfig().webPort;
-      await allowLocalPortInDshRemoteConfig(ctx, webPort);
-      return getSnapshot();
-    },
 
     async listDshRemoteDevices() {
       return await listDshRemoteDevices(ctx);
@@ -694,7 +687,7 @@ export async function createAgentRemotePlugin(
         }
       } catch (err) {
         ctx.logger?.warn?.(
-          `[dsh-plugin-agent-remote] Startup binary/local init warning: ${err instanceof Error ? err.message : String(err)}`,
+          `[dsh-agent-share] Startup binary/local init warning: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }

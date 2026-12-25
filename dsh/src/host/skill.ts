@@ -35,9 +35,9 @@ const SKILL_INVOCATION = {
 } as const;
 
 const FALLBACK_SKILL_CONTENT = [
-  "# Agent Remote (`/agent-remote`)",
+  "# Agent Share (`/agent-remote`)",
   "",
-  "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway or P2P loopback port, and import passwordless `agent-remote://` share URIs.",
+  "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway, and import passwordless `agent-remote://` share URIs.",
 ].join("\n");
 
 function resolveBuiltinSkillLocation(): {
@@ -86,7 +86,6 @@ const ManageParamsSchema = z.object({
       "probe_local",
       "probe_remote",
       "toggle_gateway",
-      "allow_p2p_port",
       "import_uri",
     ])
     .describe("Management or diagnostic action to perform"),
@@ -133,7 +132,6 @@ const MANAGE_PARAMETERS_JSON_SCHEMA: Record<string, unknown> = {
         "probe_local",
         "probe_remote",
         "toggle_gateway",
-        "allow_p2p_port",
         "import_uri",
       ],
       description: "Management or diagnostic action to perform",
@@ -267,7 +265,7 @@ export function createAgentRemoteManageTool(
   return {
     name: AGENT_REMOTE_MANAGE_TOOL_NAME,
     description:
-      "Passwordless diagnostic and management tool for agent-remote: query status and Tailscale/NIC IPs, build share URIs, probe local or remote nodes, toggle the local gateway or P2P port, and import passwordless agent-remote:// URIs.",
+      "Passwordless diagnostic and management tool for agent-remote: query status and Tailscale/NIC IPs, build share URIs, probe local or remote nodes, toggle the local gateway, and import passwordless agent-remote:// URIs.",
     host: "independent",
     parameters: MANAGE_PARAMETERS_JSON_SCHEMA,
     output: {
@@ -388,14 +386,6 @@ export function createAgentRemoteManageTool(
             });
           }
 
-          case "allow_p2p_port": {
-            const snap = await rpc.allowLocalPortInDshRemote();
-            return toLosslessJson({
-              text: JSON.stringify(snap.dshRemoteHost, null, 2),
-              data: snap.dshRemoteHost,
-            });
-          }
-
           case "import_uri": {
             if (!input.uri?.trim()) {
               return { text: "uri is required for import_uri.", isError: true };
@@ -440,7 +430,7 @@ export function createAgentRemoteManageTool(
                   imported: created ?? null,
                   note:
                     authMode === "password"
-                      ? "Imported without password. Enter the password in DSH Settings -> Agent Remote -> Edit server."
+                      ? "Imported without password. Enter the password in DSH Settings -> Agent Share -> Edit server."
                       : "Imported with SSH identity path.",
                 },
                 null,

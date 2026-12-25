@@ -1,0 +1,39 @@
+name: Package dsh-agent-share
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd dsh typecheck
+      - run: bun test dsh/test/remote-target.test.ts dsh/test/p2p-loopback-e2e.test.ts
+      - run: npm pack
+        working-directory: dsh
+      - name: Check repository entries and packed plugin
+        run: |
+          git diff --exit-code --stat -- dsh/dist
+          node dsh/scripts/check-package.mjs .
+          tar -xzf dsh/dsh-agent-share-*.tgz -C "$RUNNER_TEMP"
+          node dsh/scripts/check-package.mjs "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-agent-share
+          path: dsh/dsh-agent-share-*.tgz
+          if-no-files-found: error

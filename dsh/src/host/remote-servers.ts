@@ -274,6 +274,7 @@ export class RemoteServersManager {
     if (this.resolveCardHost) {
       return await this.resolveCardHost(card, options);
     }
+    if (card.transport === "dsh-remote-p2p") return undefined;
     return formatRemoteHostAddress(card.host, card.port);
   }
 

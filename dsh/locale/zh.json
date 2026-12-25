@@ -1,10 +1,10 @@
 {
   "meta": {
-    "title": "Agent Remote",
+    "title": "Agent Share",
     "description": "连接远端服务器的 Agent，或将本机 Agent 共享给其他设备。"
   },
   "nav": {
-    "title": "Agent Remote"
+    "title": "Agent Share"
   },
   "banner": {
     "acpAdapterMissingTitle": "未检测到 @zaimokuza/dsh-acp-adapter",
@@ -73,7 +73,7 @@
     "refreshAgents": "刷新",
     "dshRemoteTitle": "P2P 打洞",
     "dshRemotePortAllowed": "P2P 已放行",
-    "dshRemoteAllowPort": "放行 P2P 端口",
+    "dshRemoteAllowPort": "请在本机 ds-harness-remote 设置中授权此 Web 端口",
     "status": {
       "stopped": "已停止",
       "starting": "启动中",

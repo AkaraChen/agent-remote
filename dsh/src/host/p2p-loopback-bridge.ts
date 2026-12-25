@@ -10,7 +10,6 @@ import {
   type DshRemoteClientStatus,
   type DshRemoteDeviceInfo,
   type DshRemoteHostStatus,
-  type DshSettingsService,
   type RemoteServerCard,
 } from "../shared/types.ts";
 
@@ -51,23 +50,17 @@ export interface DshRemoteHandleLike {
     deviceId?: string;
     name?: string;
   };
+  features?: { dshWebService?: boolean };
   client: DshRemoteRpcClientLike;
 }
 
 export interface DshHarnessRemoteHostServiceLike {
-  setLoopbackPorts?(ports: readonly number[]): void;
   getLoopbackPorts?(): readonly number[];
   loopbackPorts?: readonly number[];
 }
 
 export interface DshHarnessRemoteClientServiceLike {
   devices?(signal?: AbortSignal): Promise<Array<Record<string, unknown>>>;
-  activeRemote?(): DshRemoteHandleLike | undefined;
-  acquireBorrowRemote?(
-    hostId: string,
-    signal: AbortSignal,
-  ): Promise<DshRemoteHandleLike>;
-  releaseBorrowRemote?(remote: DshRemoteHandleLike): void;
   withToolRemote?<T>(
     targetDeviceId: string,
     signal: AbortSignal,
@@ -80,6 +73,29 @@ export interface DshHarnessRemoteClientServiceLike {
     targetDeviceId: string,
     signal: AbortSignal,
   ): Promise<{ ports: number[] }>;
+}
+
+// Remote 0.6.x exposes this scoped operation at runtime, but it is private
+// in its TypeScript API. Never substitute activeRemote or model-share leases:
+// those paths omit the tool authorization and session lifetime checks.
+export async function withTargetRemote(
+  client: DshHarnessRemoteClientServiceLike,
+  deviceId: string,
+  signal: AbortSignal,
+  run: (remote: DshRemoteHandleLike, signal: AbortSignal) => Promise<void>,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (!deviceId.trim() || typeof client.withToolRemote !== "function") {
+    throw new Error("A compatible ds-harness-remote client is required");
+  }
+  await client.withToolRemote(deviceId, signal, async (remote, lifetime) => {
+    if (remote?.target?.deviceId !== deviceId || remote.features?.dshWebService === false) {
+      throw new Error("Remote device mismatch or Web service unavailable");
+    }
+    const combined = AbortSignal.any([signal, lifetime]);
+    combined.throwIfAborted();
+    await run(remote, combined);
+  });
 }
 
 function isDshRemoteEntry(entry: CordisEntryLike): boolean {
@@ -158,79 +174,6 @@ export function getDshRemoteHostStatus(
   };
 }
 
-/**
- * Idempotently adds `localWebPort` (1024..65535) to `ds-harness-remote`'s
- * `loopback.ports` config via `ctx.configEditor.edit(...)`, hot-updates the
- * in-memory `HostPluginRuntime` via `dsHarnessRemote.setLoopbackPorts(nextPorts)`,
- * and triggers `ctx.settings?.describe?.()`.
- */
-export async function allowLocalPortInDshRemoteConfig(
-  ctx: DshPluginContext,
-  localWebPort: number,
-): Promise<boolean> {
-  if (
-    !Number.isInteger(localWebPort) ||
-    localWebPort < LOOPBACK_PORT_MIN ||
-    localWebPort > LOOPBACK_PORT_MAX
-  ) {
-    throw new Error(
-      `Loopback port must be an integer between ${LOOPBACK_PORT_MIN} and ${LOOPBACK_PORT_MAX} (got ${localWebPort})`,
-    );
-  }
-
-  const configEditor = readCtxService<DshConfigEditorService>(ctx, "configEditor");
-  const entry = findDshRemoteConfigEntry(ctx);
-  if (!configEditor || !entry) {
-    throw new Error(
-      "ds-harness-remote plugin config entry was not found; install ds-harness-remote first.",
-    );
-  }
-
-  let updatedPorts: number[] = [localWebPort];
-
-  await configEditor.edit<Record<string, unknown>>(entry, (current) => {
-    const base = current && typeof current === "object" ? { ...current } : {};
-    const existingLoopback =
-      base.loopback && typeof base.loopback === "object"
-        ? { ...(base.loopback as Record<string, unknown>) }
-        : {};
-    const existingPorts = filterValidLoopbackPorts(existingLoopback.ports);
-
-    const nextPorts = existingPorts.includes(localWebPort)
-      ? existingPorts
-      : [...existingPorts, localWebPort];
-    updatedPorts = nextPorts;
-
-    return {
-      ...base,
-      loopback: {
-        ...existingLoopback,
-        ports: nextPorts,
-      },
-    };
-  });
-
-  // Immediately hot-update in-memory HostPluginRuntime & active LoopbackHost instances
-  const hostSvc = readCtxService<DshHarnessRemoteHostServiceLike>(
-    ctx,
-    "dsHarnessRemote",
-  );
-  try {
-    hostSvc?.setLoopbackPorts?.(updatedPorts);
-  } catch {
-    // Best effort live runtime update
-  }
-
-  const settingsSvc = readCtxService<DshSettingsService>(ctx, "settings");
-  try {
-    settingsSvc?.describe?.();
-  } catch {
-    // Best effort live settings broadcast
-  }
-
-  return true;
-}
-
 export function getDshRemoteClientService(
   ctx: DshPluginContext,
 ): DshHarnessRemoteClientServiceLike | undefined {
@@ -244,7 +187,7 @@ export function getDshRemoteClientStatus(
   ctx: DshPluginContext,
 ): DshRemoteClientStatus {
   return {
-    available: getDshRemoteClientService(ctx) !== undefined,
+    available: typeof getDshRemoteClientService(ctx)?.withToolRemote === "function",
   };
 }
 
@@ -342,9 +285,7 @@ export async function listDshRemoteDevices(
     })
     .filter((d): d is DshRemoteDeviceInfo => d !== null);
 
-  const canDescribeWithToolRemote = typeof client.withToolRemote === "function";
-  const canDiscoverServices = typeof client.discoverToolWebServices === "function";
-  if (!canDescribeWithToolRemote && !canDiscoverServices) {
+  if (typeof client.discoverToolWebServices !== "function") {
     return normalized;
   }
 
@@ -355,19 +296,7 @@ export async function listDshRemoteDevices(
       const timer = setTimeout(() => controller.abort(), discoverTimeoutMs);
       timer.unref?.();
       try {
-        const probePromise = canDescribeWithToolRemote
-          ? client.withToolRemote!(
-              device.id,
-              controller.signal,
-              (remote, activeSignal) =>
-                remote.client.rpc<LoopbackDescribeResponse>(
-                  "loopback.call",
-                  { op: "describe" },
-                  activeSignal,
-                ),
-            )
-          : client.discoverToolWebServices!(device.id, controller.signal);
-
+        const probePromise = client.discoverToolWebServices!(device.id, controller.signal);
         const discovered = await Promise.race([
           probePromise,
           new Promise<undefined>((_, reject) => {
@@ -436,6 +365,7 @@ interface ActiveBridgeEntry {
   port: number;
   address: string;
   server: net.Server;
+  connections: Set<Promise<void>>;
   activeSockets: Set<net.Socket>;
   activeAbortControllers: Set<AbortController>;
 }
@@ -447,9 +377,7 @@ interface ActiveBridgeEntry {
  *
  * When `agent-remote connect` or `agent-remote remote-agents` connects to
  * `127.0.0.1:<localBridgePort>`, the bridge lazily acquires a background
- * borrow lease via `dsHarnessRemoteClient` (reusing `activeRemote()` if
- * `active.target?.deviceId === deviceId`, otherwise `acquireBorrowRemote(hostId, signal)` /
- * `releaseBorrowRemote(remote)` with fallback to `withToolRemote(deviceId, signal, query)`)
+ * lease scoped to the requested device via dsHarnessRemoteClient
  * and proxies raw SSH bytes over `remote.client.rpc("loopback.call", payload, signal)`
  * strictly conforming to `ds-harness-remote`'s `.strict()` loopback schema:
  * - `{ op: "ws.open", id, port, path, headers: [], protocols: [] }`
@@ -469,7 +397,22 @@ export class DshRemoteP2pBridgeManager {
     return this.bridges.get(cardId)?.address;
   }
 
-  async ensureBridge(card: RemoteServerCard): Promise<string> {
+  // Serialize listener changes so a pending listen cannot outlive disable/dispose.
+  private pending: Promise<void> = Promise.resolve();
+  private disposed = false;
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(operation);
+    this.pending = result.then(() => {}, () => {});
+    return result;
+  }
+
+  ensureBridge(card: RemoteServerCard): Promise<string> {
+    return this.enqueue(() => this.open(card));
+  }
+
+  private async open(card: RemoteServerCard): Promise<string> {
+    if (this.disposed) throw new Error("P2P bridge disposed");
     const deviceId = card.dshRemoteDeviceId?.trim();
     if (!deviceId) {
       throw new Error(
@@ -478,6 +421,9 @@ export class DshRemoteP2pBridgeManager {
     }
     const webPort = card.dshRemoteWebPort ?? DEFAULT_DSH_REMOTE_WEB_PORT;
 
+    if (!Number.isInteger(webPort) || webPort < LOOPBACK_PORT_MIN || webPort > LOOPBACK_PORT_MAX) {
+      throw new Error("Invalid Remote Web port");
+    }
     const existing = this.bridges.get(card.id);
     if (
       existing &&
@@ -488,7 +434,7 @@ export class DshRemoteP2pBridgeManager {
     }
 
     if (existing) {
-      await this.closeBridge(card.id);
+      await this.close(card.id);
     }
 
     const server = net.createServer();
@@ -515,6 +461,7 @@ export class DshRemoteP2pBridgeManager {
       port: addr.port,
       address,
       server,
+      connections: new Set(),
       activeSockets: new Set(),
       activeAbortControllers: new Set(),
     };
@@ -522,7 +469,9 @@ export class DshRemoteP2pBridgeManager {
     server.on("connection", (socket: net.Socket) => {
       socket.setNoDelay(true);
       entry.activeSockets.add(socket);
-      void this.handleLocalConnection(entry, socket);
+      const connection = this.handleLocalConnection(entry, socket);
+      entry.connections.add(connection);
+      void connection.finally(() => entry.connections.delete(connection));
     });
 
     this.bridges.set(card.id, entry);
@@ -559,19 +508,6 @@ export class DshRemoteP2pBridgeManager {
       }
 
       const handleId = randomUUID();
-      await rpc<LoopbackWsOpenResponse>(
-        "loopback.call",
-        {
-          op: "ws.open",
-          id: handleId,
-          port: entry.webPort,
-          path: P2P_WS_SSH_PATH,
-          headers: [],
-          protocols: [],
-        },
-        activeSignal,
-      );
-
       let sendChain: Promise<void> = Promise.resolve();
       let pendingSends = 0;
       let remoteClosed = false;
@@ -623,11 +559,19 @@ export class DshRemoteP2pBridgeManager {
         abortController.abort();
       };
 
-      socket.on("data", onData);
-      socket.once("end", onEnd);
-      socket.resume();
-
+      const cancel = () => socket.destroy();
+      activeSignal.addEventListener("abort", cancel, { once: true });
       try {
+        await rpc<LoopbackWsOpenResponse>(
+          "loopback.call",
+          { op: "ws.open", id: handleId, port: entry.webPort,
+            path: P2P_WS_SSH_PATH, headers: [], protocols: [] },
+          activeSignal,
+        );
+        activeSignal.throwIfAborted();
+        socket.on("data", onData);
+        socket.once("end", onEnd);
+        socket.resume();
         while (!localClosed && !remoteClosed && !activeSignal.aborted) {
           const readRes = await rpc<LoopbackWsReadResponse>(
             "loopback.call",
@@ -659,10 +603,12 @@ export class DshRemoteP2pBridgeManager {
         // Closed or aborted
       } finally {
         remoteClosed = true;
+        activeSignal.removeEventListener("abort", cancel);
         socket.off("data", onData);
         socket.off("end", onEnd);
+        abortController.abort();
         await sendChain.catch(() => {});
-        await rpc("loopback.call", { op: "close", id: handleId }).catch(() => {});
+        await rpc("loopback.call", { op: "close", id: handleId }, AbortSignal.timeout(2500)).catch(() => {});
       }
     };
 
@@ -672,37 +618,7 @@ export class DshRemoteP2pBridgeManager {
         throw new Error("dsHarnessRemoteClient service is not available");
       }
 
-      const active = client.activeRemote?.();
-      const activeDeviceId = active?.target?.deviceId;
-      if (active && (!activeDeviceId || activeDeviceId === entry.deviceId)) {
-        await runWithRemote(active, abortController.signal);
-      } else if (typeof client.acquireBorrowRemote === "function") {
-        const remote = await client.acquireBorrowRemote(
-          entry.deviceId,
-          abortController.signal,
-        );
-        try {
-          await runWithRemote(remote, abortController.signal);
-        } finally {
-          try {
-            client.releaseBorrowRemote?.(remote);
-          } catch {
-            // Ignore release errors
-          }
-        }
-      } else if (typeof client.withToolRemote === "function") {
-        await client.withToolRemote(
-          entry.deviceId,
-          abortController.signal,
-          (remote, activeSignal) => runWithRemote(remote, activeSignal),
-        );
-      } else if (active) {
-        await runWithRemote(active, abortController.signal);
-      } else {
-        throw new Error(
-          `No active or borrowable ds-harness-remote connection for device "${entry.deviceId}"`,
-        );
-      }
+      await withTargetRemote(client, entry.deviceId, abortController.signal, runWithRemote);
     } catch {
       if (!socket.destroyed) {
         socket.destroy();
@@ -735,7 +651,11 @@ export class DshRemoteP2pBridgeManager {
     }
   }
 
-  async closeBridge(cardId: string): Promise<void> {
+  closeBridge(cardId: string): Promise<void> {
+    return this.enqueue(() => this.close(cardId));
+  }
+
+  private async close(cardId: string): Promise<void> {
     const entry = this.bridges.get(cardId);
     if (!entry) return;
     this.bridges.delete(cardId);
@@ -757,10 +677,11 @@ export class DshRemoteP2pBridgeManager {
     await new Promise<void>((resolve) => {
       entry.server.close(() => resolve());
     });
+    await Promise.allSettled(entry.connections);
   }
 
   async dispose(): Promise<void> {
-    const ids = Array.from(this.bridges.keys());
-    await Promise.all(ids.map((id) => this.closeBridge(id)));
+    this.disposed = true;
+    await this.enqueue(() => Promise.all([...this.bridges.keys()].map(id => this.close(id))));
   }
 }

@@ -279,8 +279,7 @@ function createEchoLargePayloadRuntime(id = "p2p-test-agent"): GatewayRuntime {
  * - `ConnectedRemote = { target: { deviceId, name }, client: { rpc(method, payload, signal) } }`
  * - Zod `.strict()` `LoopbackRequestSchema` on every `loopback.call`
  * - `LOOPBACK_MAX_WS_BYTES = 256 KiB` per `ws.send`, `<= 1 MiB` / `< 256` queue limits
- * - Bare `AbortSignal` parameter checks on `acquireBorrowRemote`, `withToolRemote`, `discoverToolWebServices`, and `client.rpc`
- * - Exact `ConnectedRemote` object reference lease tracking in `releaseBorrowRemote(remote)`
+ * - Bare `AbortSignal` parameter checks on `withToolRemote`, `discoverToolWebServices`, and `client.rpc`
  */
 function createStrictMockDshRemoteClient(params: {
   deviceId: string;
@@ -492,7 +491,7 @@ function createStrictMockDshRemoteClient(params: {
     async devices() {
       return [
         {
-          id: params.deviceId,
+          deviceId: params.deviceId,
           name: params.deviceName,
           online: true,
           platform: "linux",
@@ -511,7 +510,14 @@ function createStrictMockDshRemoteClient(params: {
         throw new Error(`Unknown device ${targetDeviceId}`);
       }
       const remote = createConnectedRemote();
-      return await query(remote, signal);
+      totalAcquires++;
+      activeLeaseSet.add(remote);
+      try {
+        return await query(remote, signal);
+      } finally {
+        activeLeaseSet.delete(remote);
+        totalReleases++;
+      }
     },
     async discoverToolWebServices(targetDeviceId: string, signal: AbortSignal) {
       if (!(signal instanceof AbortSignal)) {
@@ -522,34 +528,9 @@ function createStrictMockDshRemoteClient(params: {
       if (targetDeviceId !== params.deviceId) {
         return { ports: [] };
       }
-      return { ports: [] };
-    },
-    activeRemote() {
-      return undefined;
-    },
-    async acquireBorrowRemote(hostId: string, signal: AbortSignal) {
-      if (!(signal instanceof AbortSignal)) {
-        throw new TypeError(
-          "acquireBorrowRemote 2nd argument must be a bare AbortSignal",
-        );
-      }
-      signal.throwIfAborted();
-      if (hostId !== params.deviceId) {
-        throw new Error(`Unknown device ${hostId}`);
-      }
-      const remote = createConnectedRemote();
-      activeLeaseSet.add(remote);
-      totalAcquires += 1;
-      return remote;
-    },
-    releaseBorrowRemote(remote: DshRemoteHandleLike) {
-      if (!remote || typeof remote !== "object" || !activeLeaseSet.has(remote)) {
-        throw new Error(
-          `releaseBorrowRemote must receive the exact ConnectedRemote object reference (got ${typeof remote})`,
-        );
-      }
-      activeLeaseSet.delete(remote);
-      totalReleases += 1;
+      return createConnectedRemote().client.rpc<{ ports: number[] }>(
+        "loopback.call", { op: "describe" }, signal,
+      );
     },
   };
 
@@ -566,8 +547,8 @@ function createStrictMockDshRemoteClient(params: {
   };
 }
 
-describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (strict upstream contract)", () => {
-  it("hot-updates Host setLoopbackPorts, lists devices via loopback.call describe, spawns bare ACP entry with >300 KiB payload, keeps disabled P2P bridge closed, and cleanly releases borrow leases", async () => {
+describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contract)", () => {
+  it("respects local Host authorization, lists devices via loopback.call describe, spawns bare ACP entry with >300 KiB payload, keeps disabled P2P bridge closed, and cleanly releases leases", async () => {
     const dshHome = createTempDir("dsh-p2p-home-");
     const dbDir = createTempDir("dsh-p2p-db-");
     const dataDir = createTempDir("dsh-p2p-data-");
@@ -646,7 +627,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (strict upstream co
       };
 
       const credentialsStore = new Map<string, string>();
-      let describeSettingsCalls = 0;
+
 
       const ctx: DshPluginContext = {
         dshHome,
@@ -667,6 +648,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (strict upstream co
             return [acpEntry, dshRemoteEntry];
           },
           async edit(entry, updater) {
+            expect(entry).not.toBe(dshRemoteEntry);
             const current = (entry.options.config ?? {}) as Record<string, unknown>;
             entry.options.config = updater(current as never) as Record<string, unknown>;
           },
@@ -676,7 +658,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (strict upstream co
             return undefined;
           },
           describe() {
-            describeSettingsCalls += 1;
+
             return {};
           },
         },
@@ -723,25 +705,12 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (strict upstream co
         });
         expect(initialSnap.dshRemoteClient).toEqual({ available: true });
 
-        // 2. allowLocalPortInDshRemote() writes loopback.ports, hot-updates setLoopbackPorts, and calls settings.describe()
-        const afterAllow = await controller.rpc.allowLocalPortInDshRemote();
-        expect(afterAllow.dshRemoteHost).toEqual({
-          installed: true,
-          loopbackPortAllowed: true,
-        });
-        expect(
-          (dshRemoteEntry.options.config?.loopback as { ports: number[] }).ports,
-        ).toEqual([webPort]);
-        expect(setLoopbackPortsCalls).toEqual([[webPort]]);
-        expect(describeSettingsCalls).toBeGreaterThanOrEqual(1);
+        // Simulate explicit authorization by the user in Remote's local settings.
+        expect("allowLocalPortInDshRemote" in controller.rpc).toBe(false);
+        expect(setLoopbackPortsCalls).toEqual([]);
+        runtimeAllowedPorts = [webPort];
+        expect((await controller.rpc.getState()).dshRemoteHost.loopbackPortAllowed).toBe(true);
 
-        // Idempotent second call
-        await controller.rpc.allowLocalPortInDshRemote();
-        expect(
-          (dshRemoteEntry.options.config?.loopback as { ports: number[] }).ports,
-        ).toEqual([webPort]);
-
-        // 3. listDshRemoteDevices() queries LoopbackHost via withToolRemote + loopback.call({ op: "describe" })
         const devices = await controller.rpc.listDshRemoteDevices();
         expect(devices).toEqual([
           {

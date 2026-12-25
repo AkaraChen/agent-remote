@@ -72,10 +72,12 @@
 ### 在 DeepSeek Harness 中安装
 
 ```sh
-dsh plugin --profile web add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote
+dsh plugin --profile web add @zaimokuza/dsh-acp-adapter github:AkaraChen/agent-share
 # 或桌面端：
-dsh plugin --profile desktop add @zaimokuza/dsh-acp-adapter dsh-plugin-agent-remote
+dsh plugin --profile desktop add @zaimokuza/dsh-acp-adapter github:AkaraChen/agent-share
 ```
+
+插件的本地安装、npm 包和可选的 ds-harness-remote 连接方式见 [dsh-agent-share 使用说明](dsh/README.md)。
 
 插件会自动从 [GitHub Releases](https://github.com/AkaraChen/agent-share/releases) 下载并校验对应的单二进制文件，开箱即用。
 

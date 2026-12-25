@@ -365,13 +365,13 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
       // 2. Built-in /agent-remote skill registered via factory with real SkillCandidate / SkillDefinition
       expect(registeredSkills).toHaveLength(1);
       const skillProvider = registeredSkills[0]!;
-      expect(skillProvider.name).toBe("dsh-plugin-agent-remote");
+      expect(skillProvider.name).toBe("dsh-agent-share");
       const candidates = await skillProvider.list();
       expect(candidates).toHaveLength(1);
       const candidate = candidates[0]!;
       expect(candidate.name).toBe(AGENT_REMOTE_SKILL_NAME);
       expect(candidate.rank).toBe(AGENT_REMOTE_SKILL_RANK);
-      expect(candidate.provider).toBe("dsh-plugin-agent-remote");
+      expect(candidate.provider).toBe("dsh-agent-share");
       expect(candidate.source).toBe("bundled");
       expect(candidate.invocation).toEqual({
         modelInvocable: true,

@@ -339,11 +339,6 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
     PluginStateSnapshotSchema,
   ),
   defineDirectInvocation(
-    "allowLocalPortInDshRemote",
-    [],
-    PluginStateSnapshotSchema,
-  ),
-  defineDirectInvocation(
     "listDshRemoteDevices",
     [],
     z.array(DshRemoteDeviceInfoSchema),

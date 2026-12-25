@@ -943,7 +943,6 @@ function LocalServerModal({
   onClose,
   onSave,
   onRefreshAgents,
-  onAllowP2pPort,
 }: {
   open: boolean;
   mode: "edit" | "first-enable";
@@ -959,7 +958,6 @@ function LocalServerModal({
   onClose: () => void;
   onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
   onRefreshAgents: () => Promise<boolean>;
-  onAllowP2pPort: () => Promise<boolean>;
 }) {
   const localCfg = snapshot.settings.localServer;
   const localServer = snapshot.localServer;
@@ -1309,16 +1307,9 @@ function LocalServerModal({
                 </Tag>
               </span>
             ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="dsh-remote-allow-port-btn"
-                disabled={busy}
-                onClick={() => void onAllowP2pPort()}
-              >
+              <span data-testid="dsh-remote-port-instructions">
                 {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
-              </Button>
+              </span>
             )}
           </div>
         )}
@@ -1935,7 +1926,6 @@ export function AgentRemoteSettingsPage({
           onClose={() => setLocalModalMode(null)}
           onSave={(patch) => runAction(() => api.updateLocalServer(patch))}
           onRefreshAgents={() => runAction(() => api.probeLocalAgents())}
-          onAllowP2pPort={() => runAction(() => api.allowLocalPortInDshRemote())}
         />
       )}
 

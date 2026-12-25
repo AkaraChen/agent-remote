@@ -243,7 +243,6 @@ export interface AgentRemoteRpcApi {
     id: string,
     options?: { trustNewFingerprint?: boolean },
   ): Promise<PluginStateSnapshot>;
-  allowLocalPortInDshRemote(): Promise<PluginStateSnapshot>;
   listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]>;
   installAcpAdapter(): Promise<PluginStateSnapshot>;
   setSandboxFeatureEnabled(enabled: boolean): Promise<PluginStateSnapshot>;
@@ -602,9 +601,9 @@ export function readCtxService<T = unknown>(
   return (ctx as Record<string, unknown>)[key] as T | undefined;
 }
 
-export const PLUGIN_ID = "dsh-plugin-agent-remote";
+export const PLUGIN_ID = "dsh-agent-share";
 export const TYPERT_NAMESPACE = "agentRemote";
-export const PLUGIN_SETTINGS_NAMESPACE = "dsh-plugin-agent-remote";
+export const PLUGIN_SETTINGS_NAMESPACE = "dsh-agent-share";
 export const ACP_ADAPTER_NAMESPACE = "dsh-acp-adapter";
 export const ACP_ADAPTER_PACKAGE = "@zaimokuza/dsh-acp-adapter";
 export const DSH_REMOTE_PACKAGE = "ds-harness-remote";

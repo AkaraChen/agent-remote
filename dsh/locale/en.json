@@ -1,10 +1,10 @@
 {
   "meta": {
-    "title": "Agent Remote",
+    "title": "Agent Share",
     "description": "Connect to remote agents or share local agents with other devices."
   },
   "nav": {
-    "title": "Agent Remote"
+    "title": "Agent Share"
   },
   "banner": {
     "acpAdapterMissingTitle": "@zaimokuza/dsh-acp-adapter is not installed",
@@ -73,7 +73,7 @@
     "refreshAgents": "Refresh",
     "dshRemoteTitle": "P2P Tunnel",
     "dshRemotePortAllowed": "P2P allowed",
-    "dshRemoteAllowPort": "Allow P2P port",
+    "dshRemoteAllowPort": "Allow this Web port in local ds-harness-remote settings",
     "status": {
       "stopped": "Stopped",
       "starting": "Starting",

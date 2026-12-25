@@ -268,9 +268,6 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
     ): Promise<PluginStateSnapshot> {
       return unwrapRemoteResult(await raw.probeRemoteServer(id, options));
     },
-    async allowLocalPortInDshRemote(): Promise<PluginStateSnapshot> {
-      return unwrapRemoteResult(await raw.allowLocalPortInDshRemote());
-    },
     async listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]> {
       return unwrapRemoteResult(await raw.listDshRemoteDevices());
     },
@@ -539,7 +536,7 @@ export async function apply(
       return React.createElement(
         "div",
         { "data-testid": "agent-remote-no-rpc" },
-        "Agent Remote host RPC is unavailable.",
+        "Agent Share host RPC is unavailable.",
       );
     }
 
@@ -701,7 +698,7 @@ export async function apply(
       return React.createElement(
         "div",
         { "data-testid": "sandbox-sidebar-no-rpc" },
-        "Agent Remote host RPC is unavailable.",
+        "Agent Share host RPC is unavailable.",
       );
     }
     return React.createElement(SandboxSidebarPanel, {

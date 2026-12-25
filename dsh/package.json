@@ -1,5 +1,5 @@
 {
-  "name": "dsh-plugin-agent-remote",
+  "name": "dsh-agent-share",
   "version": "0.1.0",
   "private": false,
   "license": "MIT",
@@ -18,7 +18,8 @@
     "./typert": "./dist/typert.host.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
   },
   "files": [
     "dist",

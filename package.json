@@ -1,5 +1,5 @@
 {
-  "name": "agent-share-workspace",
+  "name": "dsh-agent-share",
   "version": "0.1.0",
   "private": true,
   "workspaces": [
@@ -22,5 +22,48 @@
   },
   "overrides": {
     "@types/node": "^22.0.0"
-  }
+  },
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.1"
+  },
+  "icon": "./dsh/icon.svg",
+  "main": "./dsh/dist/index.js",
+  "exports": {
+    ".": "./dsh/dist/index.js",
+    "./client": "./dsh/dist/client.js",
+    "./remote": "./dsh/dist/remote.js",
+    "./typert": "./dsh/dist/typert.host.js",
+    "./locale/*.json": "./dsh/locale/*.json",
+    "./icon": "./dsh/icon.svg",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./dsh/cordis.patch.yml"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  },
+  "files": [
+    "dsh/dist",
+    "dsh/cordis.patch.yml",
+    "dsh/icon.svg",
+    "dsh/locale",
+    "dsh/docs",
+    "dsh/README.md"
+  ]
 }
