@@ -1087,7 +1087,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     expect(fs.readFileSync(skillPath, "utf8").trim().length).toBeGreaterThan(0);
   });
 
-  it("auto-prefers inside placement for remote agents supporting inside and always passes --tools client for session-level ACP switching", async () => {
+  it("auto-prefers inside placement for remote agents supporting inside and always passes --tools client for DSH workspaces", async () => {
     const { buildManagedAcpEntries, resolveRemoteEffectivePlacement } = await import(
       "../src/index.ts"
     );

@@ -121,7 +121,7 @@ export function buildManagedAcpEntries(
           "--agent",
           agent.id,
           "--tools",
-          localConfig.localTools,
+          "client",
           "--placement",
           placement,
           "--data-dir",

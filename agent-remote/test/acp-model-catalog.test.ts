@@ -344,6 +344,7 @@ async function connectAcpClient(
   user: AuthenticatedSshUser,
   dataDir: string,
   extraOpts?: {
+    clientName?: string;
     localMode?: { allowHome?: boolean };
     tools?: "client" | "sandbox";
   },
@@ -379,6 +380,7 @@ async function connectAcpClient(
   await clientConn.agent.request("initialize", {
     protocolVersion: PROTOCOL_VERSION,
     clientCapabilities: {},
+    clientInfo: { name: extraOpts?.clientName ?? "catalog-test", version: "1" },
   });
 
   return {
@@ -1024,6 +1026,33 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
     }
   });
 
+  it("keeps DSH on client tools and rejects workspace switches", async () => {
+    const { dbCtx, user } = createTestDbAndUser();
+    const runtime = createCatalogTestRuntime({
+      id: "catalog-dsh",
+      listModelsResult: { kind: "ok", models: sampleModels },
+      configureMode: "none",
+      recordedOpens: [],
+    });
+    const conn = await connectAcpClient(runtime, dbCtx, user, createTempDir("dsh-data-"), {
+      clientName: "@zaimokuza/dsh-acp-adapter",
+      localMode: {},
+      tools: "client",
+    });
+    try {
+      const created = await conn.clientConn.request("session/new", {
+        cwd: createTempDir("dsh-workspace-"), mcpServers: [],
+      });
+      expect(created.configOptions?.map(o => o.id)).toEqual(["model", "reasoning_effort"]);
+      await expect(conn.clientConn.request("session/set_config_option", {
+        sessionId: created.sessionId, configId: WORKSPACE_TOOLS_CONFIG_ID, value: "sandbox",
+      })).rejects.toThrow("Invalid params");
+    } finally {
+      await conn.close();
+      dbCtx.close();
+    }
+  });
+
   it("exposes workspace_tools configOption even when usableModels is empty, switches client <-> sandbox dynamically, and restores via session/load + migration 0004", async () => {
     // 1. Unit check: buildSessionConfigOptions with empty models still returns workspace_tools when supported
     const emptyWithTools = buildSessionConfigOptions({
@@ -1127,6 +1156,21 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       expect(row?.toolsLocation).toBe("sandbox");
     } finally {
       await conn1.close();
+    }
+
+    // DSH must not resume sandbox context against local files or change the saved session.
+    const dsh = await connectAcpClient(runtime, dbCtx, user, dataDir, {
+      clientName: "dsh-agent-share",
+      localMode: {},
+      tools: "client",
+    });
+    try {
+      await expect(dsh.clientConn.request("session/load", {
+        sessionId, cwd: workspaceDir, mcpServers: [],
+      })).rejects.toThrow("Invalid params");
+      expect(dsh.updates).toHaveLength(0);
+    } finally {
+      await dsh.close();
     }
 
     // Reconnect and session/load -> restores toolsLocation = "sandbox"

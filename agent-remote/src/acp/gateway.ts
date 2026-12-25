@@ -301,7 +301,7 @@ export async function serveAcpOverChannel(
 
   const managedSessions = new Map<string, ActiveManagedSession>();
   let connectionClosed = false;
-  let dshApprovals = false;
+  let isDshClient = false;
 
   const canUseClientTools =
     Boolean(options.localMode) ||
@@ -311,9 +311,17 @@ export async function serveAcpOverChannel(
   const canUseSandboxTools = probeSandboxCapabilities().canEnforceNoneNetwork;
   const supportsWorkspaceToolsSwitch = canUseClientTools && canUseSandboxTools;
   const buildToolsConfig = (currentTools: "client" | "sandbox") => ({
-    supported: supportsWorkspaceToolsSwitch,
+    supported: !isDshClient && supportsWorkspaceToolsSwitch,
     currentTools,
   });
+
+  function requireDshWorkspace(tools: string | null | undefined) {
+    if (isDshClient && (tools ?? options.execCommand.tools) !== "client") {
+      throw RequestError.invalidParams(
+        "DSH uses the local workspace. Start a new local workspace session to continue.",
+      );
+    }
+  }
 
   const revokeToken = (token: string) => {
     if (options.proxyTokenStore) {
@@ -433,7 +441,7 @@ export async function serveAcpOverChannel(
       if (req.readOnly || !isDestructiveWorkspaceTool(req.toolName)) {
         return { allowed: true };
       }
-      if (!dshApprovals && allowedAlwaysTools.has(req.toolName)) {
+      if (!isDshClient && allowedAlwaysTools.has(req.toolName)) {
         return { allowed: true };
       }
       if (req.signal.aborted || connectionClosed) {
@@ -451,7 +459,7 @@ export async function serveAcpOverChannel(
           status: "pending",
           rawInput: req.input,
         },
-        options: buildDefaultPermissionOptions(dshApprovals),
+        options: buildDefaultPermissionOptions(isDshClient),
       });
 
       if (response.outcome.outcome === "cancelled") {
@@ -459,7 +467,7 @@ export async function serveAcpOverChannel(
       }
 
       const selected = response.outcome.optionId;
-      if (!dshApprovals && selected === "allow_always") {
+      if (!isDshClient && selected === "allow_always") {
         allowedAlwaysTools.add(req.toolName);
         return { allowed: true };
       }
@@ -511,7 +519,7 @@ export async function serveAcpOverChannel(
                         ? opt.kind
                         : "allow_once",
                   }))
-                : buildDefaultPermissionOptions(dshApprovals);
+                : buildDefaultPermissionOptions(isDshClient);
 
             const res = await client.request("session/request_permission", {
               sessionId: managed.sessionId,
@@ -536,7 +544,7 @@ export async function serveAcpOverChannel(
                   kind: "option",
                   optionId: matched.optionId,
                 });
-              } else if (!prompt.options.length && (chosen === "allow_once" || (!dshApprovals && chosen === "allow_always"))) {
+              } else if (!prompt.options.length && (chosen === "allow_once" || (!isDshClient && chosen === "allow_always"))) {
                 await oarSession.answerApproval?.(record.id, { kind: "allow_once" });
               } else {
                 await oarSession.answerApproval?.(record.id, {
@@ -1069,7 +1077,7 @@ export async function serveAcpOverChannel(
     .onRequest("initialize", async ({ params }) => {
       // A binary choice lets the DSH adapter forward each decision to native approval.
       const name = params.clientInfo?.name;
-      dshApprovals = name === "@zaimokuza/dsh-acp-adapter" || name === "dsh-agent-share";
+      isDshClient = name === "@zaimokuza/dsh-acp-adapter" || name === "dsh-agent-share";
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
@@ -1091,6 +1099,7 @@ export async function serveAcpOverChannel(
     .onRequest("session/new", async ({ params, client }) => {
       const sessionId = crypto.randomUUID();
       const sessionCwd = params.cwd || options.execCommand.cwd || process.cwd();
+      requireDshWorkspace(options.execCommand.tools);
       const initialTools: "client" | "sandbox" = options.execCommand.tools;
 
       // Validate local workspace cwd BEFORE listModels or DB writes so unsafe
@@ -1150,6 +1159,7 @@ export async function serveAcpOverChannel(
         agentId: options.execCommand.agentId,
       });
       if (!source) throw RequestError.resourceNotFound(params.sessionId);
+      requireDshWorkspace(source.toolsLocation);
       const nativeId = source.nativeSessionId;
       if (!nativeId || managedSessions.get(source.id)?.activeTurnAbort) {
         throw RequestError.invalidParams("Fork requires an idle session with saved native context.");
@@ -1525,6 +1535,7 @@ export async function serveAcpOverChannel(
         throw RequestError.resourceNotFound(params.sessionId);
       }
 
+      requireDshWorkspace(row.toolsLocation);
       const historyUpdates = getAcpSessionEvents(options.db, row.id);
       for (const update of historyUpdates) {
         await client.notify("session/update", {
