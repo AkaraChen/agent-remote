@@ -14,6 +14,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import {
   defineRuntime,
+  UnsupportedOptionError,
   type Event as OarEvent,
   type McpServer,
   type RawEvent,
@@ -99,6 +100,8 @@ async function callHttpMcpTool(
  */
 function createDeterministicTestRuntime(params: {
   id?: string;
+  forkMode?: string;
+  onPrompt?: (input: string) => void;
   onSessionCreated?: (info: {
     sessionId: string;
     options: SessionOptions;
@@ -109,11 +112,13 @@ function createDeterministicTestRuntime(params: {
 
   return defineRuntime({
     id,
+    ...(params.forkMode === "text" ? { refusedSessionOptions: { fork: "unsupported" } } : {}),
     installation: async () => ({
       kind: "available" as const,
       via: "bundled" as const,
     }),
     session: async (_installation, options: SessionOptions): Promise<OarSession> => {
+      if (options.fork && params.forkMode === "late") throw new UnsupportedOptionError("fork", "not advertised");
       const sessionId = (!options.fork && options.resume) || `native_${crypto.randomUUID()}`;
       const state = { aborted: false, disposed: false };
       params.onSessionCreated?.({ sessionId, options, state });
@@ -238,6 +243,7 @@ function createDeterministicTestRuntime(params: {
           state.disposed = true;
         },
         prompt: async (input: string, promptOpts?: { inputId?: string }) => {
+          params.onPrompt?.(input);
           const reqSeq = seq++;
           const resSeq = seq++;
           const requestId = `prompt_${reqSeq}`;
@@ -1112,12 +1118,15 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     }
   });
 
-  it("persists session/list & session/load replay, enforces cross-user isolation, and cleans up fail-fast on disconnect", async () => {
+  it.each(["native", "text", "late"])("persists fork history and enforces isolation (%s)", async (forkMode) => {
+    const textFork = forkMode !== "native";
+    const inputs: string[] = [];
     const createdStates: Array<{ aborted: boolean; disposed: boolean }> = [];
     const opens: Array<{ sessionId: string; options: SessionOptions }> = [];
     let cleanupCount = 0;
 
     const runtime = createDeterministicTestRuntime({
+      forkMode, onPrompt: input => inputs.push(input),
       onSessionCreated: ({ state, sessionId, options }) => {
         opens.push({ sessionId, options });
         createdStates.push(state);
@@ -1171,6 +1180,11 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         prompt: [{ type: "text", text: "Remember this conversation" }],
       });
 
+      // Disconnect before the first child prompt to exercise the persisted history cutoff.
+      const pendingFork = forkMode === "text" ? await c1.agent.request("session/fork", {
+        sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+      }) : undefined;
+
       // Disconnect abruptly and verify fail-fast cleanup
       c1.close();
       await aliceConn1.close();
@@ -1209,9 +1223,11 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
       try {
         await c2.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
         const listRes = await c2.agent.request("session/list", { cwd: clientWorkspace });
-        expect(listRes.sessions.length).toBe(1);
-        expect(listRes.sessions[0]?.sessionId).toBe(aliceSessionId);
-        expect(listRes.sessions[0]?.title).toContain("Remember this conversation");
+        expect(listRes.sessions.length).toBe(pendingFork ? 2 : 1);
+        expect(listRes.sessions.find(row => row.sessionId === aliceSessionId)?.title).toContain("Remember this conversation");
+        if (pendingFork) {
+          expect(listRes.sessions.find(row => row.sessionId === pendingFork.sessionId)?.title).toStartWith("[文本分叉]");
+        }
 
         await c2.agent.request("session/load", {
           sessionId: aliceSessionId,
@@ -1229,13 +1245,17 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         await expect(c2.agent.request("session/fork", {
           sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [], cursorId: "unknown",
         })).rejects.toThrow();
-        const fork = await c2.agent.request("session/fork", {
+        const fork = pendingFork ?? await c2.agent.request("session/fork", {
           sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
         });
         expect(fork.sessionId).not.toBe(aliceSessionId);
-        expect(opens[1]?.options.resume).toBe(opens[0]?.sessionId);
-        expect(opens[1]?.options.fork).toEqual({});
-        expect(opens[1]?.sessionId).not.toBe(opens[0]?.sessionId);
+        if (textFork) {
+          expect(fork._meta?.["agent-share/forkMode"]).toBe("text");
+          expect(opens).toHaveLength(1);
+        } else {
+          expect(opens[1]?.options.resume).toBe(opens[0]?.sessionId);
+          expect(opens[1]?.options.fork).toEqual({});
+        }
         const original = replayed.map((event) => event.update);
         replayed.length = 0;
         await c2.agent.request("session/load", {
@@ -1245,6 +1265,19 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         await c2.agent.request("session/prompt", {
           sessionId: fork.sessionId, prompt: [{ type: "text", text: "child only" }],
         });
+        expect(opens[1]?.sessionId).not.toBe(opens[0]?.sessionId);
+        if (textFork) {
+          expect(opens[1]?.options.resume).toBeUndefined();
+          expect(opens[1]?.options.fork).toBeUndefined();
+          expect(inputs[1]).toContain("ECHO:Remember this conversation");
+          expect(inputs[1]).toEndWith("child only");
+          await c2.agent.request("session/prompt", {
+            sessionId: fork.sessionId, prompt: [{ type: "text", text: "next" }],
+          });
+          expect(inputs[2]).toBe("next");
+        } else {
+          expect(inputs[1]).toBe("child only");
+        }
         replayed.length = 0;
         await c2.agent.request("session/load", {
           sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],

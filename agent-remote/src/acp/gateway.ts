@@ -20,6 +20,7 @@ import {
 import {
   defaultRuntimes,
   installedSessionCapabilities,
+  UnsupportedOptionError,
   type AvailableInstallation,
   type ModelEntry,
   type Runtime,
@@ -73,6 +74,7 @@ import {
   discoverRuntimeModels,
   resolveEffectiveOarModelAndEffort,
 } from "./model-catalog.ts";
+import { forkHistory, withForkHistory } from "./fork-history.ts";
 import {
   appendAcpSessionEvent,
   copyAcpSessionEvents,
@@ -1069,7 +1071,7 @@ export async function serveAcpOverChannel(
     }
   };
 
-  const supportsFork = !installedSessionCapabilities(
+  const supportsNativeFork = !installedSessionCapabilities(
     admission.runtime, admission.installation,
   ).refusedSessionOptions?.fork;
 
@@ -1087,7 +1089,7 @@ export async function serveAcpOverChannel(
           },
           sessionCapabilities: {
             list: {},
-            ...(supportsFork ? { fork: {} } : {}),
+            fork: {},
           },
         },
         agentInfo: {
@@ -1150,8 +1152,8 @@ export async function serveAcpOverChannel(
     .onRequest("session/fork", async ({ params, client }) => {
       // DSH can also request a historical Codex message via metadata.
       const jetbrains = params._meta?.jetbrains as { air?: { fork?: unknown } } | undefined;
-      if (!supportsFork || params.cursorId != null || jetbrains?.air?.fork != null) {
-        throw RequestError.invalidParams("Only whole-session forks on supported runtimes are available.");
+      if (params.cursorId != null || jetbrains?.air?.fork != null) {
+        throw RequestError.invalidParams("Only whole-session forks are available.");
       }
       const source = getUserAcpSession(options.db, {
         sessionId: params.sessionId,
@@ -1161,7 +1163,8 @@ export async function serveAcpOverChannel(
       if (!source) throw RequestError.resourceNotFound(params.sessionId);
       requireDshWorkspace(source.toolsLocation);
       const nativeId = source.nativeSessionId;
-      if (!nativeId || managedSessions.get(source.id)?.activeTurnAbort) {
+      const nativeFork = supportsNativeFork && source.pendingForkSeq === null;
+      if ((nativeFork && !nativeId) || managedSessions.get(source.id)?.activeTurnAbort) {
         throw RequestError.invalidParams("Fork requires an idle session with saved native context.");
       }
       const sessionCwd = params.cwd || source.cwd;
@@ -1183,43 +1186,61 @@ export async function serveAcpOverChannel(
         hasCompletedTurn: true, initialNextSeq,
       });
       try {
-        // Never use resume fallbacks here: they could lose context or modify the parent.
-        const effective = resolveEffectiveOarModelAndEffort({
-          usableModels, selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
-        });
-        const child = await admission.runtime.session(managed.effectiveInstallation, {
-          ...buildOarSessionOptions({
-            cwd: managed.workspaceRoot, runtime: admission.runtime,
-            installation: managed.effectiveInstallation, mcpEndpoint: managed.mcpEndpoint,
-            tokenFileDir: managed.sessionTempDir, env: managed.extraEnv,
-            model: effective.model, effort: effective.effort, resumeNativeSessionId: nativeId,
-          }),
-          fork: {},
-        });
+        let child: OarSession | undefined;
+        if (nativeFork && nativeId) {
+          // Never retry a failed fork as a resume: it would bind the parent to the child.
+          const effective = resolveEffectiveOarModelAndEffort({
+            usableModels, selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
+          });
+          try {
+            child = await admission.runtime.session(managed.effectiveInstallation, {
+              ...buildOarSessionOptions({
+                cwd: managed.workspaceRoot, runtime: admission.runtime,
+                installation: managed.effectiveInstallation, mcpEndpoint: managed.mcpEndpoint,
+                tokenFileDir: managed.sessionTempDir, env: managed.extraEnv,
+                model: effective.model, effort: effective.effort, resumeNativeSessionId: nativeId,
+              }),
+              fork: {},
+            });
+          } catch (error) {
+            // Some ACP agents advertise capabilities only after the subprocess starts.
+            if (!(error instanceof UnsupportedOptionError && error.option === "fork")) throw error;
+          }
+        }
         if (managed.disposed || connectionClosed) {
-          await child.dispose();
+          await child?.dispose();
           throw RequestError.invalidParams("Connection closed during fork.");
         }
-        if (!child.id || child.id === nativeId) {
-          await child.dispose();
-          throw RequestError.invalidParams("Runtime did not create an independent session.");
+        if (child) {
+          if (!child.id || child.id === nativeId) {
+            await child.dispose();
+            throw RequestError.invalidParams("Runtime did not create an independent session.");
+          }
+          managed.oarSession = child;
+          managed.oarDirty = false;
+          attachOarSessionListeners(managed, child, client);
+        } else {
+          // Text forks open lazily like session/new. The stored cutoff survives
+          // reconnects and excludes the child's own prompts on retries.
+          if (!forkHistory(getAcpSessionEvents(options.db, source.id))) {
+            throw RequestError.invalidParams("A text fork requires a saved assistant response.");
+          }
+          managed.hasCompletedTurn = false;
         }
-        managed.oarSession = child;
-        if (getNextSessionEventSeq(options.db, source.id) !== initialNextSeq) {
-          throw RequestError.invalidParams("Could not fork a stable, independent session.");
-        }
-        managed.oarDirty = false;
-        attachOarSessionListeners(managed, child, client);
         options.db.transaction((tx) => {
+          if (getNextSessionEventSeq(tx, source.id) !== initialNextSeq) {
+            throw RequestError.invalidParams("Source changed during fork.");
+          }
           createAcpSession(tx, {
             id: sessionId, userId: source.userId, agentId: source.agentId,
             cwd: sessionCwd, placement: options.execCommand.placement,
-            model: config.selectedModel, effort: config.selectedEffort,
-            toolsLocation: selectedTools, title: source.title, nativeSessionId: child.id,
+            model: config.selectedModel, effort: config.selectedEffort, toolsLocation: selectedTools,
+            nativeSessionId: child?.id, pendingForkSeq: child ? null : initialNextSeq,
+            title: child ? source.title : "[文本分叉] " + (source.title ?? "").replace(/^\[文本分叉\] /, ""),
           });
           copyAcpSessionEvents(tx, source.id, sessionId);
         });
-        return { sessionId, configOptions: config.configOptions };
+        return { sessionId, configOptions: config.configOptions, _meta: { "agent-share/forkMode": child ? "native" : "text" } };
       } catch (error) {
         await disposeManagedSession(managed);
         throw error;
@@ -1445,10 +1466,19 @@ export async function serveAcpOverChannel(
         );
       }
 
+      if (managed.activeTurnAbort) throw RequestError.invalidParams("Session already has an active turn.");
       const promptText = extractPromptText(params.prompt);
       if (!promptText) {
         throw RequestError.invalidParams("Prompt must contain at least one text block.");
       }
+
+      const row = getUserAcpSession(options.db, {
+        sessionId: managed.sessionId, userId: options.user.id, agentId: options.execCommand.agentId,
+      });
+      if (!row) throw RequestError.resourceNotFound(managed.sessionId);
+      const history = row.pendingForkSeq === null ? undefined
+        : forkHistory(getAcpSessionEvents(options.db, row.id, row.pendingForkSeq));
+      if (row.pendingForkSeq !== null && !history) throw RequestError.invalidParams("Fork history is unavailable.");
 
       // Persist user message chunk in acpSessionEvents (not re-sent as agent output,
       // only stored for session/load history replay).
@@ -1472,7 +1502,7 @@ export async function serveAcpOverChannel(
 
       try {
         const liveOarSession = await ensureLiveOarSession(managed, client);
-        const run = await promptAndWait(liveOarSession, promptText, {
+        const run = await promptAndWait(liveOarSession, history ? withForkHistory(history, promptText) : promptText, {
           signal: turnAbort.signal,
         });
 
@@ -1486,6 +1516,7 @@ export async function serveAcpOverChannel(
         });
         updateAcpSession(options.db, managed.sessionId, {
           nativeSessionId: liveOarSession.id,
+          ...(history && run.kind === "ended" && run.outcome.kind === "completed" ? { pendingForkSeq: null } : {}),
           ...(!existingRow?.title ? { title: deriveSessionTitle(promptText) } : {}),
         });
 
@@ -1580,7 +1611,7 @@ export async function serveAcpOverChannel(
           usableModels,
           selectedModel: builtConfig.selectedModel,
           selectedEffort: builtConfig.selectedEffort,
-          hasCompletedTurn: historyUpdates.length > 0,
+          hasCompletedTurn: row.pendingForkSeq === null && historyUpdates.length > 0,
           initialNextSeq: nextSeq,
         });
         configOptions = builtConfig.configOptions;

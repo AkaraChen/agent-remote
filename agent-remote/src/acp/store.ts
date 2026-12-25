@@ -1,5 +1,5 @@
 import type { SessionInfo, SessionUpdate } from "@agentclientprotocol/sdk";
-import { and, asc, desc, eq, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, lt, max, sql } from "drizzle-orm";
 import type { AgentPlacement } from "../contracts/index.ts";
 import { acpSessionEvents, acpSessions, type AppDatabase } from "../db/index.ts";
 
@@ -10,6 +10,7 @@ export interface StoredAcpSessionRow {
   cwd: string;
   title: string | null;
   placement: string;
+  pendingForkSeq: number | null;
   nativeSessionId: string | null;
   model: string | null;
   effort: string | null;
@@ -28,6 +29,7 @@ export function createAcpSession(
     cwd: string;
     placement: AgentPlacement;
     title?: string | null;
+    pendingForkSeq?: number | null;
     nativeSessionId?: string | null;
     model?: string | null;
     effort?: string | null;
@@ -44,6 +46,7 @@ export function createAcpSession(
       placement: input.placement,
       title: input.title ?? null,
       nativeSessionId: input.nativeSessionId ?? null,
+      pendingForkSeq: input.pendingForkSeq ?? null,
       model: input.model ?? null,
       effort: input.effort ?? null,
       toolsLocation: input.toolsLocation ?? null,
@@ -61,6 +64,7 @@ export function createAcpSession(
     title: input.title ?? null,
     placement: input.placement,
     nativeSessionId: input.nativeSessionId ?? null,
+    pendingForkSeq: input.pendingForkSeq ?? null,
     model: input.model ?? null,
     effort: input.effort ?? null,
     toolsLocation: input.toolsLocation ?? null,
@@ -74,6 +78,7 @@ export function updateAcpSession(
   db: AppDatabase,
   sessionId: string,
   patch: {
+    pendingForkSeq?: number | null;
     nativeSessionId?: string | null;
     model?: string | null;
     effort?: string | null;
@@ -84,6 +89,7 @@ export function updateAcpSession(
 ): void {
   db.update(acpSessions)
     .set({
+      ...(patch.pendingForkSeq !== undefined ? { pendingForkSeq: patch.pendingForkSeq } : {}),
       ...(patch.nativeSessionId !== undefined ? { nativeSessionId: patch.nativeSessionId } : {}),
       ...(patch.model !== undefined ? { model: patch.model } : {}),
       ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
@@ -179,11 +185,12 @@ export function getUserAcpSession(
   return row ?? null;
 }
 
-export function getAcpSessionEvents(db: AppDatabase, sessionId: string): SessionUpdate[] {
+export function getAcpSessionEvents(db: AppDatabase, sessionId: string, beforeSeq?: number): SessionUpdate[] {
   const rows = db
     .select()
     .from(acpSessionEvents)
-    .where(eq(acpSessionEvents.sessionId, sessionId))
+    .where(and(eq(acpSessionEvents.sessionId, sessionId),
+      beforeSeq === undefined ? undefined : lt(acpSessionEvents.seq, beforeSeq)))
     .orderBy(asc(acpSessionEvents.seq))
     .all();
 

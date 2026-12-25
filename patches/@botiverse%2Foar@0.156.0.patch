@@ -13,3 +13,166 @@ index 890d80f809aa7925231e9dfae5360f400d82bab0..d843d1c35cecad5544ad17a8c842c6ef
                  ...(server.origin === "serveMcpTools" ? { required: true, startup_timeout_sec: 30 } : {}) }
              : { command: server.command, args: server.args ?? [], ...(server.env === undefined ? {} : { env: server.env }), enabled: true }]));
  }
+diff --git a/dist/runtimes/dsh/bridge.js b/dist/runtimes/dsh/bridge.js
+--- a/dist/runtimes/dsh/bridge.js
++++ b/dist/runtimes/dsh/bridge.js
+@@ -199,6 +199,24 @@
+           ...(config.reasoningEffort === undefined || defaulted ? {} : { reasoningEffort: config.reasoningEffort }) } }) };
+       } finally { await stored.close(); }
+     },
++    async fork(request) {
++      const service = ctx.get("sessionData");
++      requireMethod(service, "open", "reading a fork source");
++      requireMethod(agents, "createFromData", "forking a session");
++      const source = await service.open(request.sourceId, { mode: "read" });
++      requireMethod(source, "fork", "forking a session");
++      const events = source.snapshotEvents();
++      const lastTurn = events.findLast(event => event.type === "turn/start" || event.type === "turn/end");
++      if (source.header.origin === "subagent" || lastTurn?.type !== "turn/end" || source.persistedEventCount < events.length) {
++        throw refusal("busy", "Fork requires a saved, completed top-level turn");
++      }
++      const explicit = request.agentOptions ?? {};
++      const route = await validated(explicit.provider === undefined ? { ...(request.route ?? defaultRoute()), ...explicit } : explicit, explicit);
++      const child = await source.fork(request.sessionId, { at: events.at(-1).seq });
++      const handle = await agents.createFromData(child, { mode: "create", agentOptions: route, setup: (_ctx, agent) => configureSession(agent, request) });
++      if ((explicit.provider !== undefined || explicit.reasoningEffort !== undefined) && typeof handle.agent.model?.select === "function") { handle.agent.model.select(route); }
++      return opened(handle, route);
++    },
+     async resume(request) {
+       requireMethod(agents, "resume", "resuming a session");
+       const explicit = request.agentOptions ?? {};
+diff --git a/dist/runtimes/dsh/index.js b/dist/runtimes/dsh/index.js
+--- a/dist/runtimes/dsh/index.js
++++ b/dist/runtimes/dsh/index.js
+@@ -5,7 +5,7 @@
+ import { semverAtLeast } from "../../shared/semver.js";
+ import { dshInstallation } from "./installation.js";
+ import { dshInstall, dshInstallPlan } from "./install.js";
+-import { dshDirectoryRefusal, dshMaxTokensRefusal, dshRefusedSessionOptions, dshSessionLogUploadRefusal, dshSupportsNativeSessionFile } from "./options.js";
++import { dshForkRefusal, dshDirectoryRefusal, dshMaxTokensRefusal, dshRefusedSessionOptions, dshSessionLogUploadRefusal, dshSupportsNativeSessionFile } from "./options.js";
+ import { DSH_MINIMUM_VERSION } from "./version.js";
+ export const dshRuntime = defineRedactedRuntime({
+     id: "dsh",
+@@ -21,7 +21,7 @@
+             contextUsage: { tokens: true, contextWindow: true },
+             mcpTransports: ["stdio", "http"],
+             stopTask: true,
+-            refusedSessionOptions: { ...dshDirectoryRefusal(version), ...dshSessionLogUploadRefusal(version), ...dshMaxTokensRefusal(version) },
++            refusedSessionOptions: { ...dshForkRefusal(version), ...dshDirectoryRefusal(version), ...dshSessionLogUploadRefusal(version), ...dshMaxTokensRefusal(version) },
+         };
+     }, brand: runtimeBrands.dsh, verifiedPlatforms: verifiedPlatforms.dsh,
+     minVersion: DSH_MINIMUM_VERSION,
+diff --git a/dist/runtimes/dsh/options.js b/dist/runtimes/dsh/options.js
+--- a/dist/runtimes/dsh/options.js
++++ b/dist/runtimes/dsh/options.js
+@@ -2,10 +2,12 @@
+ import { compareSemver, semverAtLeast } from "../../shared/semver.js";
+ import { DSH_MINIMUM_VERSION } from "./version.js";
+ /** Each stays refused until its own native probe. DSH may well have the concept; OAR has not verified its semantics. */
++export function dshForkRefusal(version) {
++    return semverAtLeast(version, "0.3.0-rc.1") ? {} : { fork: "DSH native session forks require 0.3.0-rc.1 or later" };
++}
+ export const dshRefusedSessionOptions = {
+     resumeCwdPageTimeoutMs: "This adapter does not page through sessions to verify the saved directory",
+     modelRequests: "This adapter has no verified capture of the root agent's provider request",
+-    fork: "OAR has not verified a native DSH fork that opens a copy of a saved session under a new id, cut after a chosen turn",
+     launchArgs: "DSH overlays can disable the OAR bridge; arbitrary launch overlays have no verified final-composition check",
+     serviceTier: "DSH has no verified per-session service-tier setting and readback",
+     effortFallback: "This adapter does not support effort fallback; an open requires the requested effort level",
+diff --git a/dist/runtimes/dsh/session.js b/dist/runtimes/dsh/session.js
+--- a/dist/runtimes/dsh/session.js
++++ b/dist/runtimes/dsh/session.js
+@@ -24,7 +24,7 @@
+ import { createBackgroundShellJobTracker, isBackgroundShellJob } from "./jobs.js";
+ import { dshGoalControl } from "./goal.js";
+ import { dshMcpConfigs } from "./mcp.js";
+-import { dshAgentOptions, dshDirectoryRefusal, dshMaxTokensRefusal, dshRefusedSessionOptions, dshSessionLogUploadRefusal, dshSupportsNativeSessionFile } from "./options.js";
++import { dshForkRefusal, dshAgentOptions, dshDirectoryRefusal, dshMaxTokensRefusal, dshRefusedSessionOptions, dshSessionLogUploadRefusal, dshSupportsNativeSessionFile } from "./options.js";
+ import { dshOpenedFrame, foldDsh, initialDshProjection } from "./projection.js";
+ const OPEN_TIMEOUT_MS = 60_000;
+ const DISPOSE_TIMEOUT_MS = 8000;
+@@ -121,7 +121,7 @@
+     ...(images.length === 0 ? {} : { images: images.map(({ data, mediaType }) => ({ data, mediaType })) }),
+ });
+ async function open(command, options, env, credentials, mcpConfigs, supportsSessionFile) {
+-    const sessionId = options.resume ?? randomUUID();
++    const sessionId = options.fork === undefined ? options.resume ?? randomUUID() : randomUUID();
+     const agentOptions = dshAgentOptions(options);
+     const kernel = credentials.kernel(sessionId);
+     const backgroundJobs = createBackgroundShellJobTracker(sessionId);
+@@ -180,8 +180,8 @@
+             opened = await control.request("open", { ...fields, cwd: options.cwd }, OPEN_TIMEOUT_MS);
+         }
+         else {
+-            const route = await savedRoute(control, sessionId, options.cwd);
+-            opened = await control.request("resume", { ...fields, ...(route === undefined ? {} : { route }) }, OPEN_TIMEOUT_MS);
++            const route = await savedRoute(control, options.resume, options.cwd);
++            opened = await control.request(options.fork === undefined ? "resume" : "fork", { ...fields, ...(options.fork === undefined ? {} : { sourceId: options.resume }), ...(route === undefined ? {} : { route }) }, OPEN_TIMEOUT_MS);
+         }
+         refuseUnappliedRoute(opened, agentOptions, options.model);
+         if (opened.sessionId !== sessionId) {
+@@ -309,6 +309,9 @@
+ /** One owned DSH process per session, reached through a private bridge plugin. */
+ export const dshSession = withSessionCredentials(async (installation, options, credentials) => {
+     refuseSessionOptions(dshRefusedSessionOptions, options);
++    if (options.fork !== undefined && (options.resume === undefined || options.fork.through !== undefined)) {
++        throw new UnsupportedOptionError("fork", "DSH requires a saved source and only supports whole-session forks");
++    }
+     checkSessionName(options);
+     // Checked before spawning anything: both refusals name what they refuse.
+     dshAgentOptions(options);
+@@ -319,6 +322,7 @@
+     const env = dshEnvironment(options.env);
+     // A floor refusal names the real version, before anything starts.
+     const version = installation.version ?? await readExecutableVersion(installation.command, 15_000, undefined, env);
++    refuseSessionOptions(dshForkRefusal(version), options);
+     refuseSessionOptions(dshSessionLogUploadRefusal(version), options);
+     refuseSessionOptions(dshMaxTokensRefusal(version), options);
+     const refusal = dshVersionRefusal(version);
+diff --git a/dist/runtimes/pi/open.js b/dist/runtimes/pi/open.js
+--- a/dist/runtimes/pi/open.js
++++ b/dist/runtimes/pi/open.js
+@@ -76,7 +76,6 @@
+ /** Options the in-process SDK cannot honor, refused before anything opens. */
+ export const piRefusedSessionOptions = {
+     resumeCwdPageTimeoutMs: "This adapter does not page through sessions to verify the saved directory",
+-    fork: "OAR has not verified a native Pi fork that opens a copy of a saved session under a new id, cut after a chosen turn",
+     goals: "This runtime interface exposes no structured native goal controls",
+     ephemeral: "This adapter has no verified switch to open an ephemeral session without native persistence",
+     endTurnProcessesOnAbort: "pi has no verified per-turn process ownership: its SDK form runs in the host process and its RPC form was not probed for this",
+@@ -108,6 +107,9 @@
+  */
+ export async function openPiAgentSession(options, rememberKey, project = {}) {
+     refuseSessionOptions(piRefusedSessionOptions, options);
++    if (options.fork !== undefined && (options.resume === undefined || options.fork.through !== undefined)) {
++        throw new UnsupportedOptionError("fork", "Pi requires a saved source and only supports whole-session forks");
++    }
+     const excluded = configurationExclusions(options.userConfiguration);
+     checkSessionName(options);
+     checkPiSystemPrompt(options.systemPrompt);
+@@ -165,9 +167,12 @@
+     // directory is used to create (so a later resume finds the file) and to
+     // look a resumed id up.
+     const sessionDir = piSessionDir(options.cwd, agentDir);
+-    const sessionManager = options.resume === undefined
++    const sourcePath = options.resume === undefined ? undefined
++        : await piFindSessionFile(sdk.SessionManager, options.resume, options.cwd, sessionDir);
++    const sessionManager = sourcePath === undefined
+         ? sdk.SessionManager.create(options.cwd, sessionDir)
+-        : sdk.SessionManager.open(await piFindSessionFile(sdk.SessionManager, options.resume, options.cwd, sessionDir), sessionDir);
++        : options.fork === undefined ? sdk.SessionManager.open(sourcePath, sessionDir)
++        : sdk.SessionManager.forkFrom(sourcePath, options.cwd, sessionDir);
+     // An explicit model wins over the one recorded in a resumed session
+     // (sdk.js createAgentSession precedence, same in the services path); the
+     // recorded one is restored only when none is given.
+diff --git a/dist/runtimes/pi/rpc/open.js b/dist/runtimes/pi/rpc/open.js
+--- a/dist/runtimes/pi/rpc/open.js
++++ b/dist/runtimes/pi/rpc/open.js
+@@ -23,6 +23,7 @@
+ import { ModelConfirmationError } from "../../../contracts/model-confirmation-error.js";
+ export const piRpcRefusedSessionOptions = {
+     ...piRefusedSessionOptions,
++    fork: "Pi RPC cannot fork a saved session. Use the embedded Pi SDK.",
+     userConfiguration: "Pi RPC does not support userConfiguration exclusion; use the in-process SDK for host-only sessions",
+     modelRequests: "Pi runs RPC command-line extensions before user extensions that can replace the provider request",
+     launchArgs: "OAR owns Pi's RPC startup arguments; arbitrary CLI flags are not supported",

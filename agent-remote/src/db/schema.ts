@@ -109,6 +109,7 @@ export const acpSessions = sqliteTable(
     cwd: text("cwd").notNull(),
     title: text("title"),
     placement: text("placement").notNull().default("outside"),
+    pendingForkSeq: integer("pending_fork_seq"),
     nativeSessionId: text("native_session_id"),
     model: text("model"),
     effort: text("effort"),
