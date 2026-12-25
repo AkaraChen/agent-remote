@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentConnection } from "@agentclientprotocol/sdk";
+import type { AgentConnection } from "@agentclientprotocol/sdk/unstable";
 import type { Runtime } from "@botiverse/oar";
 import type { AgentProbeFn } from "../agents/index.ts";
 import type { AgentPlacement } from "../contracts/index.ts";

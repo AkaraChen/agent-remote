@@ -1,5 +1,5 @@
 import type { SessionInfo, SessionUpdate } from "@agentclientprotocol/sdk";
-import { and, asc, desc, eq, max } from "drizzle-orm";
+import { and, asc, desc, eq, max, sql } from "drizzle-orm";
 import type { AgentPlacement } from "../contracts/index.ts";
 import { acpSessionEvents, acpSessions, type AppDatabase } from "../db/index.ts";
 
@@ -196,4 +196,12 @@ export function getAcpSessionEvents(db: AppDatabase, sessionId: string): Session
     }
   }
   return updates;
+}
+
+export function copyAcpSessionEvents(db: AppDatabase, sourceId: string, targetId: string): void {
+  db.run(sql`
+    INSERT INTO ${acpSessionEvents} (session_id, seq, event_json, created_at)
+    SELECT ${targetId}, seq, event_json, created_at
+    FROM ${acpSessionEvents} WHERE session_id = ${sourceId}
+  `);
 }

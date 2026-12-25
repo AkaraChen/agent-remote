@@ -11,7 +11,7 @@ import {
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionNotification,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 import {
   defineRuntime,
   type Event as OarEvent,
@@ -114,7 +114,7 @@ function createDeterministicTestRuntime(params: {
       via: "bundled" as const,
     }),
     session: async (_installation, options: SessionOptions): Promise<OarSession> => {
-      const sessionId = options.resume || `native_${crypto.randomUUID()}`;
+      const sessionId = (!options.fork && options.resume) || `native_${crypto.randomUUID()}`;
       const state = { aborted: false, disposed: false };
       params.onSessionCreated?.({ sessionId, options, state });
 
@@ -790,6 +790,7 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
       expect(init.protocolVersion).toBe(PROTOCOL_VERSION);
       expect(init.agentCapabilities?.loadSession).toBe(true);
       expect(init.agentCapabilities?.sessionCapabilities?.list).toBeDefined();
+      expect(init.agentCapabilities?.sessionCapabilities?.fork).toBeDefined();
 
       const remoteFakeCwd = "/nonexistent/client/macos/Users/alice/my-repo";
       const { sessionId } = await conn.agent.request("session/new", {
@@ -1107,10 +1108,12 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
 
   it("persists session/list & session/load replay, enforces cross-user isolation, and cleans up fail-fast on disconnect", async () => {
     const createdStates: Array<{ aborted: boolean; disposed: boolean }> = [];
+    const opens: Array<{ sessionId: string; options: SessionOptions }> = [];
     let cleanupCount = 0;
 
     const runtime = createDeterministicTestRuntime({
-      onSessionCreated: ({ state }) => {
+      onSessionCreated: ({ state, sessionId, options }) => {
+        opens.push({ sessionId, options });
         createdStates.push(state);
       },
     });
@@ -1216,6 +1219,31 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         if (replayed[1]?.update.sessionUpdate === "agent_message_chunk" && replayed[1].update.content.type === "text") {
           expect(replayed[1].update.content.text).toBe("ECHO:Remember this conversation");
         }
+
+        await expect(c2.agent.request("session/fork", {
+          sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [], cursorId: "unknown",
+        })).rejects.toThrow();
+        const fork = await c2.agent.request("session/fork", {
+          sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+        });
+        expect(fork.sessionId).not.toBe(aliceSessionId);
+        expect(opens[1]?.options.resume).toBe(opens[0]?.sessionId);
+        expect(opens[1]?.options.fork).toEqual({});
+        expect(opens[1]?.sessionId).not.toBe(opens[0]?.sessionId);
+        const original = replayed.map((event) => event.update);
+        replayed.length = 0;
+        await c2.agent.request("session/load", {
+          sessionId: fork.sessionId, cwd: clientWorkspace, mcpServers: [],
+        });
+        expect(replayed.map((event) => event.update)).toEqual(original);
+        await c2.agent.request("session/prompt", {
+          sessionId: fork.sessionId, prompt: [{ type: "text", text: "child only" }],
+        });
+        replayed.length = 0;
+        await c2.agent.request("session/load", {
+          sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+        });
+        expect(replayed.map((event) => event.update)).toEqual(original);
       } finally {
         c2.close();
         await aliceConn2.close();
@@ -1244,6 +1272,11 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         await cOther.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
         const otherList = await cOther.agent.request("session/list", {});
         expect(otherList.sessions).toEqual([]);
+        await expect(
+          cOther.agent.request("session/fork", {
+            sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+          }),
+        ).rejects.toThrow();
         await expect(
           cOther.agent.request("session/load", {
             sessionId: aliceSessionId,
@@ -1281,6 +1314,11 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         const bobList = await cBob.agent.request("session/list", {});
         expect(bobList.sessions).toEqual([]);
 
+        await expect(
+          cBob.agent.request("session/fork", {
+            sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+          }),
+        ).rejects.toThrow();
         await expect(
           cBob.agent.request("session/load", {
             sessionId: aliceSessionId,

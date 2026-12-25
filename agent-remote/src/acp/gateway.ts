@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Readable, Writable, type Duplex } from "node:stream";
+import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import {
   agent as createAcpAgentApp,
   ndJsonStream,
@@ -13,12 +14,12 @@ import {
   type ContentBlock,
   type PermissionOption,
   type SessionConfigSelectOptions,
-  type SessionUpdate,
   type StopReason,
   type ToolKind,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 import {
   defaultRuntimes,
+  installedSessionCapabilities,
   type AvailableInstallation,
   type ModelEntry,
   type Runtime,
@@ -74,6 +75,7 @@ import {
 } from "./model-catalog.ts";
 import {
   appendAcpSessionEvent,
+  copyAcpSessionEvents,
   createAcpSession,
   getAcpSessionEvents,
   getNextSessionEventSeq,
@@ -1057,6 +1059,10 @@ export async function serveAcpOverChannel(
     }
   };
 
+  const supportsFork = !installedSessionCapabilities(
+    admission.runtime, admission.installation,
+  ).refusedSessionOptions?.fork;
+
   const acpApp = createAcpAgentApp({ name: "agent-remote" })
     .onRequest("initialize", async () => {
       return {
@@ -1068,6 +1074,7 @@ export async function serveAcpOverChannel(
           },
           sessionCapabilities: {
             list: {},
+            ...(supportsFork ? { fork: {} } : {}),
           },
         },
         agentInfo: {
@@ -1124,6 +1131,83 @@ export async function serveAcpOverChannel(
       } catch (err) {
         updateAcpSession(options.db, sessionId, { status: "error" });
         throw err;
+      }
+    })
+    .onRequest("session/fork", async ({ params, client }) => {
+      // DSH can also request a historical Codex message via metadata.
+      const jetbrains = params._meta?.jetbrains as { air?: { fork?: unknown } } | undefined;
+      if (!supportsFork || params.cursorId != null || jetbrains?.air?.fork != null) {
+        throw RequestError.invalidParams("Only whole-session forks on supported runtimes are available.");
+      }
+      const source = getUserAcpSession(options.db, {
+        sessionId: params.sessionId,
+        userId: options.user.id,
+        agentId: options.execCommand.agentId,
+      });
+      if (!source) throw RequestError.resourceNotFound(params.sessionId);
+      const nativeId = source.nativeSessionId;
+      if (!nativeId || managedSessions.get(source.id)?.activeTurnAbort) {
+        throw RequestError.invalidParams("Fork requires an idle session with saved native context.");
+      }
+      const sessionCwd = params.cwd || source.cwd;
+      const selectedTools = source.toolsLocation === "client" || source.toolsLocation === "sandbox"
+        ? source.toolsLocation : options.execCommand.tools;
+      if (options.localMode && selectedTools === "client") {
+        validateLocalClientCwd(sessionCwd, selectedTools);
+      }
+      const initialNextSeq = getNextSessionEventSeq(options.db, source.id);
+      const usableModels = await discoverModelsForCwd(sessionCwd, selectedTools);
+      const config = buildSessionConfigOptions({
+        usableModels, preferredModel: source.model, preferredEffort: source.effort,
+        toolsConfig: buildToolsConfig(selectedTools),
+      });
+      const sessionId = crypto.randomUUID();
+      const managed = await prepareManagedSession({
+        sessionId, sessionCwd, selectedTools, client, usableModels,
+        selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
+        hasCompletedTurn: true, initialNextSeq,
+      });
+      try {
+        // Never use resume fallbacks here: they could lose context or modify the parent.
+        const effective = resolveEffectiveOarModelAndEffort({
+          usableModels, selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
+        });
+        const child = await admission.runtime.session(managed.effectiveInstallation, {
+          ...buildOarSessionOptions({
+            cwd: managed.workspaceRoot, runtime: admission.runtime,
+            installation: managed.effectiveInstallation, mcpEndpoint: managed.mcpEndpoint,
+            tokenFileDir: managed.sessionTempDir, env: managed.extraEnv,
+            model: effective.model, effort: effective.effort, resumeNativeSessionId: nativeId,
+          }),
+          fork: {},
+        });
+        if (managed.disposed || connectionClosed) {
+          await child.dispose();
+          throw RequestError.invalidParams("Connection closed during fork.");
+        }
+        if (!child.id || child.id === nativeId) {
+          await child.dispose();
+          throw RequestError.invalidParams("Runtime did not create an independent session.");
+        }
+        managed.oarSession = child;
+        if (getNextSessionEventSeq(options.db, source.id) !== initialNextSeq) {
+          throw RequestError.invalidParams("Could not fork a stable, independent session.");
+        }
+        managed.oarDirty = false;
+        attachOarSessionListeners(managed, child, client);
+        options.db.transaction((tx) => {
+          createAcpSession(tx, {
+            id: sessionId, userId: source.userId, agentId: source.agentId,
+            cwd: sessionCwd, placement: options.execCommand.placement,
+            model: config.selectedModel, effort: config.selectedEffort,
+            toolsLocation: selectedTools, title: source.title, nativeSessionId: child.id,
+          });
+          copyAcpSessionEvents(tx, source.id, sessionId);
+        });
+        return { sessionId, configOptions: config.configOptions };
+      } catch (error) {
+        await disposeManagedSession(managed);
+        throw error;
       }
     })
     .onRequest("session/set_config_option", async ({ params }) => {
