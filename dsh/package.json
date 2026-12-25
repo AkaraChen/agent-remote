@@ -4,7 +4,7 @@
   "private": false,
   "license": "MIT",
   "type": "module",
-  "description": "DSH Agent Share shares local agents, connects to remote agents, and provides a session sandbox for file access and command execution."
+  "description": "DSH Agent Share shares local agents, connects to remote agents, and provides a session sandbox for file access and command execution.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AkaraChen/agent-share.git",
