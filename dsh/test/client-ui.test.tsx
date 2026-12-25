@@ -2728,4 +2728,269 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await cleanup();
     }
   });
+
+  it("SandboxPillSlot uses modelDirectories + remote.llm allowlist and hides on blank acp-* defaults, loading, and non-builtin providers", async () => {
+    const clientMod = await import("../src/client/index.tsx");
+    const sandboxBus = await import("../src/client/sandbox-bus.ts");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+    const { namespace } = createMockTypertRemoteNamespace({
+      hostname: "builtin-test-box",
+      settings: {
+        sandboxFeatureEnabled: true,
+        localServer: { ...DEFAULT_LOCAL_SERVER_CONFIG },
+        remoteServers: [],
+      },
+      binary: {
+        state: "ready",
+        binaryPath: "/opt/agent-remote",
+        version: "0.1.0",
+        source: "cache",
+        downloadedBytes: 100,
+        totalBytes: 100,
+        percent: 100,
+        error: null,
+      },
+      localServer: {
+        status: "stopped",
+        pid: null,
+        webUrl: null,
+        sshAddress: null,
+        sshFingerprint: null,
+        initialAdminPassword: null,
+        error: null,
+        agents: [],
+        sandboxAvailable: true,
+      },
+      acpAdapterInstalled: true,
+      syncedEntryIds: [],
+      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteClient: { available: false },
+      networkInterfaces: [],
+      sandboxCapabilities: {
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: false,
+      },
+    });
+    sandboxBus.emitSandboxFeatureEnabled(true);
+
+    namespace.getSessionSandbox = async (sessionId: string) => ({
+      ok: true,
+      value: {
+        sessionId,
+        enabled: true,
+        networkMode: "none",
+        effectiveNetworkMode: "none",
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: false,
+        publicOnlyUnavailableReason: null,
+        backend: "bubblewrap",
+        workspacePath: "/tmp/ws",
+        workerStatus: "idle",
+        workerError: null,
+        auditEvents: [],
+        updatedAt: new Date().toISOString(),
+      },
+    });
+
+    type DirSnap = {
+      current?: { provider?: string; model?: string } | null;
+      pending?: { provider?: string; model?: string } | null;
+      status?: "idle" | "loading" | "selecting" | "ready" | "error";
+    };
+    let dirSnapshot: DirSnap = { current: null, pending: null, status: "idle" };
+    const dirListeners = new Set<() => void>();
+    let loadCalls = 0;
+    let resolveLoad: (() => void) | null = null;
+    const setDirSnapshot = (next: DirSnap) => {
+      dirSnapshot = next;
+      for (const fn of dirListeners) fn();
+    };
+
+    const directory = {
+      store: {
+        getSnapshot: () => dirSnapshot,
+        subscribe: (fn: () => void) => {
+          dirListeners.add(fn);
+          return () => {
+            dirListeners.delete(fn);
+          };
+        },
+      },
+      load: () => {
+        loadCalls += 1;
+        setDirSnapshot({ current: null, pending: null, status: "loading" });
+        return new Promise<void>((resolve) => {
+          resolveLoad = resolve;
+        });
+      },
+    };
+
+    let resolveProviders!: (val: {
+      ok: true;
+      value: Array<{ provider: string; settingsNs: string }>;
+    }) => void;
+    const activeSlots = new Map<
+      string,
+      React.ComponentType<Record<string, unknown>>
+    >();
+    const remoteEventListeners = new Map<string, () => void>();
+
+    const ctx: Record<string, unknown> = {
+      locale: { getLocale: () => ({ active: "zh" }) },
+      remote: {
+        $mount: async () => () => {},
+        $on: (event: string, listener: () => void) => {
+          remoteEventListeners.set(event, listener);
+          return () => {
+            remoteEventListeners.delete(event);
+          };
+        },
+        agentRemote: namespace,
+        llm: {
+          listConfigurableProviders: () =>
+            new Promise((resolve) => {
+              resolveProviders = resolve;
+            }),
+        },
+      },
+      inject: (
+        deps: readonly string[],
+        cb: (subCtx: Record<string, unknown>) => (() => void) | void,
+      ) => {
+        if (deps.includes("modelDirectories")) {
+          return cb({
+            modelDirectories: {
+              directoryFor: (sessionId: string) => {
+                expect(sessionId).toBe("sess-blank");
+                return directory;
+              },
+            },
+          });
+        }
+        return undefined;
+      },
+      slots: {
+        inject(_name: string, factory: () => (() => void) | void) {
+          return factory();
+        },
+        register(
+          options: { name: string },
+          comp: React.ComponentType<Record<string, unknown>>,
+        ) {
+          activeSlots.set(options.name, comp);
+          return () => {
+            activeSlots.delete(options.name);
+          };
+        },
+      },
+    };
+
+    const cleanup = await clientMod.apply(ctx as unknown as Parameters<typeof clientMod.apply>[0]);
+    try {
+      const PillSlot = activeSlots.get("conversation.input.left")!;
+      // Blank draft session: projection has neither next nor lastUsed
+      const useProjection = (name: string) =>
+        name === "modelSelection"
+          ? { next: undefined, lastUsed: undefined }
+          : undefined;
+
+      const { createRoot } = await import("react-dom/client");
+      root = createRoot(container!);
+      await act(async () => {
+        root!.render(
+          React.createElement(PillSlot, {
+            sessionId: "sess-blank",
+            locale: "zh",
+            useProjection,
+          }),
+        );
+      });
+
+      // Triggered directory.load() from idle and stays hidden while loading (no flash)
+      expect(loadCalls).toBe(1);
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      // Resolve directory to blank default acp-* agent AND resolve configurable providers
+      await act(async () => {
+        resolveProviders({
+          ok: true,
+          value: [
+            { provider: "deepseek-account", settingsNs: "llm-deepseek-account" },
+            { provider: "deepseek-official", settingsNs: "llm-deepseek-api-key" },
+            { provider: "my-vllm-gateway", settingsNs: "llm-pi-ai" },
+            { provider: "third-party-plugin-llm", settingsNs: "some-third-party-ns" },
+          ],
+        });
+        setDirSnapshot({
+          current: { provider: "acp-ar-host-gateway-antigravity", model: "default" },
+          pending: null,
+          status: "ready",
+        });
+        resolveLoad?.();
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      // Non-builtin 3rd-party provider (not in builtin settings namespaces) -> hidden
+      await act(async () => {
+        setDirSnapshot({
+          current: { provider: "external-custom-agent", model: "v1" },
+          pending: null,
+          status: "ready",
+        });
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      await act(async () => {
+        setDirSnapshot({
+          current: { provider: "third-party-plugin-llm", model: "m1" },
+          pending: null,
+          status: "ready",
+        });
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      // Built-in deepseek-account -> visible
+      await act(async () => {
+        setDirSnapshot({
+          current: { provider: "deepseek-account", model: "deepseek-chat" },
+          pending: null,
+          status: "ready",
+        });
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeTruthy();
+
+      // Live transition to acp-claude -> hidden immediately
+      await act(async () => {
+        setDirSnapshot({
+          current: { provider: "deepseek-account", model: "deepseek-chat" },
+          pending: { provider: "acp-claude", model: "default" },
+          status: "selecting",
+        });
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      // Live transition to custom llm-pi-ai provider -> visible again
+      await act(async () => {
+        setDirSnapshot({
+          current: { provider: "my-vllm-gateway", model: "qwen-coder" },
+          pending: null,
+          status: "ready",
+        });
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeTruthy();
+
+      // Built-in deepseek-official -> visible
+      await act(async () => {
+        setDirSnapshot({
+          current: { provider: "deepseek-official", model: "deepseek-reasoner" },
+          pending: null,
+          status: "ready",
+        });
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeTruthy();
+    } finally {
+      sandboxBus.emitSandboxFeatureEnabled(true);
+      await cleanup();
+    }
+  });
 });

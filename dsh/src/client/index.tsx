@@ -64,11 +64,72 @@ export type RawRemoteNamespace = {
   >;
 };
 
+export interface DshModelDirectorySnapshot {
+  current?: { provider?: string; model?: string } | null;
+  pending?: { provider?: string; model?: string } | null;
+  status?: "idle" | "loading" | "selecting" | "ready" | "error";
+}
+
+export interface DshModelDirectoryLike {
+  store: {
+    getSnapshot(): DshModelDirectorySnapshot;
+    subscribe(listener: () => void): () => void;
+  };
+  load?(): Promise<unknown> | void;
+}
+
+export interface DshModelDirectoriesServiceLike {
+  directoryFor?(sessionId: string): DshModelDirectoryLike;
+}
+
+export interface DshLlmConfigurableProviderLike {
+  provider: string;
+  settingsNs: string;
+}
+
+export interface DshRemoteLlmNamespaceLike {
+  listConfigurableProviders?(): Promise<
+    | DshLlmConfigurableProviderLike[]
+    | RemoteResult<DshLlmConfigurableProviderLike[]>
+  >;
+}
+
+const BUILTIN_DSH_LLM_SETTINGS_NAMESPACES = new Set([
+  "llm-deepseek-account",
+  "llm-deepseek-api-key",
+  "llm-pi-ai",
+]);
+
+const FALLBACK_BUILTIN_DSH_PROVIDERS = new Set([
+  "deepseek-account",
+  "deepseek-official",
+  "deepseek",
+  "anthropic",
+  "openai",
+  "openai-codex",
+  "google",
+  "google-gemini-cli",
+  "google-vertex",
+  "openrouter",
+  "xai",
+  "groq",
+  "mistral",
+  "cerebras",
+  "bedrock",
+  "azure-openai-responses",
+  "github-copilot",
+  "minimax",
+  "kimi-coding",
+  "zai",
+]);
+
 export interface DshClientRemoteService {
   $mount?(
     descriptor: typeof TYPERT_REMOTE,
   ): Promise<(() => void | Promise<void>) | void> | (() => void | Promise<void>) | void;
+  $on?(event: string, listener: (...args: any[]) => void): (() => void) | void;
   agentRemote?: RawRemoteNamespace;
+  llm?: DshRemoteLlmNamespaceLike;
   [key: string]: unknown;
 }
 
@@ -93,7 +154,9 @@ export interface DshClientContext {
   slots?: DshClientSlotsService;
   sidebarRight?: DshSidebarRightServiceLike;
   sidebarRightTabs?: DshSidebarRightTabsServiceLike;
+  modelDirectories?: DshModelDirectoriesServiceLike;
   get?(name: string): unknown;
+  on?(event: string, listener: (...args: any[]) => void): (() => void) | void;
   inject?(
     deps: readonly string[],
     callback: (subCtx: DshClientContext) => (() => void) | void,
@@ -270,6 +333,125 @@ export async function apply(
     }
   }
 
+  let cleanedUp = false;
+
+  const remoteLlm =
+    readOptionalClientService<DshRemoteLlmNamespaceLike>(ctx, "remote.llm") ??
+    (ctx.remote?.llm as DshRemoteLlmNamespaceLike | undefined);
+  const hasRemoteLlmList =
+    typeof remoteLlm?.listConfigurableProviders === "function";
+  let dynamicBuiltinProviders: Set<string> | null = null;
+  const providerListeners = new Set<() => void>();
+  const notifyProviderListeners = () => {
+    for (const fn of providerListeners) {
+      fn();
+    }
+  };
+  const refreshBuiltinProviders = async (): Promise<void> => {
+    if (!hasRemoteLlmList || !remoteLlm?.listConfigurableProviders) return;
+    try {
+      const rawList = await remoteLlm.listConfigurableProviders();
+      const entries = unwrapRemoteResult(rawList);
+      if (cleanedUp) return;
+      const next = new Set<string>(["deepseek-account", "deepseek-official"]);
+      if (Array.isArray(entries)) {
+        for (const entry of entries) {
+          if (
+            entry &&
+            typeof entry.provider === "string" &&
+            typeof entry.settingsNs === "string" &&
+            BUILTIN_DSH_LLM_SETTINGS_NAMESPACES.has(entry.settingsNs)
+          ) {
+            next.add(entry.provider);
+          }
+        }
+      }
+      dynamicBuiltinProviders = next;
+      notifyProviderListeners();
+    } catch {
+      if (cleanedUp) return;
+      if (dynamicBuiltinProviders === null) {
+        dynamicBuiltinProviders = new Set(FALLBACK_BUILTIN_DSH_PROVIDERS);
+        notifyProviderListeners();
+      }
+    }
+  };
+  if (hasRemoteLlmList) {
+    void refreshBuiltinProviders();
+  }
+  if (typeof ctx.remote?.$on === "function") {
+    const offAdapters = ctx.remote.$on("llm/adapters-updated", () => {
+      void refreshBuiltinProviders();
+    });
+    if (typeof offAdapters === "function") disposers.push(offAdapters);
+    const offSettings = ctx.remote.$on(
+      "settings/document-updated",
+      (ns?: unknown) => {
+        if (
+          typeof ns !== "string" ||
+          BUILTIN_DSH_LLM_SETTINGS_NAMESPACES.has(ns)
+        ) {
+          void refreshBuiltinProviders();
+        }
+      },
+    );
+    if (typeof offSettings === "function") disposers.push(offSettings);
+  }
+  if (typeof ctx.on === "function") {
+    const offReset = ctx.on("connection/reset", () => {
+      void refreshBuiltinProviders();
+    });
+    if (typeof offReset === "function") disposers.push(offReset);
+  }
+
+  const isBuiltinDshProvider = (provider: string): boolean => {
+    if (!provider || provider.startsWith("acp-")) {
+      return false;
+    }
+    if (dynamicBuiltinProviders !== null) {
+      return dynamicBuiltinProviders.has(provider);
+    }
+    if (hasRemoteLlmList) {
+      return false;
+    }
+    return FALLBACK_BUILTIN_DSH_PROVIDERS.has(provider);
+  };
+
+  let modelDirectoriesSvc = readOptionalClientService<DshModelDirectoriesServiceLike>(
+    ctx,
+    "modelDirectories",
+  );
+  const modelDirListeners = new Set<() => void>();
+  const notifyModelDirListeners = () => {
+    for (const fn of modelDirListeners) {
+      fn();
+    }
+  };
+  if (typeof ctx.inject === "function") {
+    const disposeModelDirsInject = ctx.inject(["modelDirectories"], (subCtx) => {
+      modelDirectoriesSvc =
+        readOptionalClientService<DshModelDirectoriesServiceLike>(
+          subCtx,
+          "modelDirectories",
+        ) ??
+        readOptionalClientService<DshModelDirectoriesServiceLike>(
+          ctx,
+          "modelDirectories",
+        );
+      notifyModelDirListeners();
+      return () => {
+        modelDirectoriesSvc = readOptionalClientService<DshModelDirectoriesServiceLike>(
+          ctx,
+          "modelDirectories",
+        );
+        notifyModelDirListeners();
+      };
+    });
+    if (typeof disposeModelDirsInject === "function") {
+      disposers.push(disposeModelDirsInject);
+    }
+  }
+
   const SlotComponent = (props: SlotViewProps) => {
     const activeLocale = useActiveLocale(ctx, props.locale);
 
@@ -309,12 +491,8 @@ export async function apply(
     const [featureEnabled, setFeatureEnabled] = React.useState<boolean>(() =>
       getSandboxFeatureEnabled(),
     );
-    const modelSelection = props.useProjection?.("modelSelection") as
-      | {
-          next?: { provider?: string } | null;
-          lastUsed?: { provider?: string } | null;
-        }
-      | undefined;
+    const [, setProviderRev] = React.useState(0);
+    const [modelDirRev, setModelDirRev] = React.useState(0);
     const api = React.useMemo(
       () => props.api ?? resolveRemoteApi(ctx),
       [props.api],
@@ -329,15 +507,93 @@ export async function apply(
       return subscribeSandboxFeatureEnabled((next) => setFeatureEnabled(next));
     }, []);
 
-    if (!api || !featureEnabled) return null;
+    React.useEffect(() => {
+      const listener = () => setProviderRev((v) => v + 1);
+      providerListeners.add(listener);
+      return () => {
+        providerListeners.delete(listener);
+      };
+    }, []);
 
-    const effectiveProvider =
+    React.useEffect(() => {
+      const listener = () => setModelDirRev((v) => v + 1);
+      modelDirListeners.add(listener);
+      return () => {
+        modelDirListeners.delete(listener);
+      };
+    }, []);
+
+    const directory = React.useMemo(() => {
+      if (
+        typeof modelDirectoriesSvc?.directoryFor !== "function" ||
+        typeof props.sessionId !== "string" ||
+        props.sessionId.length === 0
+      ) {
+        return undefined;
+      }
+      try {
+        return modelDirectoriesSvc.directoryFor(props.sessionId);
+      } catch {
+        return undefined;
+      }
+    }, [props.sessionId, modelDirRev]);
+
+    const [dirState, setDirState] = React.useState<{
+      dir: DshModelDirectoryLike | undefined;
+      snapshot: DshModelDirectorySnapshot | undefined;
+    }>(() => ({
+      dir: directory,
+      snapshot: directory?.store?.getSnapshot(),
+    }));
+
+    React.useEffect(() => {
+      if (!directory?.store) {
+        setDirState({ dir: undefined, snapshot: undefined });
+        return;
+      }
+      const initialSnap = directory.store.getSnapshot();
+      setDirState({ dir: directory, snapshot: initialSnap });
+      if (initialSnap?.status === "idle" && typeof directory.load === "function") {
+        void Promise.resolve(directory.load()).catch(() => {});
+      }
+      return directory.store.subscribe(() => {
+        setDirState({
+          dir: directory,
+          snapshot: directory.store.getSnapshot(),
+        });
+      });
+    }, [directory]);
+
+    const currentDirSnapshot =
+      dirState.dir === directory
+        ? dirState.snapshot
+        : directory?.store?.getSnapshot();
+    const dirSelection =
+      currentDirSnapshot?.pending ?? currentDirSnapshot?.current;
+    const dirProvider = dirSelection?.provider;
+    const modelSelection = props.useProjection?.("modelSelection") as
+      | {
+          next?: { provider?: string } | null;
+          lastUsed?: { provider?: string } | null;
+        }
+      | undefined;
+    const projProvider =
       modelSelection?.next !== undefined
         ? modelSelection.next?.provider
         : modelSelection?.lastUsed?.provider;
+    const effectiveProvider =
+      typeof dirProvider === "string" && dirProvider.length > 0
+        ? dirProvider
+        : projProvider;
+    const hasProviderContext =
+      Boolean(modelDirectoriesSvc?.directoryFor) ||
+      typeof props.useProjection === "function";
+
+    if (!api || !featureEnabled) return null;
     if (
-      typeof effectiveProvider === "string" &&
-      effectiveProvider.startsWith("acp-")
+      hasProviderContext &&
+      (typeof effectiveProvider !== "string" ||
+        !isBuiltinDshProvider(effectiveProvider))
     ) {
       return null;
     }
@@ -455,7 +711,6 @@ export async function apply(
     });
   }
 
-  let cleanedUp = false;
   const initialApi = resolveRemoteApi(ctx);
   if (initialApi) {
     void initialApi

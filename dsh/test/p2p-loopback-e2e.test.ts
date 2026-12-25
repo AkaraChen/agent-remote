@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 /**
- * Creates an executable shim script that launches `bun run packages/agent-remote/src/cli/index.ts`
+ * Creates an executable shim script that launches `bun run agent-remote/src/cli/index.ts`
  * so `dsh-plugin` can run `remote-agents` and `connect` without needing a precompiled binary.
  */
 function createAgentRemoteCliShim(dir: string): string {

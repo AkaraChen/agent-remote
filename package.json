@@ -1,19 +1,20 @@
 {
-  "name": "agent-remote-workspace",
+  "name": "agent-share-workspace",
   "version": "0.1.0",
   "private": true,
   "workspaces": [
-    "packages/*",
-    "packages/agent-remote/web"
+    "agent-remote",
+    "agent-remote/web",
+    "dsh"
   ],
   "scripts": {
-    "dev": "bun run --cwd packages/agent-remote dev",
-    "web:build": "bun run --cwd packages/agent-remote web:build",
-    "compile": "bun run --cwd packages/agent-remote compile && bun run --cwd packages/dsh-plugin build",
-    "typecheck": "bun run --cwd packages/agent-remote typecheck && bun run --cwd packages/dsh-plugin typecheck",
-    "lint": "oxlint packages/agent-remote/src packages/agent-remote/test packages/agent-remote/web/src packages/dsh-plugin/src",
+    "dev": "bun run --cwd agent-remote dev",
+    "web:build": "bun run --cwd agent-remote web:build",
+    "compile": "bun run --cwd agent-remote compile && bun run --cwd dsh build",
+    "typecheck": "bun run --cwd agent-remote typecheck && bun run --cwd dsh typecheck",
+    "lint": "oxlint agent-remote/src agent-remote/test agent-remote/web/src dsh/src",
     "test": "bun test",
-    "db:generate": "bun run --cwd packages/agent-remote db:generate"
+    "db:generate": "bun run --cwd agent-remote db:generate"
   },
   "devDependencies": {
     "oxlint": "^1.98.0",

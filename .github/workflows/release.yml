@@ -20,23 +20,23 @@ jobs:
           - target: linux-x64
             os: ubuntu-latest
             artifact_name: agent-remote-linux-x64
-            binary_path: packages/agent-remote/dist/agent-remote
+            binary_path: agent-remote/dist/agent-remote
           - target: linux-arm64
             os: ubuntu-24.04-arm
             artifact_name: agent-remote-linux-arm64
-            binary_path: packages/agent-remote/dist/agent-remote
+            binary_path: agent-remote/dist/agent-remote
           - target: darwin-arm64
             os: macos-14
             artifact_name: agent-remote-darwin-arm64
-            binary_path: packages/agent-remote/dist/agent-remote
+            binary_path: agent-remote/dist/agent-remote
           - target: darwin-x64
             os: macos-15-intel
             artifact_name: agent-remote-darwin-x64
-            binary_path: packages/agent-remote/dist/agent-remote
+            binary_path: agent-remote/dist/agent-remote
           - target: windows-x64
             os: windows-latest
             artifact_name: agent-remote-windows-x64.exe
-            binary_path: packages/agent-remote/dist/agent-remote.exe
+            binary_path: agent-remote/dist/agent-remote.exe
 
     steps:
       - name: Checkout repository
