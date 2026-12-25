@@ -89,7 +89,7 @@
     },
     "dsh": {
       "name": "dsh-agent-share",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "devDependencies": {
         "@types/bun": "^1.5.0",
         "@types/react": "^19.3.4",
