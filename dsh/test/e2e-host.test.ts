@@ -401,7 +401,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       const healthRes = await fetch(`${snap.localServer.webUrl}/api/health`);
       expect(healthRes.status).toBe(200);
 
-      // Verify ar-local-* hot-sync via ctx.configEditor.edit
+      // Local runtimes are subagents only. Preserve the user’s adapter configuration.
       const acpConfig = acpEntry!.options.config as {
         defaultAgent?: string;
         agents: Record<string, AcpAdapterAgentEntry & { runtime?: unknown; catalogId?: unknown }>;
@@ -409,16 +409,15 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       expect(acpConfig.defaultAgent).toBe("user-custom-agent");
       expect(acpConfig.agents["user-custom-agent"]).toBeDefined();
 
-      const localEntryKeys = Object.keys(acpConfig.agents).filter((k) =>
-        k.startsWith("ar-local-"),
-      );
+      expect(Object.keys(acpConfig.agents)).toEqual(["user-custom-agent"]);
+      const localEntryKeys = Object.keys(plugin.acpSync.getEntries());
       expect(localEntryKeys.length).toBe(snap.localServer.agents.length);
       for (const key of localEntryKeys) {
         expect(ACP_AGENT_ID_PATTERN.test(key)).toBe(true);
-        const entry = acpConfig.agents[key]!;
+        const entry = plugin.acpSync.getEntries()[key]!;
         expect(entry.command).toBe(COMPILED_BIN);
         expect(entry.args[0]).toBe("local");
-        expect(entry.runtime).toBeUndefined();
+        expect("runtime" in entry).toBe(false);
         const agentIdx = entry.args.indexOf("--agent");
         const agentId = agentIdx >= 0 ? entry.args[agentIdx + 1] ?? "" : "";
         expect(entry.catalogId).toBe(resolveAcpCatalogId(agentId));
@@ -958,9 +957,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         }
       ).agents;
 
-      expect(syncedAgents["ar-local-claude"]?.catalogId).toBe("claude-acp");
-      expect(syncedAgents["ar-local-antigravity"]?.catalogId).toBe("antigravity-acp");
-      expect(syncedAgents["ar-local-custom-agent"]?.catalogId).toBeUndefined();
+      expect(Object.keys(syncedAgents).filter(id => id.startsWith("ar-local-"))).toEqual([]);
       expect(syncedAgents["ar-srv1-grok"]?.catalogId).toBe("grok-build");
       expect(syncedAgents["ar-srv1-codex"]?.catalogId).toBe("codex-acp");
       expect(syncedAgents["ar-srv1-pi"]?.catalogId).toBe("pi-acp");

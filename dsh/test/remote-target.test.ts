@@ -198,3 +198,22 @@ it("clears local and remote ACP entries on disable even during an edit", async (
   expect(config).toEqual({ agents: manual, other: true });
   expect(sync.getSyncedEntryIds()).toEqual([]);
 });
+
+it("migrates old local profiles and keeps remote connections even with a local-prefixed ID", async () => {
+  const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
+  const local = { name: "Pi", command: "/bin/agent-remote", args: ["local"], env: {} };
+  const remote = { ...local, args: ["connect"] };
+  const manual = { command: "codex" };
+  let agents: Record<string, unknown> = { "ar-local-pi": local, codex: manual };
+  const sync = new AcpAdapterSynchronizer({
+    plugins: { has: () => true },
+    settings: {
+      get<T>() { return { agents } as T; },
+      set(_key, value) { agents = (value as { agents: typeof agents }).agents; },
+    },
+  });
+  await sync.sync({ "ar-local-pi": local, "ar-local-office-pi": remote });
+  expect(agents).toEqual({ codex: manual, "ar-local-office-pi": remote });
+  await sync.dispose();
+  expect(agents).toEqual({ codex: manual });
+});

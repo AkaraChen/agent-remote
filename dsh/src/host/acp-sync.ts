@@ -260,6 +260,9 @@ function mergeManagedAgents(
     }
   }
   for (const [key, entry] of Object.entries(entries)) {
+    // Local runtimes remain available as subagents, never as adapter profiles.
+    // Match the command mode because remote server IDs can also start with "local".
+    if (entry.args[0] !== "connect" || Object.hasOwn(nextAgents, key)) continue;
     if (!key.startsWith(ACP_ENTRY_PREFIX) || !ACP_AGENT_ID_PATTERN.test(key)) {
       continue;
     }

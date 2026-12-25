@@ -551,12 +551,13 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       const syncedAcp = acpEntry.options.config as {
         agents: Record<string, AcpAdapterAgentEntry>;
       };
-      const entry = syncedAcp.agents["ar-local-claude"]!;
+      expect(syncedAcp.agents["ar-local-claude"]).toBeUndefined();
+      const entry = plugin.acpSync.getEntries()["ar-local-claude"]!;
       expect(entry).toBeDefined();
       expect(entry.catalogId).toBe("claude-acp");
       expect("runtime" in entry).toBe(false);
 
-      // 1. Direct stdio ACP v1 using RAW synced entry
+      // 1. Direct stdio ACP v1 using the local provider entry
       const localRoundTrip = await runRawEntryAcpRoundTrip(
         entry,
         workspaceDir,
