@@ -43,7 +43,8 @@ export function generateShareSecret(): string {
 
 interface AdminUserDto {
   id: string;
-  username: string;
+  username: string | null;
+  name?: string;
   role: string;
   banned: boolean;
   disabledAgents: string[];
@@ -215,16 +216,24 @@ export class LocalMembersManager {
     const members: SharedMemberInfo[] = [];
 
     for (const u of nonAdminUsers) {
+      const isDevice = !u.username && u.id.startsWith("dsh-");
+      const displayUsername =
+        (u.username && u.username.trim()) ||
+        (u.name && u.name.trim()) ||
+        u.id.slice(0, 16);
       const credKey = getSharedMemberSecretCredentialKey(u.id);
-      const secret = await resolveCredentialSecret(this.credentials, credKey);
+      const secret = isDevice
+        ? undefined
+        : await resolveCredentialSecret(this.credentials, credKey);
       members.push({
         id: u.id,
-        username: u.username,
+        username: displayUsername,
+        ...(isDevice ? { isDevice: true } : {}),
         banned: Boolean(u.banned),
         disabledAgents: Array.isArray(u.disabledAgents)
           ? [...u.disabledAgents]
           : [],
-        shareSecret: secret ?? null,
+        shareSecret: isDevice ? null : (secret ?? null),
       });
     }
 

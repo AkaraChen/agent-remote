@@ -72,7 +72,7 @@ export function buildDirectShareUri(options: BuildDirectShareUriOptions): string
 
 /**
  * Builds a P2P `agent-remote://` share URI:
- * - without password: `agent-remote://p2p/<deviceId>?user=<user>&fp=...`
+ * - without password: `agent-remote://p2p/<deviceId>?fp=...`
  * - with password: `agent-remote://<user>:<pwd>@p2p/<deviceId>?fp=...`
  */
 export function buildP2pShareUri(options: BuildP2pShareUriOptions): string {
@@ -92,15 +92,7 @@ export function buildP2pShareUri(options: BuildP2pShareUriOptions): string {
     const query = params.toString();
     return `${SHARE_SCHEME}${encodeURIComponent(username)}:${encodeURIComponent(options.password.trim())}@p2p/${encodeURIComponent(deviceId)}${query ? `?${query}` : ""}`;
   }
-  const legacyParams = new URLSearchParams();
-  legacyParams.set("user", username);
-  if (options.fingerprint?.trim()) {
-    legacyParams.set("fp", options.fingerprint.trim());
-  }
-  if (options.name?.trim()) {
-    legacyParams.set("name", options.name.trim());
-  }
-  return `${SHARE_SCHEME}p2p/${encodeURIComponent(deviceId)}?${legacyParams.toString()}`;
+  return `${SHARE_SCHEME}p2p/${encodeURIComponent(deviceId)}${params.size ? `?${params}` : ""}`;
 }
 
 /**
@@ -159,10 +151,11 @@ export function parseAgentRemoteShareUri(raw: string): ParsedShareUri | null {
       return null;
     }
     if (!deviceId || deviceId.trim() !== deviceId) return null;
-    const username =
-      parsed.searchParams.get("user")?.trim() ||
-      decodeURIComponent(parsed.username || "").trim() ||
-      "admin";
+    const username = password
+      ? (parsed.searchParams.get("user")?.trim() ||
+          decodeURIComponent(parsed.username || "").trim() ||
+          "dsh-device")
+      : "dsh-device";
 
     return {
       transport: "dsh-remote-p2p",

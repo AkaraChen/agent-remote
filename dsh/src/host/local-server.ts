@@ -91,14 +91,14 @@ export function execBinaryJson<T>(
       finish(() => reject(err));
     });
 
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       const stdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
       const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
       finish(() => {
         if (code !== 0) {
           reject(
             new Error(
-              stderr || stdout || `Command failed with exit code ${code}: ${args.join(" ")}`,
+              stderr || stdout || `Command failed with ${signal || "exit code " + code}: ${args.join(" ")}`,
             ),
           );
           return;
@@ -138,6 +138,7 @@ export class LocalServerManager {
 
   private config: LocalServerConfig;
   private child: ChildProcess | null = null;
+  deviceGateway: { port: number; key: string } | null = null;
   private boundEndpoints: SelfHeldPorts | null = null;
   private controlToken: string | null = null;
   private adminPassword: string | null = null;
@@ -334,10 +335,12 @@ export class LocalServerManager {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
     const controlToken = randomBytes(32).toString("base64url");
+    const dshDeviceKey = randomBytes(32).toString("hex");
     const adminPassword = await this.ensureAdminPassword();
 
     this.stopping = false;
     this.controlToken = controlToken;
+    this.deviceGateway = null;
     this.updateState({
       status: "starting",
       error: null,
@@ -368,6 +371,7 @@ export class LocalServerManager {
         ...process.env,
         AGENT_REMOTE_CONTROL_TOKEN: controlToken,
         AGENT_REMOTE_ADMIN_PASSWORD: adminPassword,
+        AGENT_REMOTE_DSH_KEY: dshDeviceKey,
       },
     });
     this.child = child;
@@ -394,6 +398,10 @@ export class LocalServerManager {
       }, this.startTimeoutMs);
 
       const handleLine = (line: string) => {
+        const device = /^DSH device listener (\d+)$/.exec(line);
+        if (device && this.child === child) {
+          this.deviceGateway = { port: Number(device[1]), key: dshDeviceKey };
+        }
         const adminMatch = ADMIN_PASS_RE.exec(line);
         if (adminMatch && adminMatch[1]) {
           // In-memory only: never persisted to YAML or settings
@@ -446,6 +454,7 @@ export class LocalServerManager {
           this.child = null;
           this.boundEndpoints = null;
           this.controlToken = null;
+          this.deviceGateway = null;
         }
         this.updateState({
           status: "error",
@@ -464,6 +473,7 @@ export class LocalServerManager {
           this.child = null;
           this.boundEndpoints = null;
           this.controlToken = null;
+          this.deviceGateway = null;
         }
         if (this.stopping) {
           this.updateState({
@@ -512,6 +522,7 @@ export class LocalServerManager {
           this.child = null;
           this.boundEndpoints = null;
           this.controlToken = null;
+          this.deviceGateway = null;
         }
         this.updateState({
           status: "stopped",

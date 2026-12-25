@@ -1,13 +1,12 @@
 import * as net from "node:net";
-import { networkInterfaces } from "node:os";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   PLUGIN_ID, readCtxService, type DshPluginContext, type DshRemoteClientStatus,
   type DshRemoteDeviceInfo, type DshRemoteHostStatus, type RemoteServerCard,
 } from "../shared/types.ts";
-import type { SelfHeldPorts } from "./port-scanner.ts";
 
-export const SSH_ENDPOINT = "dsh-agent-share/ssh";
-export const STREAM_UPGRADE = "Install or upgrade ds-harness-remote on both devices for PluginStream and authorize stream dsh-agent-share/ssh on the Host.";
+export const SSH_ENDPOINT = "dsh-agent-share/sshDevice";
+export const STREAM_UPGRADE = "Install or upgrade ds-harness-remote on both devices for PluginStream and authorize stream dsh-agent-share/sshDevice on the Host.";
 
 // Structural subset of Remote's optional public API. No runtime dependency.
 export interface PluginStream {
@@ -86,7 +85,7 @@ export class AgentShareStreamHost {
   private streams = new Set<PluginStream>();
   private disposed = false;
 
-  constructor(private ctx: DshPluginContext, private gateway: () => SelfHeldPorts | null) {
+  constructor(private ctx: DshPluginContext, private gateway: () => { port: number; key: string } | null) {
     // Keep the plugin's own context for Cordis owner verification, including late injection.
     ctx.inject?.(["dsHarnessRemote"], () => {
       this.refresh();
@@ -108,16 +107,14 @@ export class AgentShareStreamHost {
           stream.close();
           return;
         }
-        // Never accept an address or port from a peer. Only the running managed SSH listener.
-        const address = bound.baseIp === "0.0.0.0" ? "127.0.0.1" : bound.baseIp;
-        if (address !== "127.0.0.1" && !Object.values(networkInterfaces()).flat()
-          .some(info => info?.address === address)) {
-          stream.close();
-          return;
-        }
         this.streams.add(stream);
         try {
-          await pipeSsh(net.connect(bound.sshPort, address), stream);
+          const socket = net.connect(bound.port, "127.0.0.1");
+          socket.write(Buffer.concat([
+            Buffer.from(bound.key, "hex"),
+            createHash("sha256").update(peer).digest(),
+          ]));
+          await pipeSsh(socket, stream);
         } finally {
           this.streams.delete(stream);
           stream.close();
@@ -153,6 +150,7 @@ export class AgentShareStreamHost {
 }
 
 interface ActiveBridgeEntry {
+  key: Buffer;
   deviceId: string;
   address: string;
   server: net.Server;
@@ -167,6 +165,10 @@ export class DshRemoteP2pBridgeManager {
 
   constructor(ctx: DshPluginContext) {
     this.ctx = ctx;
+  }
+
+  getBridgeKey(cardId: string): string | undefined {
+    return this.bridges.get(cardId)?.key.toString("hex");
   }
 
   getBridgeAddress(cardId: string): string | undefined {
@@ -206,6 +208,7 @@ export class DshRemoteP2pBridgeManager {
     }
 
     const server = net.createServer();
+    server.maxConnections = 128;
 
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -223,6 +226,7 @@ export class DshRemoteP2pBridgeManager {
 
     const address = `127.0.0.1:${addr.port}`;
     const entry: ActiveBridgeEntry = {
+      key: randomBytes(32),
       deviceId,
       address,
       server,
@@ -252,11 +256,30 @@ export class DshRemoteP2pBridgeManager {
 
     const abort = () => abortController.abort();
     const timeout = setTimeout(abort, 65_000);
+    socket.setTimeout(5000, abort);
     timeout.unref();
     socket.once("error", abort);
     socket.once("close", abort);
     socket.once("end", abort);
     try {
+      // The ephemeral port alone must not grant local processes access to a paired Host.
+      await new Promise<void>((resolve, reject) => {
+        const fail = () => {
+          socket.off("readable", read);
+          reject(new Error("Bridge closed"));
+        };
+        const read = () => {
+          const proof: Buffer | null = socket.read(32);
+          if (!proof) return;
+          socket.off("readable", read);
+          abortController.signal.removeEventListener("abort", fail);
+          if (proof.length !== 32 || !timingSafeEqual(entry.key, proof)) return fail();
+          resolve();
+        };
+        abortController.signal.addEventListener("abort", fail, { once: true });
+        socket.on("readable", read);
+      });
+      socket.setTimeout(0);
       const client = clientFor(this.ctx);
       if (!client?.openPluginStream) throw new Error(STREAM_UPGRADE);
       const stream = await client.openPluginStream(

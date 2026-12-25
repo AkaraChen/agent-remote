@@ -499,8 +499,8 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
         ...(input.dshRemoteDeviceId
           ? { dshRemoteDeviceId: input.dshRemoteDeviceId }
           : {}),
-        username: input.username,
-        authMode: input.authMode,
+        username: input.username ?? "",
+        authMode: input.authMode ?? ("password" as const),
         ...(input.fingerprint ? { fingerprint: input.fingerprint } : {}),
         tools: input.tools,
         placement: input.placement,
@@ -1633,7 +1633,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(deviceSelect.value).toBe("dev-p2p-1");
 
       expect(container!.querySelector('[data-testid="remote-input-dsh-web-port"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/ssh");
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/sshDevice");
 
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
@@ -2469,14 +2469,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           "agent-remote://p2p/dev-p2p-1:3100?user=bob&fp=SHA256:p2pfp",
         );
       });
-      expect(
-        (
-          container!.querySelector(
-            '[data-testid="remote-input-username"]',
-          ) as HTMLInputElement
-        ).value,
-      ).toBe("bob");
-      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/ssh");
+      expect(container!.querySelector('[data-testid="remote-input-username"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/sshDevice");
 
       await act(async () => {
         (

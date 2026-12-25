@@ -100,6 +100,8 @@ const serveCommand = defineCommand({
     ensureNativeAssetsExtracted();
     await ensureKoffiAddonExtracted();
 
+    const deviceKey = process.env.AGENT_REMOTE_DSH_KEY;
+    delete process.env.AGENT_REMOTE_DSH_KEY;
     const webPort = parsePort(args["web-port"], "--web-port");
     const sshPort = parsePort(args["ssh-port"], "--ssh-port");
     const webHost = args["web-host"];
@@ -167,6 +169,7 @@ const serveCommand = defineCommand({
       : undefined;
     const { createBunWsSshBridge, startSshGatewayServer } = await import("../ssh/index.ts");
     const sshServer = await startSshGatewayServer({
+      deviceKey,
       db: dbCtx.db,
       host: sshHost,
       port: sshPort,
@@ -175,6 +178,9 @@ const serveCommand = defineCommand({
       proxyServerPort: proxyServer.port,
     });
 
+    if (sshServer.devicePort) {
+      console.info(`DSH device listener ${sshServer.devicePort}`);
+    }
     const wsBridge = createBunWsSshBridge({
       sshServer,
       trustProxy,
@@ -751,6 +757,10 @@ export const mainCommand = defineCommand({
 
 if (import.meta.main) {
   const internalCmd = process.argv[2];
+  if (internalCmd === "__dsh-device-auth") {
+    process.stdout.write(`${JSON.stringify({ version: 1 })}\n`);
+    process.exit(0);
+  }
   if (internalCmd === "__sandbox-exec") {
     ensureNativeAssetsExtracted();
     await ensureKoffiAddonExtracted();
