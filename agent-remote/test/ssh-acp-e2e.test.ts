@@ -744,7 +744,8 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     }
   });
 
-  it("runs Agent=outside × Tool=client over reverse SSH tunnel with Read, rejected Write, and allowed Write/Bash via ACP requestPermission", async () => {
+  it.each(["e2e-test", "@zaimokuza/dsh-acp-adapter"])("routes reverse SSH workspace permissions for %s", async (clientName) => {
+    const dsh = clientName !== "e2e-test";
     const fixture = await setupServerFixture();
     const clientWorkspace = createTempDir("agent-remote-client-ws-");
     fs.writeFileSync(path.join(clientWorkspace, "hello.txt"), "hello from client machine\n", "utf8");
@@ -785,7 +786,7 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     try {
       const init = await conn.agent.request("initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "e2e-test", version: "1.0.0" },
+        clientInfo: { name: clientName, version: "1.0.0" },
       });
       expect(init.protocolVersion).toBe(PROTOCOL_VERSION);
       expect(init.agentCapabilities?.loadSession).toBe(true);
@@ -841,7 +842,7 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
 
       // 3. Write with allow_always: file IS created on client workspace
       updates.length = 0;
-      nextDecision = "allow_always";
+      nextDecision = dsh ? "allow_once" : "allow_always";
       const allowWriteRes = await conn.agent.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "WRITE:allowed.txt:created via reverse tunnel" }],
@@ -852,13 +853,13 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         "created via reverse tunnel",
       );
 
-      // 4. Second Write should skip permission prompt thanks to allow_always memory
+      // 4. Only standalone clients can cache a session grant
       const secondWriteRes = await conn.agent.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "WRITE:allowed2.txt:second write" }],
       });
       expect(secondWriteRes.stopReason).toBe("end_turn");
-      expect(permissionRequests.length).toBe(2);
+      expect(permissionRequests.length).toBe(dsh ? 3 : 2);
       expect(fs.readFileSync(path.join(clientWorkspace, "allowed2.txt"), "utf8")).toBe(
         "second write",
       );
@@ -871,8 +872,13 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         prompt: [{ type: "text", text: "BASH:cat allowed.txt" }],
       });
       expect(bashRes.stopReason).toBe("end_turn");
-      expect(permissionRequests.length).toBe(3);
-      expect(permissionRequests[2]?.toolCall.name).toBe("Bash");
+      expect(permissionRequests.length).toBe(dsh ? 4 : 3);
+      expect(permissionRequests.at(-1)?.toolCall.name).toBe("Bash");
+      for (const req of permissionRequests) {
+        expect(req.options.map(o => o.kind)).toEqual(dsh
+          ? ["allow_once", "reject_once"]
+          : ["allow_once", "allow_always", "reject_once"]);
+      }
       const bashText = updates
         .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
         .map((u) => (u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text" ? u.update.content.text : ""))

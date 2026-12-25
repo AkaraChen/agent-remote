@@ -217,3 +217,27 @@ it("migrates old local profiles and keeps remote connections even with a local-p
   await sync.dispose();
   expect(agents).toEqual({ codex: manual });
 });
+
+it("delegates subagent tool approval to the DSH parent turn and fails closed", async () => {
+  const { requestSubagentApproval } = await import("../src/host/acp-sync.ts");
+  const parent = { session: { header: { cwd: "/tmp" } } };
+  const params = {
+    toolCall: { name: "Bash", title: "Allow Bash?", rawInput: { command: "pwd" } },
+    options: [{ kind: "allow_once", optionId: "yes" }, { kind: "reject_once", optionId: "no" }],
+  };
+  const controller = new AbortController();
+  let decision = "allowed-once";
+  const request = mock(async (_input: unknown) => decision);
+  const ctx = { get: (name: string) => name === "approval" ? { request } : undefined };
+  const ask = () => requestSubagentApproval(ctx, parent, params, controller.signal);
+  expect(await ask()).toEqual({ outcome: "selected", optionId: "yes" });
+  expect(request.mock.calls[0]?.[0]).toMatchObject({ agent: parent, commandLine: "pwd", toolName: "Bash" });
+  decision = "rejected";
+  expect(await ask()).toEqual({ outcome: "selected", optionId: "no" });
+  decision = "unavailable";
+  expect(await ask()).toEqual({ outcome: "cancelled" });
+  expect(await requestSubagentApproval({}, parent, params, controller.signal)).toEqual({ outcome: "cancelled" });
+  controller.abort();
+  expect(await ask()).toEqual({ outcome: "cancelled" });
+  expect(request).toHaveBeenCalledTimes(3);
+});

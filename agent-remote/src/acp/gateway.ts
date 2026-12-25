@@ -194,12 +194,13 @@ function toolKindForName(toolName: string): ToolKind {
   return "other";
 }
 
-function buildDefaultPermissionOptions(): PermissionOption[] {
-  return [
+function buildDefaultPermissionOptions(dsh: boolean): PermissionOption[] {
+  const options: PermissionOption[] = [
     { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
     { optionId: "allow_always", name: "Allow for this session", kind: "allow_always" },
     { optionId: "reject_once", name: "Reject", kind: "reject_once" },
   ];
+  return dsh ? options.filter(option => option.kind !== "allow_always") : options;
 }
 
 function deriveSessionTitle(promptText: string): string {
@@ -300,6 +301,7 @@ export async function serveAcpOverChannel(
 
   const managedSessions = new Map<string, ActiveManagedSession>();
   let connectionClosed = false;
+  let dshApprovals = false;
 
   const canUseClientTools =
     Boolean(options.localMode) ||
@@ -431,7 +433,7 @@ export async function serveAcpOverChannel(
       if (req.readOnly || !isDestructiveWorkspaceTool(req.toolName)) {
         return { allowed: true };
       }
-      if (allowedAlwaysTools.has(req.toolName)) {
+      if (!dshApprovals && allowedAlwaysTools.has(req.toolName)) {
         return { allowed: true };
       }
       if (req.signal.aborted || connectionClosed) {
@@ -449,7 +451,7 @@ export async function serveAcpOverChannel(
           status: "pending",
           rawInput: req.input,
         },
-        options: buildDefaultPermissionOptions(),
+        options: buildDefaultPermissionOptions(dshApprovals),
       });
 
       if (response.outcome.outcome === "cancelled") {
@@ -457,7 +459,7 @@ export async function serveAcpOverChannel(
       }
 
       const selected = response.outcome.optionId;
-      if (selected === "allow_always") {
+      if (!dshApprovals && selected === "allow_always") {
         allowedAlwaysTools.add(req.toolName);
         return { allowed: true };
       }
@@ -509,7 +511,7 @@ export async function serveAcpOverChannel(
                         ? opt.kind
                         : "allow_once",
                   }))
-                : buildDefaultPermissionOptions();
+                : buildDefaultPermissionOptions(dshApprovals);
 
             const res = await client.request("session/request_permission", {
               sessionId: managed.sessionId,
@@ -534,7 +536,7 @@ export async function serveAcpOverChannel(
                   kind: "option",
                   optionId: matched.optionId,
                 });
-              } else if (chosen === "allow_once" || chosen === "allow_always") {
+              } else if (!prompt.options.length && (chosen === "allow_once" || (!dshApprovals && chosen === "allow_always"))) {
                 await oarSession.answerApproval?.(record.id, { kind: "allow_once" });
               } else {
                 await oarSession.answerApproval?.(record.id, {
@@ -1064,7 +1066,10 @@ export async function serveAcpOverChannel(
   ).refusedSessionOptions?.fork;
 
   const acpApp = createAcpAgentApp({ name: "agent-remote" })
-    .onRequest("initialize", async () => {
+    .onRequest("initialize", async ({ params }) => {
+      // A binary choice lets the DSH adapter forward each decision to native approval.
+      const name = params.clientInfo?.name;
+      dshApprovals = name === "@zaimokuza/dsh-acp-adapter" || name === "dsh-agent-share";
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {

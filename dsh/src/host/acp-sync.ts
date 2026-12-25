@@ -345,6 +345,40 @@ function spawnFallbackSubprocess(
   };
 }
 
+/** Subagents have no adapter UI. Ask on the active parent turn and never infer consent. */
+export async function requestSubagentApproval(
+  ctx: DshPluginContext,
+  parent: SubagentStartRequest["parent"],
+  params: Record<string, unknown> | undefined,
+  signal: AbortSignal,
+) {
+  const cancel = { outcome: "cancelled" };
+  const call = params?.toolCall as { name?: string; title?: string; rawInput?: unknown } | undefined;
+  if (!parent || signal.aborted || !call || !Array.isArray(params?.options)) return cancel;
+  const once = params.options.filter(o => o?.kind === "allow_once");
+  if (once.length !== 1 || typeof once[0].optionId !== "string") return cancel;
+  try {
+    const approval = readCtxService<{ request(input: Record<string, unknown>): Promise<string> }>(ctx, "approval");
+    if (!approval) return cancel;
+    const input = call.rawInput as { command?: unknown } | undefined;
+    const decision = await approval.request({
+      agent: parent,
+      toolName: call.name || call.title || "ACP",
+      reason: [call.title, JSON.stringify(input)].filter(Boolean).join("\n"),
+      toolArgs: input,
+      ...(typeof input?.command === "string" ? { commandLine: input.command } : {}),
+      signal,
+    });
+    if (signal.aborted) return cancel;
+    const option = decision === "allowed-once" ? once[0]
+      : decision === "rejected" ? params.options.find(o => o?.kind === "reject_once") : undefined;
+    return typeof option?.optionId === "string"
+      ? { outcome: "selected", optionId: option.optionId } : cancel;
+  } catch {
+    return cancel;
+  }
+}
+
 function createAcpSubagentProvider(
   ctx: DshPluginContext,
   entryId: string,
@@ -393,9 +427,12 @@ function createAcpSubagentProvider(
         { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
       >();
 
+      const approvalLifetime = new AbortController();
+      let activeSessionId: string | undefined;
       const killChild = async (): Promise<void> => {
         if (disposed) return;
         disposed = true;
+        approvalLifetime.abort();
         try {
           handle.stdin?.end();
         } catch {
@@ -446,11 +483,12 @@ function createAcpSubagentProvider(
 
           if (msg.method && msg.id !== undefined) {
             if (msg.method === "session/request_permission") {
-              sendRaw({
-                jsonrpc: "2.0",
-                id: msg.id,
-                result: { outcome: { outcome: "selected", optionId: "allow_once" } },
-              });
+              const params = activeSessionId && msg.params?.sessionId === activeSessionId
+                ? msg.params : undefined;
+              void requestSubagentApproval(ctx, request.parent, params, approvalLifetime.signal)
+                .then(outcome => {
+                  if (!disposed) sendRaw({ jsonrpc: "2.0", id: msg.id, result: { outcome } });
+                });
             }
             return;
           }
@@ -521,6 +559,7 @@ function createAcpSubagentProvider(
             mcpServers: [],
           });
           const sessionId = String(newSessionRes.sessionId ?? "");
+          activeSessionId = sessionId;
           const promptRes = await rpcRequest("session/prompt", {
             sessionId,
             prompt: extractPromptTextBlocks(request.prompt),
