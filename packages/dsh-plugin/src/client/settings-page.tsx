@@ -43,41 +43,45 @@ const styles = {
   root: {
     display: "flex",
     flexDirection: "column" as const,
-    gap: "12px",
+    gap: "28px",
     color: "var(--dsw-alias-label-primary)",
     fontSize: "13px",
     lineHeight: 1.5,
   },
-  card: {
-    background: "var(--dsw-alias-settings-card-fill)",
-    border: "0.5px solid var(--dsw-alias-settings-card-stroke)",
-    borderRadius: "var(--dsw-radius-xl, 12px)",
-    padding: "16px",
+  section: {
     display: "flex",
     flexDirection: "column" as const,
     gap: "12px",
   },
-  compactCard: {
-    background: "var(--dsw-alias-settings-card-fill)",
-    border: "0.5px solid var(--dsw-alias-settings-card-stroke)",
-    borderRadius: "var(--dsw-radius-xl, 12px)",
-    padding: "12px 16px",
+  flatRow: {
+    borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+    padding: "12px 0",
+    display: "flex",
+    flexDirection: "column" as const,
+    gap: "8px",
+  },
+  flatSubSection: {
+    borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+    paddingTop: "12px",
     display: "flex",
     flexDirection: "column" as const,
     gap: "10px",
   },
-  subPanel: {
-    background: "var(--dsw-alias-bg-module-platform)",
-    borderRadius: "8px",
-    padding: "12px",
+  flatDividerBlock: {
+    borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+    paddingTop: "10px",
     display: "flex",
     flexDirection: "column" as const,
     gap: "10px",
   },
-  divider: {
-    height: "0.5px",
-    background: "var(--dsw-alias-border-l2)",
-    width: "100%",
+  flatDividerRow: {
+    borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+    paddingTop: "10px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "12px",
+    flexWrap: "wrap" as const,
   },
   sectionHeader: {
     display: "flex",
@@ -200,14 +204,6 @@ const styles = {
   errorText: {
     color: "var(--dsw-alias-state-error-primary)",
     fontSize: "12px",
-  },
-  remoteRow: {
-    border: "0.5px solid var(--dsw-alias-border-l2)",
-    borderRadius: "10px",
-    padding: "12px",
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: "8px",
   },
   modalForm: {
     display: "flex",
@@ -738,7 +734,7 @@ function RemoteServerModal({
         </div>
 
         {advancedOpen && (
-          <div style={styles.subPanel} data-testid="remote-advanced-panel">
+          <div style={styles.flatSubSection} data-testid="remote-advanced-panel">
             <div style={styles.field}>
               <label style={styles.label} htmlFor="ar-remote-name">
                 {t.remote.modal.name}
@@ -964,7 +960,7 @@ export function AgentRemoteSettingsPage({
       )}
 
       {showTopBinaryAlert && (
-        <section style={styles.compactCard} data-testid="binary-alert-bar">
+        <section style={styles.section} data-testid="binary-alert-bar">
           <div style={styles.rowBetween}>
             <div style={styles.row}>
               <StateDot state={getBinaryStateDot(binary.state)} />
@@ -1012,7 +1008,7 @@ export function AgentRemoteSettingsPage({
       )}
 
       {/* 1. Remote Servers */}
-      <section style={styles.card} data-testid="remote-servers-section">
+      <section style={styles.section} data-testid="remote-servers-section">
         <div style={styles.sectionHeader}>
           <h2 style={styles.title}>{t.remote.title}</h2>
           <Button
@@ -1034,12 +1030,12 @@ export function AgentRemoteSettingsPage({
             {t.remote.empty}
           </span>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div style={{ display: "flex", flexDirection: "column" }}>
             {settings.remoteServers.map((card) => (
               <div
                 key={card.id}
                 data-testid={`remote-card-${card.id}`}
-                style={styles.remoteRow}
+                style={styles.flatRow}
               >
                 <div style={styles.rowBetween}>
                   <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
@@ -1160,8 +1156,8 @@ export function AgentRemoteSettingsPage({
         )}
       </section>
 
-      {/* 2A. Share This Device */}
-      <section style={styles.card} data-testid="local-gateway-card">
+      {/* 2. Share This Device */}
+      <section style={styles.section} data-testid="local-gateway-card">
         <div style={styles.rowBetween}>
           <h2 style={styles.title}>{t.local.gatewayTitle}</h2>
           <span data-testid="local-enabled-switch">
@@ -1245,7 +1241,7 @@ export function AgentRemoteSettingsPage({
           };
 
           return (
-            <div style={styles.subPanel} data-testid="local-gateway-details">
+            <div style={styles.flatSubSection} data-testid="local-gateway-details">
               <div style={styles.rowBetween}>
                 <div style={styles.row}>
                   <StateDot state={getLocalStatusDot(localServer.status)} />
@@ -1312,102 +1308,125 @@ export function AgentRemoteSettingsPage({
                 )}
               </div>
 
-              {showPortsEditor && (
-                <>
-                  <div style={styles.divider} />
-                  <div
-                    style={{ display: "flex", flexDirection: "column", gap: "10px" }}
-                    data-testid="local-ports-editor"
-                  >
-                    <div style={styles.grid3}>
-                      <div style={styles.field}>
-                        <label style={styles.label} htmlFor="ar-local-ip-select">
-                          {t.local.baseIp}
-                        </label>
-                        <select
-                          id="ar-local-ip-select"
-                          data-testid="local-ip-select"
-                          style={styles.select}
-                          value={selectedIfaceValue}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val === CUSTOM_IP_VALUE) {
-                              setCustomIpMode(true);
-                            } else {
-                              setCustomIpMode(false);
-                              setBaseIpDraft(val);
-                            }
-                          }}
-                        >
-                          {networkInterfaces.map((iface) => (
-                            <option key={iface.address} value={iface.address}>
-                              {formatInterfaceLabel(iface)}
-                            </option>
-                          ))}
-                          <option value={CUSTOM_IP_VALUE}>
-                            {t.local.interfaceCustom}
-                          </option>
-                        </select>
-                        {selectedIfaceValue === CUSTOM_IP_VALUE && (
-                          <Input
-                            id="ar-local-ip"
-                            data-testid="local-ip-input"
-                            value={baseIpDraft}
-                            onChange={(e) => setBaseIpDraft(e.target.value)}
-                            placeholder={t.local.customIpPlaceholder}
-                          />
-                        )}
-                      </div>
-                      <div style={styles.field}>
-                        <label style={styles.label} htmlFor="ar-local-ssh-port">
-                          {t.local.sshPort}
-                        </label>
-                        <Input
-                          id="ar-local-ssh-port"
-                          data-testid="local-ssh-port-input"
-                          type="number"
-                          value={sshPortDraft}
-                          onChange={(e) => setSshPortDraft(e.target.value)}
-                        />
-                      </div>
-                      <div style={styles.field}>
-                        <label style={styles.label} htmlFor="ar-local-web-port">
-                          {t.local.webPort}
-                        </label>
-                        <Input
-                          id="ar-local-web-port"
-                          data-testid="local-web-port-input"
-                          type="number"
-                          value={webPortDraft}
-                          onChange={(e) => setWebPortDraft(e.target.value)}
-                        />
-                      </div>
-                    </div>
+              <div style={styles.rowBetween}>
+                {localServer.agents.length === 0 ? (
+                  <span style={styles.tertiary} data-testid="local-agent-badges">
+                    {t.local.noAgents}
+                  </span>
+                ) : (
+                  <div style={styles.row} data-testid="local-agent-badges">
+                    {localServer.agents.map((agent) => (
+                      <Tag key={agent.id} tone="neutral">
+                        {agent.name}
+                      </Tag>
+                    ))}
+                  </div>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-refresh-agents-btn"
+                  disabled={busy}
+                  onClick={() => void runAction(() => api.probeLocalAgents())}
+                >
+                  {t.local.refreshAgents}
+                </Button>
+              </div>
 
-                    <div style={styles.row}>
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        data-testid="local-apply-ports-btn"
-                        disabled={busy}
-                        onClick={() => {
-                          void runAction(() =>
-                            api.updateLocalServer({
-                              baseIp: baseIpDraft.trim() || "127.0.0.1",
-                              sshPort: Number(sshPortDraft) || 2222,
-                              webPort: Number(webPortDraft) || 3000,
-                            }),
-                          ).then((ok) => {
-                            if (ok) setEditingPorts(false);
-                          });
+              {showPortsEditor && (
+                <div
+                  style={styles.flatDividerBlock}
+                  data-testid="local-ports-editor"
+                >
+                  <div style={styles.grid3}>
+                    <div style={styles.field}>
+                      <label style={styles.label} htmlFor="ar-local-ip-select">
+                        {t.local.baseIp}
+                      </label>
+                      <select
+                        id="ar-local-ip-select"
+                        data-testid="local-ip-select"
+                        style={styles.select}
+                        value={selectedIfaceValue}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === CUSTOM_IP_VALUE) {
+                            setCustomIpMode(true);
+                          } else {
+                            setCustomIpMode(false);
+                            setBaseIpDraft(val);
+                          }
                         }}
                       >
-                        {t.local.applyPorts}
-                      </Button>
+                        {networkInterfaces.map((iface) => (
+                          <option key={iface.address} value={iface.address}>
+                            {formatInterfaceLabel(iface)}
+                          </option>
+                        ))}
+                        <option value={CUSTOM_IP_VALUE}>
+                          {t.local.interfaceCustom}
+                        </option>
+                      </select>
+                      {selectedIfaceValue === CUSTOM_IP_VALUE && (
+                        <Input
+                          id="ar-local-ip"
+                          data-testid="local-ip-input"
+                          value={baseIpDraft}
+                          onChange={(e) => setBaseIpDraft(e.target.value)}
+                          placeholder={t.local.customIpPlaceholder}
+                        />
+                      )}
+                    </div>
+                    <div style={styles.field}>
+                      <label style={styles.label} htmlFor="ar-local-ssh-port">
+                        {t.local.sshPort}
+                      </label>
+                      <Input
+                        id="ar-local-ssh-port"
+                        data-testid="local-ssh-port-input"
+                        type="number"
+                        value={sshPortDraft}
+                        onChange={(e) => setSshPortDraft(e.target.value)}
+                      />
+                    </div>
+                    <div style={styles.field}>
+                      <label style={styles.label} htmlFor="ar-local-web-port">
+                        {t.local.webPort}
+                      </label>
+                      <Input
+                        id="ar-local-web-port"
+                        data-testid="local-web-port-input"
+                        type="number"
+                        value={webPortDraft}
+                        onChange={(e) => setWebPortDraft(e.target.value)}
+                      />
                     </div>
                   </div>
-                </>
+
+                  <div style={styles.row}>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      data-testid="local-apply-ports-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        void runAction(() =>
+                          api.updateLocalServer({
+                            baseIp: baseIpDraft.trim() || "127.0.0.1",
+                            sshPort: Number(sshPortDraft) || 2222,
+                            webPort: Number(webPortDraft) || 3000,
+                          }),
+                        ).then((ok) => {
+                          if (ok) setEditingPorts(false);
+                        });
+                      }}
+                    >
+                      {t.local.applyPorts}
+                    </Button>
+                  </div>
+                </div>
               )}
 
               {localServer.error && (
@@ -1415,118 +1434,65 @@ export function AgentRemoteSettingsPage({
               )}
 
               {localServer.initialAdminPassword && (
-                <>
-                  <div style={styles.divider} />
-                  <div
-                    style={styles.rowBetween}
-                    data-testid="local-initial-password-box"
-                  >
-                    <span style={styles.muted}>{t.local.initialPasswordLabel}</span>
-                    <div style={styles.row}>
-                      <code style={styles.code}>
-                        {localServer.initialAdminPassword}
-                      </code>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="copy-initial-password-btn"
-                        onClick={() =>
-                          copyText("admin-pw", localServer.initialAdminPassword ?? "")
-                        }
-                      >
-                        {copiedKey === "admin-pw"
-                          ? t.banner.copied
-                          : t.local.copyPassword}
-                      </Button>
-                    </div>
+                <div
+                  style={styles.flatDividerRow}
+                  data-testid="local-initial-password-box"
+                >
+                  <span style={styles.muted}>{t.local.initialPasswordLabel}</span>
+                  <div style={styles.row}>
+                    <code style={styles.code}>
+                      {localServer.initialAdminPassword}
+                    </code>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="copy-initial-password-btn"
+                      onClick={() =>
+                        copyText("admin-pw", localServer.initialAdminPassword ?? "")
+                      }
+                    >
+                      {copiedKey === "admin-pw"
+                        ? t.banner.copied
+                        : t.local.copyPassword}
+                    </Button>
                   </div>
-                </>
+                </div>
               )}
 
               {snapshot.dshRemoteHost?.installed && (
-                <>
-                  <div style={styles.divider} />
-                  <div style={styles.rowBetween} data-testid="dsh-remote-host-bar">
-                    <span style={styles.label}>{t.local.dshRemoteTitle}</span>
-                    {snapshot.dshRemoteHost.loopbackPortAllowed ? (
-                      <span data-testid="dsh-remote-port-allowed-badge">
-                        <Tag tone="success">
-                          {t.local.dshRemotePortAllowed} (:{localCfg.webPort})
-                        </Tag>
-                      </span>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="dsh-remote-allow-port-btn"
-                        disabled={busy}
-                        onClick={() =>
-                          void runAction(() => api.allowLocalPortInDshRemote())
-                        }
-                      >
-                        {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
-                      </Button>
-                    )}
-                  </div>
-                </>
+                <div style={styles.flatDividerRow} data-testid="dsh-remote-host-bar">
+                  <span style={styles.label}>{t.local.dshRemoteTitle}</span>
+                  {snapshot.dshRemoteHost.loopbackPortAllowed ? (
+                    <span data-testid="dsh-remote-port-allowed-badge">
+                      <Tag tone="success">
+                        {t.local.dshRemotePortAllowed} (:{localCfg.webPort})
+                      </Tag>
+                    </span>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="dsh-remote-allow-port-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(() => api.allowLocalPortInDshRemote())
+                      }
+                    >
+                      {t.local.dshRemoteAllowPort} (:{localCfg.webPort})
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           );
         })()}
       </section>
 
-      {/* 2B. Local Agents */}
-      <section style={styles.card} data-testid="local-runtime-card">
-        <div style={styles.rowBetween}>
-          <h2 style={styles.title}>{t.local.runtimeTitle}</h2>
-          <span data-testid="local-expose-switch">
-            <Switch
-              checked={localCfg.exposeLocalRuntime}
-              disabled={busy}
-              label={t.local.exposeLocalRuntime}
-              onChange={(next) =>
-                void runAction(() =>
-                  api.updateLocalServer({ exposeLocalRuntime: next }),
-                )
-              }
-            />
-          </span>
-        </div>
-
-        {localCfg.exposeLocalRuntime && (
-          <div style={styles.subPanel} data-testid="local-runtime-details">
-            <div style={styles.rowBetween}>
-              {localServer.agents.length === 0 ? (
-                <span style={styles.tertiary}>{t.local.noAgents}</span>
-              ) : (
-                <div style={styles.row} data-testid="local-agent-badges">
-                  {localServer.agents.map((agent) => (
-                    <Tag key={agent.id} tone="outline">
-                      {agent.name}
-                    </Tag>
-                  ))}
-                </div>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="local-refresh-agents-btn"
-                disabled={busy}
-                onClick={() => void runAction(() => api.probeLocalAgents())}
-              >
-                {t.local.refreshAgents}
-              </Button>
-            </div>
-          </div>
-        )}
-      </section>
-
       {/* 3. Binary Runtime footer ONLY when non-ready/error or custom binaryPath set */}
       {showBinaryFooter && (
-        <section style={styles.compactCard} data-testid="binary-footer-section">
+        <section style={styles.section} data-testid="binary-footer-section">
           <div style={styles.rowBetween}>
             <div style={styles.row} data-testid="binary-status-summary">
               <StateDot state={getBinaryStateDot(binary.state)} />
@@ -1547,7 +1513,7 @@ export function AgentRemoteSettingsPage({
           </div>
 
           {binaryExpanded && (
-            <div style={styles.subPanel} data-testid="binary-details">
+            <div style={styles.flatSubSection} data-testid="binary-details">
               {binary.binaryPath && (
                 <div style={styles.rowBetween}>
                   <span style={styles.label}>{t.binary.resolvedPathLabel}</span>

@@ -841,38 +841,118 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     }
   });
 
-  it("locale/*.json meta.detail points to real packaged Markdown files without leading ./", () => {
+  it("auto-probes local agents (excluding dsh) when Share This Device is enabled even with exposeLocalRuntime=false", async () => {
+    expect(fs.existsSync(COMPILED_BIN)).toBe(true);
+
+    const dshHome = createTempDir("dsh-local-auto-probe-");
+    const webPort = await getFreePort();
+    const sshPort = await getFreePort();
+
+    const { ctx } = createRealContractDshContext({
+      dshHome,
+      acpAdapterInstalled: true,
+    });
+
+    const plugin = await createAgentRemotePlugin(ctx, {
+      initialConfig: {
+        binaryPath: COMPILED_BIN,
+        localServer: {
+          enabled: false,
+          baseIp: "127.0.0.1",
+          sshPort,
+          webPort,
+          exposeLocalRuntime: false,
+          localTools: "client",
+          preferSandboxPlacement: true,
+        },
+      },
+      autoStart: true,
+    });
+
+    let probeCount = 0;
+    const origProbe = plugin.localServerManager.probeLocalAgents.bind(
+      plugin.localServerManager,
+    );
+    plugin.localServerManager.probeLocalAgents = async () => {
+      probeCount += 1;
+      return await origProbe();
+    };
+
+    try {
+      const snap = await plugin.rpc.updateLocalServer({ enabled: true });
+      expect(snap.localServer.status).toBe("running");
+      expect(snap.settings.localServer.exposeLocalRuntime).toBe(false);
+      expect(probeCount).toBe(1);
+      expect(snap.localServer.agents.some((a) => a.id === "dsh")).toBe(false);
+    } finally {
+      await plugin.dispose();
+    }
+
+    // Also verify init() auto-probes when enabled=true and exposeLocalRuntime=false
+    const webPort2 = await getFreePort();
+    const sshPort2 = await getFreePort();
+    const { ctx: ctx2 } = createRealContractDshContext({
+      dshHome: createTempDir("dsh-local-init-probe-"),
+      acpAdapterInstalled: true,
+    });
+    const plugin2 = await createAgentRemotePlugin(ctx2, {
+      initialConfig: {
+        binaryPath: COMPILED_BIN,
+        localServer: {
+          enabled: true,
+          baseIp: "127.0.0.1",
+          sshPort: sshPort2,
+          webPort: webPort2,
+          exposeLocalRuntime: false,
+          localTools: "client",
+          preferSandboxPlacement: true,
+        },
+      },
+      autoStart: false,
+    });
+    let initProbeCount = 0;
+    const origInitProbe = plugin2.localServerManager.probeLocalAgents.bind(
+      plugin2.localServerManager,
+    );
+    plugin2.localServerManager.probeLocalAgents = async () => {
+      initProbeCount += 1;
+      return await origInitProbe();
+    };
+    try {
+      const snap2 = await plugin2.init();
+      expect(snap2.localServer.status).toBe("running");
+      expect(initProbeCount).toBe(1);
+      expect(snap2.localServer.agents.some((a) => a.id === "dsh")).toBe(false);
+    } finally {
+      await plugin2.dispose();
+    }
+  }, 30_000);
+
+  it("locale/*.json omits redundant meta.detail, removes docs/DETAIL*.md, and keeps docs/SKILL.md", () => {
     const pkgJson = JSON.parse(
       fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8"),
     ) as {
+      dependencies?: Record<string, string>;
       files?: string[];
       dsh?: { client?: { immediately?: boolean } };
     };
+    expect(pkgJson.dependencies).toBeUndefined();
     expect(pkgJson.files).toContain("docs");
     expect(pkgJson.dsh?.client?.immediately).toBeUndefined();
 
-    const expectedDetails: Record<string, string> = {
-      "locale/zh.json": "docs/DETAIL.zh.md",
-      "locale/en.json": "docs/DETAIL.md",
-    };
-
-    for (const [localeRel, expectedDetail] of Object.entries(expectedDetails)) {
+    for (const localeRel of ["locale/zh.json", "locale/en.json"]) {
       const localeJson = JSON.parse(
         fs.readFileSync(path.join(PKG_DIR, localeRel), "utf8"),
-      ) as { meta?: { detail?: string } };
-      const detailPath = localeJson.meta?.detail;
-      expect(detailPath).toBe(expectedDetail);
-      expect(detailPath!.startsWith("./")).toBe(false);
-      expect(detailPath!.startsWith("/")).toBe(false);
-      expect(detailPath!.endsWith(".md")).toBe(true);
-
-      const absTarget = path.join(PKG_DIR, detailPath!);
-      expect(fs.existsSync(absTarget)).toBe(true);
-      expect(fs.statSync(absTarget).isFile()).toBe(true);
-      expect(fs.readFileSync(absTarget, "utf8").trim().length).toBeGreaterThan(0);
-
-      const topDir = detailPath!.split("/")[0]!;
-      expect(pkgJson.files).toContain(topDir);
+      ) as { meta?: { description?: string; detail?: string } };
+      expect(localeJson.meta?.description?.trim().length).toBeGreaterThan(0);
+      expect(localeJson.meta?.detail).toBeUndefined();
     }
+
+    expect(fs.existsSync(path.join(PKG_DIR, "docs/DETAIL.md"))).toBe(false);
+    expect(fs.existsSync(path.join(PKG_DIR, "docs/DETAIL.zh.md"))).toBe(false);
+
+    const skillPath = path.join(PKG_DIR, "docs/SKILL.md");
+    expect(fs.existsSync(skillPath)).toBe(true);
+    expect(fs.readFileSync(skillPath, "utf8").trim().length).toBeGreaterThan(0);
   });
 });

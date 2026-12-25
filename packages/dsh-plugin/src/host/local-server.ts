@@ -232,12 +232,8 @@ export class LocalServerManager {
       await this.start();
     }
 
-    if (next.exposeLocalRuntime) {
-      await this.probeLocalAgents().catch((err) => {
-        this.updateState({
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
+    if (next.enabled || next.exposeLocalRuntime) {
+      await this.probeLocalAgents().catch(() => {});
     }
   }
 
