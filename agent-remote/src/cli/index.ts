@@ -178,7 +178,9 @@ const serveCommand = defineCommand({
       proxyServerPort: proxyServer.port,
     });
 
-    if (sshServer.devicePort) console.info("DSH device listener " + sshServer.devicePort);
+    if (sshServer.devicePort) {
+      console.info(`DSH device listener ${sshServer.devicePort}`);
+    }
     const wsBridge = createBunWsSshBridge({
       sshServer,
       trustProxy,
@@ -756,7 +758,7 @@ export const mainCommand = defineCommand({
 if (import.meta.main) {
   const internalCmd = process.argv[2];
   if (internalCmd === "__dsh-device-auth") {
-    process.stdout.write(JSON.stringify({ version: 1 }) + "\n");
+    process.stdout.write(`${JSON.stringify({ version: 1 })}\n`);
     process.exit(0);
   }
   if (internalCmd === "__sandbox-exec") {

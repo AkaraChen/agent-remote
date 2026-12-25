@@ -90,12 +90,18 @@ async function connectSshClient(
 
   const connectConfig = buildSshConnectConfig(
     options.bridgeKey ? { host: options.host, username: "dsh-device" } : options,
-    onHostKey, wsStream,
+    onHostKey,
+    wsStream,
   );
 
   if (options.bridgeKey) {
-    if (endpoint.transport !== "tcp" || endpoint.host !== "127.0.0.1" ||
-        !/^[a-f0-9]{64}$/.test(options.bridgeKey)) throw new Error("Invalid DSH bridge");
+    if (
+      endpoint.transport !== "tcp" ||
+      endpoint.host !== "127.0.0.1" ||
+      !/^[a-f0-9]{64}$/.test(options.bridgeKey)
+    ) {
+      throw new Error("Invalid DSH bridge");
+    }
     const socket = net.connect(endpoint.port, endpoint.host);
     socket.write(Buffer.from(options.bridgeKey, "hex"));
     connectConfig.sock = socket;
@@ -233,7 +239,7 @@ export async function fetchRemoteAgents(
       options.password ??
       process.env.AGENT_REMOTE_PASSWORD ??
       (!options.identityPath && !options.privateKey ? saved?.password : undefined),
-    identityPath: saved?.bridgeKey ? undefined : options.identityPath ?? saved?.identityPath,
+    identityPath: saved?.bridgeKey ? undefined : (options.identityPath ?? saved?.identityPath),
     bridgeKey: saved?.bridgeKey,
   };
 
@@ -290,7 +296,7 @@ export async function fetchRemoteAgents(
           {
             host: canonical,
             username: resolvedAuth.username,
-            bridgeKey: resolvedAuth.bridgeKey,
+            ...(resolvedAuth.bridgeKey ? { bridgeKey: resolvedAuth.bridgeKey } : {}),
             hostKeyFingerprint: observedFingerprint,
             ...(resolvedAuth.identityPath ? { identityPath: resolvedAuth.identityPath } : {}),
             updatedAt: new Date().toISOString(),
@@ -412,7 +418,7 @@ export async function openRemoteAcpSession(
       options.password ??
       process.env.AGENT_REMOTE_PASSWORD ??
       (!options.identityPath && !options.privateKey ? saved?.password : undefined),
-    identityPath: saved?.bridgeKey ? undefined : options.identityPath ?? saved?.identityPath,
+    identityPath: saved?.bridgeKey ? undefined : (options.identityPath ?? saved?.identityPath),
     bridgeKey: saved?.bridgeKey,
   };
 
@@ -465,7 +471,7 @@ export async function openRemoteAcpSession(
           {
             host: canonical,
             username: resolvedAuth.username,
-            bridgeKey: resolvedAuth.bridgeKey,
+            ...(resolvedAuth.bridgeKey ? { bridgeKey: resolvedAuth.bridgeKey } : {}),
             hostKeyFingerprint: observedFingerprint,
             ...(resolvedAuth.identityPath ? { identityPath: resolvedAuth.identityPath } : {}),
             updatedAt: new Date().toISOString(),

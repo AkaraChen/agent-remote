@@ -240,7 +240,8 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
 
     try {
       sshServer = await startSshGatewayServer({
-        db: dbCtx.db, deviceKey: key,
+        db: dbCtx.db,
+        deviceKey: key,
         host: "127.0.0.1",
         port: 0,
         dataDir,
@@ -250,13 +251,18 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
       });
 
       // A direct loopback connection cannot assert the device principal.
-      await expect(fetchRemoteAgents({
-        host: "127.0.0.1:" + sshServer.port, username: "dsh-device",
-        configPath: path.join(dshHome, "direct.json"), acceptTofu: true,
-      })).rejects.toThrow();
+      await expect(
+        fetchRemoteAgents({
+          host: `127.0.0.1:${sshServer.port}`,
+          username: "dsh-device",
+          configPath: path.join(dshHome, "direct.json"),
+          acceptTofu: true,
+        }),
+      ).rejects.toThrow();
       const remote = mockRemote("dev-lab-gpu");
       provider = new AgentShareStreamHost({ get: () => remote.host }, () => ({
-        port: sshServer!.devicePort!, key,
+        port: sshServer!.devicePort!,
+        key,
       }));
       const acpEntry: CordisEntryLike = {
         id: "dsh-acp-adapter",
@@ -345,7 +351,6 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
           transport: "dsh-remote-p2p",
           host: "",
           dshRemoteDeviceId: "dev-lab-gpu",
-
           tools: "client",
           placement: "outside",
         });

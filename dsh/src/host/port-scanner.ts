@@ -191,24 +191,27 @@ export async function suggestLocalPorts(
     };
   }
 
-  const exemptPorts =
+  const sshExemptPorts =
     selfHeld && areBindIpsOverlapping(selfHeld.baseIp, baseIp)
-      ? new Set<number>([selfHeld.sshPort, selfHeld.webPort])
+      ? new Set<number>([selfHeld.sshPort])
       : undefined;
+  const webExemptPorts = selfHeld
+    ? new Set<number>([selfHeld.webPort])
+    : undefined;
 
   const sshPort = await findAvailablePort({
     startPort: preferredSsh,
     baseIp,
     requireBrowserSafe: false,
-    exemptPorts,
+    exemptPorts: sshExemptPorts,
   });
 
   const webPort = await findAvailablePort({
     startPort: preferredWeb,
-    baseIp,
+    baseIp: "127.0.0.1",
     excludePort: sshPort,
     requireBrowserSafe: true,
-    exemptPorts,
+    exemptPorts: webExemptPorts,
   });
 
   return {
@@ -272,15 +275,18 @@ export async function validateLocalServerConfig(
 
   const shouldCheckPorts = options.checkPortsAvailable ?? config.enabled;
   if (shouldCheckPorts) {
-    const exemptPorts =
+    const sshExemptPorts =
       selfHeld && areBindIpsOverlapping(selfHeld.baseIp, baseIp)
-        ? new Set<number>([selfHeld.sshPort, selfHeld.webPort])
+        ? new Set<number>([selfHeld.sshPort])
         : undefined;
+    const webExemptPorts = selfHeld
+      ? new Set<number>([selfHeld.webPort])
+      : undefined;
 
     const sshAvailable = await isPortAvailableOnIp(
       config.sshPort,
       baseIp,
-      exemptPorts,
+      sshExemptPorts,
     );
     if (!sshAvailable) {
       throw new Error(
@@ -290,12 +296,12 @@ export async function validateLocalServerConfig(
 
     const webAvailable = await isPortAvailableOnIp(
       config.webPort,
-      baseIp,
-      exemptPorts,
+      "127.0.0.1",
+      webExemptPorts,
     );
     if (!webAvailable) {
       throw new Error(
-        `Web 端口 ${config.webPort} 在 ${baseIp} 上已被占用 (EADDRINUSE)`,
+        `Web 端口 ${config.webPort} 在 127.0.0.1 上已被占用 (EADDRINUSE)`,
       );
     }
   }

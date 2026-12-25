@@ -14,6 +14,7 @@ import type {
 import { getLocaleBundle } from "./i18n.ts";
 import {
   emitSessionSandboxState,
+  subscribeSandboxBinaryReady,
   subscribeSessionSandboxState,
 } from "./sandbox-bus.ts";
 
@@ -151,6 +152,7 @@ export function SandboxSidebarPanel({
   const t = React.useMemo(() => getLocaleBundle(locale), [locale]);
   const [state, setState] = React.useState<SessionSandboxState | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const effectiveSessionId = sessionId?.trim() || "";
 
@@ -160,12 +162,15 @@ export function SandboxSidebarPanel({
       return;
     }
     let active = true;
-    void api
-      .getSessionSandbox(effectiveSessionId)
-      .then((next) => {
-        if (active) setState(next);
-      })
-      .catch(() => {});
+    const refresh = () => {
+      void api
+        .getSessionSandbox(effectiveSessionId)
+        .then((next) => {
+          if (active) setState(next);
+        })
+        .catch(() => {});
+    };
+    refresh();
 
     const unsub = subscribeSessionSandboxState((next) => {
       if (active && next.sessionId === effectiveSessionId) {
@@ -173,18 +178,16 @@ export function SandboxSidebarPanel({
       }
     });
 
-    const timer = setInterval(() => {
-      void api
-        .getSessionSandbox(effectiveSessionId)
-        .then((next) => {
-          if (active) setState(next);
-        })
-        .catch(() => {});
-    }, 3_000);
+    const unsubBinary = subscribeSandboxBinaryReady(() => {
+      if (active) refresh();
+    });
+
+    const timer = setInterval(refresh, 3_000);
 
     return () => {
       active = false;
       unsub();
+      unsubBinary();
       clearInterval(timer);
     };
   }, [api, effectiveSessionId]);
@@ -200,6 +203,7 @@ export function SandboxSidebarPanel({
   }
 
   const enabled = Boolean(state?.enabled);
+  const binaryReady = state ? state.binaryReady !== false : true;
   const effectiveMode: SandboxNetworkMode = state?.effectiveNetworkMode ?? "none";
   const canPublicOnly = Boolean(state?.canEnforcePublicOnlyNetwork);
   const auditEvents = state?.auditEvents ?? [];
@@ -210,10 +214,13 @@ export function SandboxSidebarPanel({
     networkMode?: SandboxNetworkMode;
   }) => {
     setBusy(true);
+    setErrorMsg(null);
     try {
       const next = await api.setSessionSandbox(effectiveSessionId, patch);
       setState(next);
       emitSessionSandboxState(next);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -221,10 +228,13 @@ export function SandboxSidebarPanel({
 
   const clearAudit = async () => {
     setBusy(true);
+    setErrorMsg(null);
     try {
       const next = await api.clearSessionSandboxAudit(effectiveSessionId);
       setState(next);
       emitSessionSandboxState(next);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -238,7 +248,7 @@ export function SandboxSidebarPanel({
           <span data-testid="sandbox-sidebar-switch">
             <Switch
               checked={enabled}
-              disabled={busy}
+              disabled={busy || !binaryReady}
               label={t.sandbox.panelTitle}
               onChange={(next) => void updateSandbox({ enabled: next })}
             />
@@ -248,6 +258,31 @@ export function SandboxSidebarPanel({
         <span style={sidebarStyles.muted} data-testid="sandbox-purpose-text">
           {t.sandbox.purposeDescription}
         </span>
+
+        {!binaryReady && (
+          <span
+            style={{
+              ...sidebarStyles.muted,
+              color: "var(--dsw-alias-state-warn-label)",
+            }}
+            data-testid="sandbox-sidebar-binary-hint"
+          >
+            {t.sandbox.binaryNotReadyHint}
+          </span>
+        )}
+
+        {errorMsg && (
+          <span
+            style={{
+              ...sidebarStyles.muted,
+              color: "var(--dsw-alias-state-error-primary)",
+            }}
+            role="alert"
+            data-testid="sandbox-sidebar-error"
+          >
+            {errorMsg}
+          </span>
+        )}
 
         {enabled && (
           <div style={sidebarStyles.factsBlock} data-testid="sandbox-basic-facts">

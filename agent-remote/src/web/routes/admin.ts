@@ -5,7 +5,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { buildAdminAgentList, type AgentProbeFn } from "../../agents/index.ts";
-import type { AppAuth } from "../../auth/index.ts";
+import { hashPassword, type AppAuth } from "../../auth/index.ts";
 import type { HostApiKeyResolverFn } from "../../credentials/index.ts";
 import {
   CreateSshKeyInputSchema,
@@ -16,7 +16,7 @@ import {
   SetUserBanInputSchema,
   UpdateServerSettingsInputSchema,
 } from "../../contracts/index.ts";
-import { user, userSshKeys, type AppDatabase } from "../../db/index.ts";
+import { account, session, user, userSshKeys, type AppDatabase } from "../../db/index.ts";
 import {
   getServerSettingsRaw,
   toServerSettingsDto,
@@ -70,7 +70,7 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
 
       try {
         const result = await auth.api.createUser({
-          headers: c.req.raw.headers,
+          ...(c.get("isControlTokenAuth") ? {} : { headers: c.req.raw.headers }),
           body: {
             name: input.name ?? input.username,
             email,
@@ -107,13 +107,46 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
         }
 
         try {
-          await auth.api.setUserPassword({
-            headers: c.req.raw.headers,
-            body: {
-              userId,
-              newPassword: password,
-            },
-          });
+          if (c.get("isControlTokenAuth")) {
+            const hashed = await hashPassword(password);
+            const now = new Date();
+            const existingAccount = db
+              .select({ id: account.id })
+              .from(account)
+              .where(
+                and(
+                  eq(account.userId, userId),
+                  eq(account.providerId, "credential"),
+                ),
+              )
+              .get();
+            if (existingAccount) {
+              db.update(account)
+                .set({ password: hashed, updatedAt: now })
+                .where(eq(account.id, existingAccount.id))
+                .run();
+            } else {
+              db.insert(account)
+                .values({
+                  id: randomUUID(),
+                  accountId: userId,
+                  providerId: "credential",
+                  userId,
+                  password: hashed,
+                  createdAt: now,
+                  updatedAt: now,
+                })
+                .run();
+            }
+          } else {
+            await auth.api.setUserPassword({
+              headers: c.req.raw.headers,
+              body: {
+                userId,
+                newPassword: password,
+              },
+            });
+          }
           return c.json({ ok: true });
         } catch (err) {
           const mapped = mapAuthError(err);
@@ -136,7 +169,21 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
       }
 
       try {
-        if (banned) {
+        if (c.get("isControlTokenAuth")) {
+          const now = new Date();
+          db.update(user)
+            .set({
+              banned,
+              banReason: banned ? (banReason ?? null) : null,
+              banExpires: null,
+              updatedAt: now,
+            })
+            .where(eq(user.id, userId))
+            .run();
+          if (banned) {
+            db.delete(session).where(eq(session.userId, userId)).run();
+          }
+        } else if (banned) {
           await auth.api.banUser({
             headers: c.req.raw.headers,
             body: {
@@ -175,10 +222,14 @@ export function createAdminRoutes(deps: AdminRoutesDeps) {
       }
 
       try {
-        await auth.api.removeUser({
-          headers: c.req.raw.headers,
-          body: { userId },
-        });
+        if (c.get("isControlTokenAuth")) {
+          db.delete(user).where(eq(user.id, userId)).run();
+        } else {
+          await auth.api.removeUser({
+            headers: c.req.raw.headers,
+            body: { userId },
+          });
+        }
         return c.json({ ok: true });
       } catch (err) {
         const mapped = mapAuthError(err);

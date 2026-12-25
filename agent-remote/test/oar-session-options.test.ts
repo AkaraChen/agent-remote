@@ -3,7 +3,7 @@ import { defaultRuntimes } from "@botiverse/oar";
 import { buildOarSessionOptions, CONFLICTING_BUILTIN_TOOLS } from "../src/engine/oar-adapter.ts";
 
 function options(id: string, workspace = true) {
-  const runtime = defaultRuntimes.list().find(r => r.id === id)!;
+  const runtime = defaultRuntimes.list().find((r) => r.id === id)!;
   return buildOarSessionOptions({
     cwd: "/tmp",
     runtime,

@@ -670,8 +670,7 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
 
     try {
       await remoteServer.start();
-      const srvState = remoteServer.getState();
-      const adminPassword = srvState.initialAdminPassword!;
+      const adminPassword = (await remoteServer.getAdminPassword())!;
       expect(adminPassword).toBeTruthy();
 
       await plugin.rpc.saveRemoteServer({

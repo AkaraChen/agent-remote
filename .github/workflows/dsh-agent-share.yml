@@ -28,7 +28,7 @@ jobs:
       - run: bun run --cwd dsh typecheck
       - uses: dtolnay/rust-toolchain@stable
       - run: bun run --cwd agent-remote compile
-      - run: bun test dsh/test/binary-manager.test.ts dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts dsh/test/client-ui.test.tsx dsh/test/network-and-skill.test.ts
+      - run: bun test agent-remote/test/oar-session-options.test.ts dsh/test/stage19-ux-flows.test.ts dsh/test/binary-manager.test.ts dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts dsh/test/client-ui.test.tsx dsh/test/network-and-skill.test.ts
         env:
           TEST_AGENT_REMOTE_BIN: ${{ github.workspace }}/agent-remote/dist/agent-remote
       - name: Test standalone npm pack

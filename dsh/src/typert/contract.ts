@@ -42,6 +42,7 @@ export const SessionSandboxAuditEventSchema = z.strictObject({
 export const SessionSandboxStateSchema = z.strictObject({
   sessionId: z.string(),
   enabled: z.boolean(),
+  binaryReady: z.boolean(),
   networkMode: SandboxNetworkModeSchema,
   effectiveNetworkMode: SandboxNetworkModeSchema,
   workspacePath: z.string().nullable(),
@@ -82,7 +83,7 @@ export const BinaryStatusSchema = z.strictObject({
   state: z.enum(["idle", "checking", "downloading", "verifying", "ready", "error"]),
   binaryPath: z.string().nullable(),
   version: z.string(),
-  source: z.enum(["custom", "env", "package", "cache", "download"]).nullable(),
+  source: z.enum(["custom", "env", "cache", "download"]).nullable(),
   downloadedBytes: z.number(),
   totalBytes: z.number().nullable(),
   percent: z.number().nullable(),
@@ -200,17 +201,40 @@ export const PluginSettingsStateSchema = z.strictObject({
   remoteServers: z.array(RemoteServerCardSchema),
 });
 
+export const SharedMemberInfoSchema = z.strictObject({
+  id: z.string(),
+  username: z.string(),
+  isDevice: z.boolean().optional(),
+  banned: z.boolean(),
+  disabledAgents: z.array(z.string()),
+  shareSecret: z.string().nullable(),
+});
+
+export const CreateSharedMemberInputSchema = z.strictObject({
+  username: z.string(),
+  disabledAgents: z.array(z.string()).optional(),
+});
+
+export const UpdateSharedMemberInputSchema = z.strictObject({
+  userId: z.string(),
+  disabledAgents: z.array(z.string()).optional(),
+  enabled: z.boolean().optional(),
+  rotateSecret: z.boolean().optional(),
+});
+
 export const PluginStateSnapshotSchema = z.strictObject({
   hostname: z.string().optional(),
   settings: PluginSettingsStateSchema,
   binary: BinaryStatusSchema,
   localServer: LocalServerStateSchema,
   acpAdapterInstalled: z.boolean(),
+  acpAdapterRecommendedSpec: z.string(),
   syncedEntryIds: z.array(z.string()),
   dshRemoteHost: DshRemoteHostStatusSchema,
   dshRemoteClient: DshRemoteClientStatusSchema,
   networkInterfaces: z.array(NetworkInterfaceOptionSchema),
   sandboxCapabilities: SandboxCapabilitiesSummarySchema,
+  sharedMembers: z.array(SharedMemberInfoSchema),
 });
 
 export const ProbeRemoteOptionsSchema = z
@@ -366,6 +390,21 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
     "clearSessionSandboxAudit",
     [{ name: "sessionId", schema: z.string() }],
     SessionSandboxStateSchema,
+  ),
+  defineDirectInvocation(
+    "createSharedMember",
+    [{ name: "input", schema: CreateSharedMemberInputSchema }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "updateSharedMember",
+    [{ name: "input", schema: UpdateSharedMemberInputSchema }],
+    PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "deleteSharedMember",
+    [{ name: "userId", schema: z.string() }],
+    PluginStateSnapshotSchema,
   ),
 ]);
 

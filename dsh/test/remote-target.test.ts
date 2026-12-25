@@ -91,7 +91,7 @@ it("runs concurrent full-duplex streams and closes sockets on revoke, disconnect
     const incoming = once(server, "connection");
     const local = dial(manager, await manager.ensureBridge(card));
     const [peer] = await incoming as [Socket];
-    expect((await collect(peer, 64)).subarray(0,32)).toEqual(Buffer.alloc(32,1));
+    expect((await collect(peer, 64)).subarray(0, 32)).toEqual(Buffer.alloc(32, 1));
     sockets.push(local, peer);
     return { local, peer };
   };
@@ -161,8 +161,11 @@ it("reports a missing local device CLI before requesting a bridge key", async ()
   const missing = join(tmpdir(), "missing-agent-remote-" + randomBytes(8).toString("hex"));
   const bridgeKey = mock(() => "unused");
   const manager = new RemoteServersManager({
-    dshHome: tmpdir(), initialCards: [{ ...card, enabled: true }],
-    ensureBinary: async () => missing, resolveCardHost: () => "127.0.0.1:1", bridgeKey,
+    dshHome: tmpdir(),
+    initialCards: [{ ...card, enabled: true }],
+    ensureBinary: async () => missing,
+    resolveCardHost: () => "127.0.0.1:1",
+    bridgeKey,
   });
   await expect(manager.probeCard(card.id)).rejects.toThrow("Local agent-remote");
   expect(manager.getCard(card.id)?.lastError).toContain(missing);

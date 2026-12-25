@@ -1,5 +1,5 @@
-import * as net from "node:net";
 import * as crypto from "node:crypto";
+import * as net from "node:net";
 import type { Duplex } from "node:stream";
 import type { Runtime } from "@botiverse/oar";
 import { and, eq } from "drizzle-orm";
@@ -266,17 +266,34 @@ export async function startSshGatewayServer(
           // Only the private, authenticated IPC listener sets device. TCP and WS
           // always use the ordinary server, regardless of username or source IP.
           if (device) {
-            if (ctx.method !== "none" || username !== "dsh-device") return ctx.reject();
-            const id = "dsh-" + device;
+            if (ctx.method !== "none" || username !== "dsh-device") {
+              ctx.reject();
+              return;
+            }
+            const id = `dsh-${device}`;
             const now = new Date();
-            options.db.insert(user).values({
-              id, name: "DSH " + device.slice(0, 12), email: id + "@device.invalid",
-              role: "user", createdAt: now, updatedAt: now,
-            }).onConflictDoNothing().run();
+            options.db
+              .insert(user)
+              .values({
+                id,
+                name: `DSH ${device.slice(0, 12)}`,
+                email: `${id}@device.invalid`,
+                role: "user",
+                createdAt: now,
+                updatedAt: now,
+              })
+              .onConflictDoNothing()
+              .run();
             const row = options.db.select().from(user).where(eq(user.id, id)).get();
-            if (!row || row.banned || row.role !== "user") return ctx.reject();
+            if (!row || row.banned || row.role !== "user") {
+              ctx.reject();
+              return;
+            }
             authenticatedUser = {
-              id, username, name: row.name, role: "user",
+              id,
+              username,
+              name: row.name,
+              role: "user",
               disabledAgents: parseJsonStringArray(row.disabledAgents),
             };
             clearAuthTimeout();
@@ -596,7 +613,7 @@ export async function startSshGatewayServer(
   let devicePort: number | undefined;
   if (options.deviceKey && /^[a-f0-9]{64}$/.test(options.deviceKey)) {
     const key = Buffer.from(options.deviceKey, "hex");
-    deviceListener = net.createServer(socket => {
+    deviceListener = net.createServer((socket) => {
       socket.setNoDelay(true);
       socket.on("error", () => socket.destroy());
       socket.setTimeout(5000, () => socket.destroy());

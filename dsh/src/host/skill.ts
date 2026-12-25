@@ -35,7 +35,7 @@ const SKILL_INVOCATION = {
 } as const;
 
 const FALLBACK_SKILL_CONTENT = [
-  "# Agent Share (`/agent-remote`)",
+  "# DSH Agent Share (`/agent-remote`)",
   "",
   "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway, and import passwordless `agent-remote://` share URIs.",
 ].join("\n");
@@ -221,6 +221,7 @@ function redactSnapshotForTool(snapshot: PluginStateSnapshot) {
   return {
     binary: snapshot.binary,
     acpAdapterInstalled: snapshot.acpAdapterInstalled,
+    acpAdapterRecommendedSpec: snapshot.acpAdapterRecommendedSpec,
     syncedEntryIds: snapshot.syncedEntryIds,
     dshRemoteHost: snapshot.dshRemoteHost,
     dshRemoteClient: snapshot.dshRemoteClient,
@@ -238,6 +239,14 @@ function redactSnapshotForTool(snapshot: PluginStateSnapshot) {
       agents: snapshot.localServer.agents,
       sandboxAvailable: snapshot.localServer.sandboxAvailable,
     },
+    sharedMembers: (snapshot.sharedMembers ?? []).map((member) => ({
+      id: member.id,
+      username: member.username,
+      banned: member.banned,
+      disabledAgents: member.disabledAgents,
+      // Explicitly omit shareSecret from model-visible tool output
+      hasShareSecret: Boolean(member.shareSecret),
+    })),
     remoteServers: snapshot.settings.remoteServers.map((card) => ({
       id: card.id,
       name: card.name,
@@ -306,7 +315,6 @@ export function createAgentRemoteManageTool(
               }
               const uri = buildP2pShareUri({
                 deviceId,
-                username,
                 fingerprint: snap.localServer.sshFingerprint,
               });
               return toLosslessJson({ text: uri, data: { uri } });
@@ -396,9 +404,14 @@ export function createAgentRemoteManageTool(
               };
             }
             if (parsed.legacyP2p) {
-              return { text: "Legacy Remote link. Request a new PluginStream link or migrate in Agent Share settings.", isError: true };
+              return { text: "Legacy Remote link. Request a new PluginStream link or migrate in DSH Agent Share settings.", isError: true };
             }
-            const authMode = parsed.transport === "dsh-remote-p2p" ? "device" : input.identityPath?.trim() ? "identity" : "password";
+            const authMode =
+              parsed.transport === "dsh-remote-p2p"
+                ? "device"
+                : input.identityPath?.trim()
+                  ? "identity"
+                  : "password";
             const snap = await rpc.saveRemoteServer({
               name:
                 input.name?.trim() ||
@@ -427,9 +440,11 @@ export function createAgentRemoteManageTool(
                 {
                   imported: created ?? null,
                   note:
-                    authMode === "device" ? "Uses the authorized Remote device identity." : authMode === "password"
-                      ? "Imported without password. Enter the password in DSH Settings -> Agent Share -> Edit server."
-                      : "Imported with SSH identity path.",
+                    authMode === "device"
+                      ? "Uses the authorized Remote device identity."
+                      : authMode === "password"
+                        ? "Imported without password. Enter the password in DSH Settings -> DSH Agent Share -> Edit server."
+                        : "Imported with SSH identity path.",
                 },
                 null,
                 2,

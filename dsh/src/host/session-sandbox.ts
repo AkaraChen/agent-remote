@@ -652,16 +652,21 @@ export interface SessionSandboxControllerOptions {
   ctx: DshPluginContext;
   dshHome: string;
   ensureBinary: () => Promise<string>;
+  resolveExistingBinaryPath?: () => string | null;
   getCapabilities: () => SandboxCapabilitiesSummary;
   workerFactory?: SandboxWorkerFactory;
   initialFeatureEnabled?: boolean;
 }
+
+const BINARY_NOT_READY_ERROR =
+  "Sandbox runtime binary is not downloaded yet. Please go to Settings -> DSH Agent Share to download the sandbox component first.";
 
 export class SessionSandboxController {
   private readonly ctx: DshPluginContext;
   private readonly dshHome: string;
   private readonly filePath: string;
   private readonly ensureBinary: () => Promise<string>;
+  private readonly resolveExistingBinaryPath?: () => string | null;
   private readonly getCapabilities: () => SandboxCapabilitiesSummary;
   private readonly workerFactory: SandboxWorkerFactory;
 
@@ -677,6 +682,7 @@ export class SessionSandboxController {
     this.dshHome = options.dshHome;
     this.filePath = getSessionSandboxesFilePath(options.dshHome);
     this.ensureBinary = options.ensureBinary;
+    this.resolveExistingBinaryPath = options.resolveExistingBinaryPath;
     this.getCapabilities = options.getCapabilities;
     this.workerFactory = options.workerFactory ?? spawnNdjsonSandboxWorker;
     this.featureEnabled = options.initialFeatureEnabled ?? true;
@@ -1212,6 +1218,13 @@ export class SessionSandboxController {
     ];
   }
 
+  private isBinaryReady(): boolean {
+    if (!this.resolveExistingBinaryPath) {
+      return true;
+    }
+    return Boolean(this.resolveExistingBinaryPath());
+  }
+
   getState(sessionId: string): SessionSandboxState {
     this.ensureTrackedLiveAgent(sessionId);
     const rec = this.getOrCreateSession(sessionId);
@@ -1225,6 +1238,7 @@ export class SessionSandboxController {
     return {
       sessionId,
       enabled: rec.enabled,
+      binaryReady: this.isBinaryReady(),
       networkMode: rec.networkMode,
       effectiveNetworkMode: this.getEffectiveNetworkMode(rec.networkMode),
       workspacePath,
@@ -1245,6 +1259,9 @@ export class SessionSandboxController {
   ): Promise<SessionSandboxState> {
     if (!this.featureEnabled && patch.enabled === true) {
       throw new Error("Session sandbox feature is disabled in plugin settings.");
+    }
+    if (patch.enabled === true && !this.isBinaryReady()) {
+      throw new Error(BINARY_NOT_READY_ERROR);
     }
     this.ensureTrackedLiveAgent(sessionId);
     const rec = this.getOrCreateSession(sessionId);
@@ -1309,7 +1326,7 @@ export class SessionSandboxController {
       if (token === "status") {
         return {
           kind: "success",
-          text: "Session sandbox feature is disabled in Agent Share plugin settings.",
+          text: "Session sandbox feature is disabled in DSH Agent Share plugin settings.",
         };
       }
       if (token === "off" || token === "disable") {
@@ -1321,34 +1338,41 @@ export class SessionSandboxController {
       }
       return {
         kind: "error",
-        text: "Session sandbox feature is disabled in Agent Share plugin settings. Re-enable it in Settings -> Agent Share.",
+        text: "Session sandbox feature is disabled in DSH Agent Share plugin settings. Re-enable it in Settings -> DSH Agent Share.",
       };
     }
 
     let state: SessionSandboxState;
-    if (!token) {
-      const current = this.getState(sessionId);
-      state = await this.setState(sessionId, { enabled: !current.enabled });
-    } else if (token === "on" || token === "enable") {
-      state = await this.setState(sessionId, { enabled: true });
-    } else if (token === "off" || token === "disable") {
-      state = await this.setState(sessionId, { enabled: false });
-    } else if (token === "public-only" || token === "public") {
-      state = await this.setState(sessionId, {
-        enabled: true,
-        networkMode: "public-only",
-      });
-    } else if (token === "none" || token === "offline") {
-      state = await this.setState(sessionId, {
-        enabled: true,
-        networkMode: "none",
-      });
-    } else if (token === "status") {
-      state = this.getState(sessionId);
-    } else {
+    try {
+      if (!token) {
+        const current = this.getState(sessionId);
+        state = await this.setState(sessionId, { enabled: !current.enabled });
+      } else if (token === "on" || token === "enable") {
+        state = await this.setState(sessionId, { enabled: true });
+      } else if (token === "off" || token === "disable") {
+        state = await this.setState(sessionId, { enabled: false });
+      } else if (token === "public-only" || token === "public") {
+        state = await this.setState(sessionId, {
+          enabled: true,
+          networkMode: "public-only",
+        });
+      } else if (token === "none" || token === "offline") {
+        state = await this.setState(sessionId, {
+          enabled: true,
+          networkMode: "none",
+        });
+      } else if (token === "status") {
+        state = this.getState(sessionId);
+      } else {
+        return {
+          kind: "error",
+          text: `Unknown /sandbox option "${token}". Usage: /sandbox [on|off|public-only|none|status]`,
+        };
+      }
+    } catch (err) {
       return {
         kind: "error",
-        text: `Unknown /sandbox option "${token}". Usage: /sandbox [on|off|public-only|none|status]`,
+        text: err instanceof Error ? err.message : String(err),
       };
     }
 

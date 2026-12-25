@@ -151,6 +151,19 @@ export class BinaryManager {
     return isUsableBinaryFile(cached) ? cached : null;
   }
 
+  syncExistingBinary(): string | null {
+    const binaryPath = this.resolveExistingBinaryPath();
+    if (!binaryPath) return null;
+    const source = this.customBinaryPath ? "custom"
+      : this.env.AGENT_REMOTE_BIN?.trim() ? "env"
+      : binaryPath === this.verifiedPath ? "package" : "cache";
+    this.updateStatus({
+      state: "ready", binaryPath, source,
+      downloadedBytes: 0, totalBytes: null, percent: 100, error: null,
+    });
+    return binaryPath;
+  }
+
   private verifiedPath?: string;
 
   configure(patch: {

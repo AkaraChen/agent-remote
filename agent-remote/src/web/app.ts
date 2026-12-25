@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { secureHeaders } from "hono/secure-headers";
 import { probeHostAgents, type AgentProbeFn } from "../agents/index.ts";
 import {
@@ -13,7 +13,12 @@ import {
 import type { HostApiKeyResolverFn } from "../credentials/index.ts";
 import type { AppDatabase } from "../db/index.ts";
 import { EMBEDDED_WEB_ASSETS, type EmbeddedWebAsset } from "./embedded-assets.gen.ts";
-import { createRequireAuthMiddleware, type AuthVariables } from "./middleware.ts";
+import {
+  createRequireAuthMiddleware,
+  extractBearerToken,
+  matchesControlToken,
+  type AuthVariables,
+} from "./middleware.ts";
 import { createAdminRoutes } from "./routes/admin.ts";
 import { createMeRoutes } from "./routes/me.ts";
 
@@ -26,6 +31,7 @@ export interface CreateWebAppOptions {
   trustedOrigins?: readonly string[];
   trustProxy?: boolean;
   isLoopbackRequest?: (req: Request) => boolean;
+  controlToken?: string;
 }
 
 const DISK_CONTENT_TYPES: Record<string, string> = {
@@ -101,7 +107,21 @@ export function createWebApp(options: CreateWebAppOptions) {
   const { middleware: loginRateLimitMiddleware } = createLoginRateLimiter(
     options.loginRateLimit,
   );
-  const requireAuth = createRequireAuthMiddleware(options.db, options.auth);
+
+  const resolveIsLoopback = (c: Context): boolean => {
+    if (options.isLoopbackRequest) {
+      return options.isLoopbackRequest(c.req.raw);
+    }
+    if (options.loginRateLimit?.resolveClientIp) {
+      return isLoopbackIp(options.loginRateLimit.resolveClientIp(c));
+    }
+    return false;
+  };
+
+  const requireAuth = createRequireAuthMiddleware(options.db, options.auth, {
+    controlToken: options.controlToken,
+    isLoopbackRequest: resolveIsLoopback,
+  });
 
   const adminRoutes = createAdminRoutes({
     db: options.db,
@@ -132,8 +152,18 @@ export function createWebApp(options: CreateWebAppOptions) {
       return c.json({ error: "Cross-site request forbidden" }, 403);
     }
 
+    const expectedControlToken =
+      options.controlToken !== undefined
+        ? options.controlToken
+        : process.env.AGENT_REMOTE_CONTROL_TOKEN;
+    const bearerToken = extractBearerToken(c.req.raw);
+    const isValidLoopbackControlToken =
+      bearerToken !== null &&
+      resolveIsLoopback(c) &&
+      matchesControlToken(bearerToken, expectedControlToken);
+
     const originHeader = c.req.header("origin");
-    if (originHeader !== undefined) {
+    if (!isValidLoopbackControlToken && originHeader !== undefined) {
       const allowed = isOriginAllowedForRequest(c.req.raw, originHeader, {
         trustedOrigins: options.trustedOrigins,
         trustProxy,

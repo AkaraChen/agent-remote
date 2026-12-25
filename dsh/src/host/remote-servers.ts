@@ -209,7 +209,7 @@ function writePrivateClientConfigFile(
       [canonical]: {
         host: canonical,
         username: entry.username,
-        bridgeKey: entry.bridgeKey,
+        ...(entry.bridgeKey ? { bridgeKey: entry.bridgeKey } : {}),
         hostKeyFingerprint: entry.hostKeyFingerprint ?? "",
         ...(entry.password ? { password: entry.password } : {}),
         ...(entry.identityPath ? { identityPath: entry.identityPath } : {}),
@@ -361,9 +361,11 @@ export class RemoteServersManager {
     const transport: RemoteTransportMode = input.transport ?? "direct";
     const dshRemoteDeviceId = input.dshRemoteDeviceId?.trim() || undefined;
     let host = input.host.trim();
-    const username = transport === "dsh-remote-p2p" ? "dsh-device" : input.username?.trim();
-    if (transport === "direct" && input.authMode === "device") throw new Error("Device authentication requires Remote");
-    const authMode = transport === "dsh-remote-p2p" ? "device" : input.authMode ?? "password";
+    const username = transport === "dsh-remote-p2p" ? "dsh-device" : (input.username?.trim() ?? "");
+    if (transport === "direct" && input.authMode === "device") {
+      throw new Error("Device authentication requires Remote");
+    }
+    const authMode = transport === "dsh-remote-p2p" ? "device" : (input.authMode ?? "password");
     if (transport === "dsh-remote-p2p") {
       if (!dshRemoteDeviceId) {
         throw new Error("DSH Remote P2P device ID is required");
@@ -494,14 +496,16 @@ export class RemoteServersManager {
       if (card.authMode === "device") {
         try {
           const capability = await execBinaryJson<{ version: number }>(
-            binaryPath, ["__dsh-device-auth"], { timeoutMs: 15000 },
+            binaryPath,
+            ["__dsh-device-auth"],
+            { timeoutMs: 15_000 },
           );
           if (capability?.version !== 1) {
             throw new Error("Expected device authentication protocol v1");
           }
         } catch (err) {
           const reason = (err instanceof Error ? err.message : String(err)).slice(0, 300);
-          const message = `Local agent-remote device authentication check failed (${binaryPath}): ${reason}. Check the configured path or install the matching offline plugin package.`;
+          const message = `Local agent-remote device authentication check failed (${binaryPath}): ${reason}. Check the configured path or update the binary.`;
           this.cards[idx] = sanitizeCardForStorage({ ...card, lastError: message });
           await this.onChange?.(this.listCards());
           throw new Error(message);
@@ -509,9 +513,13 @@ export class RemoteServersManager {
         const bridgeKey = this.bridgeKey?.(card.id);
         if (!bridgeKey) throw new Error("DSH device bridge unavailable");
         writePrivateClientConfigFile(clientConfigPath, {
-          host: hostAddr, username: card.username, hostKeyFingerprint: card.fingerprint, bridgeKey,
+          host: hostAddr,
+          username: card.username,
+          hostKeyFingerprint: card.fingerprint,
+          bridgeKey,
         });
       }
+
       let stdinData: string | undefined;
       if (card.authMode === "password") {
         const credKey = getRemotePasswordCredentialKey(card.id);
@@ -570,7 +578,9 @@ export class RemoteServersManager {
       }
     } finally {
       await this.onProbeFinished?.(this.cards[idx] ?? card);
-      if (card.authMode === "device" && !this.getCard(id)?.enabled) this.removeCardClientConfig(id);
+      if (card.authMode === "device" && !this.getCard(id)?.enabled) {
+        this.removeCardClientConfig(id);
+      }
     }
   }
 }

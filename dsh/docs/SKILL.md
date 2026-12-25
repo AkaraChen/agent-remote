@@ -3,7 +3,7 @@ name: agent-remote
 description: Diagnose and manage local/remote agent-remote gateways, Tailscale/NIC addresses, passwordless agent-remote:// share links, Remote PluginStream connections, and session MXC sandboxes.
 ---
 
-# Agent Share (`/agent-remote`)
+# DSH Agent Share (`/agent-remote`)
 
 Use the `agent_remote_manage` tool to inspect and manage `dsh-agent-share` safely without ever handling or exposing plaintext passwords.
 

@@ -111,7 +111,8 @@ export class AgentShareStreamHost {
         try {
           const socket = net.connect(bound.port, "127.0.0.1");
           socket.write(Buffer.concat([
-            Buffer.from(bound.key, "hex"), createHash("sha256").update(peer).digest(),
+            Buffer.from(bound.key, "hex"),
+            createHash("sha256").update(peer).digest(),
           ]));
           await pipeSsh(socket, stream);
         } finally {
@@ -166,7 +167,7 @@ export class DshRemoteP2pBridgeManager {
     this.ctx = ctx;
   }
 
-  getBridgeKey(cardId: string) {
+  getBridgeKey(cardId: string): string | undefined {
     return this.bridges.get(cardId)?.key.toString("hex");
   }
 
@@ -263,7 +264,10 @@ export class DshRemoteP2pBridgeManager {
     try {
       // The ephemeral port alone must not grant local processes access to a paired Host.
       await new Promise<void>((resolve, reject) => {
-        const fail = () => { socket.off("readable", read); reject(new Error("Bridge closed")); };
+        const fail = () => {
+          socket.off("readable", read);
+          reject(new Error("Bridge closed"));
+        };
         const read = () => {
           const proof: Buffer | null = socket.read(32);
           if (!proof) return;

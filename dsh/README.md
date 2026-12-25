@@ -1,6 +1,6 @@
-# dsh-agent-share
+# DSH Agent Share
 
-在 DeepSeek Harness 中共享本机 Agent。连接远端 Agent 时，可选择 **SSH 直连** 或 **DS Harness Remote**。
+在 DeepSeek Harness 中共享本机 Agent，或使用会话沙箱隔离文件读写和命令执行。连接远端 Agent 时，可选择 **SSH 直连** 或 **DS Harness Remote**。
 
 ## 依赖
 
@@ -10,15 +10,15 @@
 
 ## 安装
 
-在 DSH 的 **插件管理** 中搜索并安装 `dsh-agent-share`。重启 DSH 后，打开 **设置 → 插件 → Agent Share**。
+在 DSH 的 **插件管理** 中搜索并安装 `dsh-agent-share`。重启 DSH 后，打开 **设置 → 插件 → DSH Agent Share**。
 
 ## 共享本机 Agent
 
 1. 在 **服务器** 列表中打开 **本机** 开关，确认要共享的 Agent。
 2. 选择连接方式。
-   - **SSH 直连**：选择对方能访问的网卡，在管理面板中为对方创建账号。
+   - **SSH 直连**：选择对方能访问的网卡，在 **共享成员** 中为对方添加账号。
    - **DS Harness Remote**：在共享端的 **第三方插件授权** 中勾选 `dsh-agent-share · stream dsh-agent-share/sshDevice`。已授权设备可免密连接，无需开放端口。
-3. 复制连接串发给对方。SSH 直连时请通过安全渠道另行提供账号和密码。
+3. 通过安全渠道发送连接串。SSH 直连的成员专属连接串可能包含密码，请勿公开分享。
 
 ## 使用远端 Agent
 
