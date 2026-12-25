@@ -1,0 +1,15 @@
+diff --git a/dist/runtimes/codex/open.js b/dist/runtimes/codex/open.js
+index 890d80f809aa7925231e9dfae5360f400d82bab0..d843d1c35cecad5544ad17a8c842c6efdb0fe647 100644
+--- a/dist/runtimes/codex/open.js
++++ b/dist/runtimes/codex/open.js
+@@ -34,6 +34,10 @@ export function codexMcpServersConfig(servers) {
+     }
+     return Object.fromEntries(servers.map((server) => [server.name, isHttpMcpServer(server)
+             ? { url: server.url, ...(server.headers === undefined ? {} : { http_headers: server.headers }), enabled: true,
++                // agent-share delegates these tools to the authenticated ACP bridge.
++                ...(server.origin === "serveMcpTools" && server.name === "workspace" && server.acpApprovedTools
++                    ? { tools: Object.fromEntries(server.acpApprovedTools.map(name => [name, { approval_mode: "approve" }])) }
++                    : {}),
+                 ...(server.origin === "serveMcpTools" ? { required: true, startup_timeout_sec: 30 } : {}) }
+             : { command: server.command, args: server.args ?? [], ...(server.env === undefined ? {} : { env: server.env }), enabled: true }]));
+ }

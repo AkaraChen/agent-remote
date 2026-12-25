@@ -30,3 +30,17 @@ it("preserves other runtimes' builtin denials and plain Codex settings", () => {
   expect(plain.launchArgs).toBeUndefined();
   expect(plain.env).toEqual({ AGENT_REMOTE_PLACEMENT: "outside" });
 });
+
+it("delegates only ACP-gated workspace tools to the bridge in Codex's wire config", async () => {
+  // Exercise the installed OAR patch, including after a dependency upgrade.
+  const modulePath = new URL("./runtimes/codex/open.js", import.meta.resolve("@botiverse/oar"));
+  const { codexMcpServersConfig } = await import(modulePath.href);
+  const server = options("codex").mcpServers![0]!;
+  expect(codexMcpServersConfig([server]).workspace.tools).toEqual({
+    Bash: { approval_mode: "approve" },
+    Write: { approval_mode: "approve" },
+    Edit: { approval_mode: "approve" },
+  });
+  expect(codexMcpServersConfig([{ ...server, name: "other" }]).other.tools).toBeUndefined();
+  expect(codexMcpServersConfig([{ ...server, acpApprovedTools: undefined }]).workspace.tools).toBeUndefined();
+});

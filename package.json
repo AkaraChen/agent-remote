@@ -65,5 +65,8 @@
     "dsh/locale",
     "dsh/docs",
     "dsh/README.md"
-  ]
+  ],
+  "patchedDependencies": {
+    "@botiverse/oar@0.156.0": "patches/@botiverse%2Foar@0.156.0.patch"
+  }
 }
