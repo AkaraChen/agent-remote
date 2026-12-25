@@ -21,12 +21,16 @@ import type {
   AgentPlacement,
   AgentRemoteRpcApi,
   DshRemoteDeviceInfo,
+  LocalServerConfig,
+  NetworkInterfaceKind,
   NetworkInterfaceOption,
   PluginStateSnapshot,
   RemoteAuthMode,
   RemoteServerCard,
   RemoteServerInput,
   RemoteTransportMode,
+  SuggestLocalPortsInput,
+  SuggestedLocalPorts,
   ToolsLocation,
 } from "../shared/types.ts";
 import { getLocaleBundle, type LocaleBundle } from "./i18n.ts";
@@ -782,35 +786,83 @@ export function formatLocalHostname(raw?: string | null): string {
   return cleaned;
 }
 
+const IPV4_RE =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+const INTERFACE_KIND_ORDER: Record<NetworkInterfaceKind, number> = {
+  tailscale: 0,
+  lan: 1,
+  wan: 2,
+  other: 3,
+  any: 4,
+  loopback: 5,
+};
+
 function resolveNetworkInterfaces(
   interfaces?: NetworkInterfaceOption[],
 ): NetworkInterfaceOption[] {
-  if (interfaces && interfaces.length > 0) {
-    return interfaces;
-  }
-  return [
-    {
-      address: "127.0.0.1",
-      label: "127.0.0.1",
-      interfaceName: "lo",
-      kind: "loopback",
-    },
-    {
-      address: "0.0.0.0",
-      label: "0.0.0.0",
-      interfaceName: "any",
-      kind: "any",
-    },
-  ];
+  const list: NetworkInterfaceOption[] =
+    interfaces && interfaces.length > 0
+      ? interfaces
+      : [
+          {
+            address: "0.0.0.0",
+            label: "All Interfaces · 0.0.0.0",
+            interfaceName: "any",
+            kind: "any",
+          },
+          {
+            address: "127.0.0.1",
+            label: "Localhost · 127.0.0.1",
+            interfaceName: "lo",
+            kind: "loopback",
+          },
+        ];
+
+  return [...list].sort((a, b) => {
+    const diff = INTERFACE_KIND_ORDER[a.kind] - INTERFACE_KIND_ORDER[b.kind];
+    if (diff !== 0) return diff;
+    return a.address.localeCompare(b.address);
+  });
 }
 
 function formatInterfaceLabel(
   iface: NetworkInterfaceOption,
   t: LocaleBundle,
+  allInterfaces: readonly NetworkInterfaceOption[],
 ): string {
-  if (iface.kind === "loopback") return t.local.interfaceLoopback;
-  if (iface.kind === "any") return t.local.interfaceAll;
-  return iface.label;
+  switch (iface.kind) {
+    case "tailscale":
+      return iface.dnsName
+        ? `Tailscale · ${iface.address} (${iface.dnsName})`
+        : `Tailscale · ${iface.address}`;
+    case "lan": {
+      const lanCount = allInterfaces.filter((item) => item.kind === "lan").length;
+      return lanCount > 1 && iface.interfaceName
+        ? `${t.local.interfaceLanPrefix} · ${iface.address} (${iface.interfaceName})`
+        : `${t.local.interfaceLanPrefix} · ${iface.address}`;
+    }
+    case "wan":
+      return `${t.local.interfaceWanPrefix} · ${iface.address}`;
+    case "any":
+      return t.local.interfaceAll;
+    case "loopback":
+      return t.local.interfaceLoopback;
+    default:
+      return iface.interfaceName
+        ? `${iface.interfaceName} · ${iface.address}`
+        : iface.address;
+  }
+}
+
+function parseStrictPort(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+    return null;
+  }
+  return parsed;
 }
 
 function resolveDefaultShareTarget(
@@ -827,6 +879,7 @@ function resolveDefaultShareTarget(
 
 function LocalServerModal({
   open,
+  mode,
   snapshot,
   t,
   busy,
@@ -835,12 +888,14 @@ function LocalServerModal({
   p2pDevices,
   onShareTargetChange,
   onCopyText,
+  onSuggestPorts,
   onClose,
   onSave,
   onRefreshAgents,
   onAllowP2pPort,
 }: {
   open: boolean;
+  mode: "edit" | "first-enable";
   snapshot: PluginStateSnapshot;
   t: LocaleBundle;
   busy: boolean;
@@ -849,21 +904,27 @@ function LocalServerModal({
   p2pDevices: DshRemoteDeviceInfo[];
   onShareTargetChange: (next: string) => void;
   onCopyText: (key: string, text: string) => void;
+  onSuggestPorts: (input: SuggestLocalPortsInput) => Promise<SuggestedLocalPorts>;
   onClose: () => void;
-  onSave: (patch: {
-    baseIp: string;
-    sshPort: number;
-    webPort: number;
-  }) => Promise<boolean>;
+  onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
   onRefreshAgents: () => Promise<boolean>;
   onAllowP2pPort: () => Promise<boolean>;
 }) {
   const localCfg = snapshot.settings.localServer;
   const localServer = snapshot.localServer;
-  const networkInterfaces = resolveNetworkInterfaces(snapshot.networkInterfaces);
+  const networkInterfaces = React.useMemo(
+    () => resolveNetworkInterfaces(snapshot.networkInterfaces),
+    [snapshot.networkInterfaces],
+  );
 
-  const [baseIpDraft, setBaseIpDraft] = React.useState(localCfg.baseIp);
+  const initialBaseIp =
+    mode === "first-enable"
+      ? (networkInterfaces[0]?.address ?? localCfg.baseIp)
+      : localCfg.baseIp;
+
+  const [baseIpDraft, setBaseIpDraft] = React.useState(initialBaseIp);
   const [customIpMode, setCustomIpMode] = React.useState(() => {
+    if (mode === "first-enable") return false;
     const knownIps = new Set(networkInterfaces.map((iface) => iface.address));
     return knownIps.size > 0 && !knownIps.has(localCfg.baseIp);
   });
@@ -873,6 +934,60 @@ function LocalServerModal({
   const [webPortDraft, setWebPortDraft] = React.useState(
     String(localCfg.webPort),
   );
+  const [scanningPorts, setScanningPorts] = React.useState(false);
+  const [autoPortHint, setAutoPortHint] = React.useState<string | null>(null);
+  const [ipBindError, setIpBindError] = React.useState<string | null>(null);
+  const suggestSeqRef = React.useRef(0);
+
+  const runSuggestPorts = React.useCallback(
+    async (
+      targetIp: string,
+      preferredSshPort?: number,
+      preferredWebPort?: number,
+    ) => {
+      const trimmed = targetIp.trim();
+      if (!IPV4_RE.test(trimmed)) return;
+      const seq = ++suggestSeqRef.current;
+      setScanningPorts(true);
+      setIpBindError(null);
+      try {
+        const res = await onSuggestPorts({
+          baseIp: trimmed,
+          ...(preferredSshPort !== undefined ? { preferredSshPort } : {}),
+          ...(preferredWebPort !== undefined ? { preferredWebPort } : {}),
+        });
+        if (seq !== suggestSeqRef.current) return;
+        if (!res.ipBindable) {
+          setIpBindError(res.error ?? t.local.validationInvalidIp);
+          setAutoPortHint(null);
+          return;
+        }
+        setSshPortDraft(String(res.sshPort));
+        setWebPortDraft(String(res.webPort));
+        setAutoPortHint(
+          res.sshPortChanged || res.webPortChanged
+            ? t.local.autoAssignedPortsHint
+            : null,
+        );
+      } catch {
+        // Best effort: keep current drafts
+      } finally {
+        if (seq === suggestSeqRef.current) {
+          setScanningPorts(false);
+        }
+      }
+    },
+    [onSuggestPorts, t.local.autoAssignedPortsHint, t.local.validationInvalidIp],
+  );
+
+  React.useEffect(() => {
+    if (!open) return;
+    if (mode === "first-enable" || !localCfg.configured) {
+      void runSuggestPorts(initialBaseIp, localCfg.sshPort, localCfg.webPort);
+    }
+    // Only auto-scan on modal open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const selectedIfaceValue =
     customIpMode || !networkInterfaces.some((i) => i.address === baseIpDraft)
@@ -883,11 +998,31 @@ function LocalServerModal({
   const effectiveShareTarget =
     shareTarget || resolveDefaultShareTarget(networkInterfaces);
 
+  const parsedSshPort = parseStrictPort(sshPortDraft);
+  const parsedWebPort = parseStrictPort(webPortDraft);
+  const trimmedBaseIp = baseIpDraft.trim();
+
+  let validationError: string | null = null;
+  if (!IPV4_RE.test(trimmedBaseIp)) {
+    validationError = t.local.validationInvalidIp;
+  } else if (parsedSshPort === null || parsedWebPort === null) {
+    validationError = t.local.validationPortRange;
+  } else if (parsedSshPort === parsedWebPort) {
+    validationError = t.local.validationPortsEqual;
+  } else if (ipBindError) {
+    validationError = ipBindError;
+  }
+
   const handleSave = async () => {
+    if (validationError || parsedSshPort === null || parsedWebPort === null) {
+      return;
+    }
     const ok = await onSave({
-      baseIp: baseIpDraft.trim() || "127.0.0.1",
-      sshPort: Number(sshPortDraft) || 2222,
-      webPort: Number(webPortDraft) || 3000,
+      configured: true,
+      ...(mode === "first-enable" ? { enabled: true } : {}),
+      baseIp: trimmedBaseIp,
+      sshPort: parsedSshPort,
+      webPort: parsedWebPort,
     });
     if (ok) {
       onClose();
@@ -898,7 +1033,11 @@ function LocalServerModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={t.local.modalTitle}
+      title={
+        mode === "first-enable"
+          ? t.local.enableModalTitle
+          : t.local.modalTitle
+      }
       closeLabel={t.remote.modal.close}
       footer={
         <div style={{ ...styles.row, justifyContent: "flex-end" }}>
@@ -916,10 +1055,12 @@ function LocalServerModal({
             variant="primary"
             size="sm"
             data-testid="local-apply-ports-btn"
-            disabled={busy}
+            disabled={busy || scanningPorts || Boolean(validationError)}
             onClick={() => void handleSave()}
           >
-            {t.local.applyPorts}
+            {mode === "first-enable"
+              ? t.local.enableConfirm
+              : t.local.applyPorts}
           </Button>
         </div>
       }
@@ -927,6 +1068,7 @@ function LocalServerModal({
       <form
         style={styles.modalForm}
         data-testid="local-server-modal"
+        data-mode={mode}
         onSubmit={(e) => {
           e.preventDefault();
           void handleSave();
@@ -943,17 +1085,25 @@ function LocalServerModal({
             value={selectedIfaceValue}
             onChange={(e) => {
               const val = e.target.value;
+              setIpBindError(null);
               if (val === CUSTOM_IP_VALUE) {
                 setCustomIpMode(true);
               } else {
                 setCustomIpMode(false);
                 setBaseIpDraft(val);
+                if (mode === "first-enable") {
+                  void runSuggestPorts(
+                    val,
+                    parseStrictPort(sshPortDraft) ?? localCfg.sshPort,
+                    parseStrictPort(webPortDraft) ?? localCfg.webPort,
+                  );
+                }
               }
             }}
           >
             {networkInterfaces.map((iface) => (
               <option key={iface.address} value={iface.address}>
-                {formatInterfaceLabel(iface, t)}
+                {formatInterfaceLabel(iface, t, networkInterfaces)}
               </option>
             ))}
             <option value={CUSTOM_IP_VALUE}>{t.local.interfaceCustom}</option>
@@ -963,7 +1113,10 @@ function LocalServerModal({
               id="ar-local-ip"
               data-testid="local-ip-input"
               value={baseIpDraft}
-              onChange={(e) => setBaseIpDraft(e.target.value)}
+              onChange={(e) => {
+                setIpBindError(null);
+                setBaseIpDraft(e.target.value);
+              }}
               placeholder={t.local.customIpPlaceholder}
             />
           )}
@@ -978,8 +1131,13 @@ function LocalServerModal({
               id="ar-local-ssh-port"
               data-testid="local-ssh-port-input"
               type="number"
+              min={1024}
+              max={65535}
               value={sshPortDraft}
-              onChange={(e) => setSshPortDraft(e.target.value)}
+              onChange={(e) => {
+                setAutoPortHint(null);
+                setSshPortDraft(e.target.value);
+              }}
             />
           </div>
           <div style={styles.field}>
@@ -990,10 +1148,48 @@ function LocalServerModal({
               id="ar-local-web-port"
               data-testid="local-web-port-input"
               type="number"
+              min={1024}
+              max={65535}
               value={webPortDraft}
-              onChange={(e) => setWebPortDraft(e.target.value)}
+              onChange={(e) => {
+                setAutoPortHint(null);
+                setWebPortDraft(e.target.value);
+              }}
             />
           </div>
+        </div>
+
+        <div style={styles.rowBetween}>
+          <div>
+            {validationError ? (
+              <span
+                style={styles.errorText}
+                data-testid="local-modal-validation-error"
+              >
+                {validationError}
+              </span>
+            ) : autoPortHint ? (
+              <span style={styles.muted} data-testid="local-ports-auto-hint">
+                {autoPortHint}
+              </span>
+            ) : null}
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="local-auto-ports-btn"
+            disabled={busy || scanningPorts || !IPV4_RE.test(trimmedBaseIp)}
+            onClick={() =>
+              void runSuggestPorts(
+                trimmedBaseIp,
+                parseStrictPort(sshPortDraft) ?? 2222,
+                parseStrictPort(webPortDraft) ?? 3000,
+              )
+            }
+          >
+            {scanningPorts ? t.local.scanningPorts : t.local.autoAssignPorts}
+          </Button>
         </div>
 
         {localCfg.enabled &&
@@ -1013,7 +1209,7 @@ function LocalServerModal({
               >
                 {shareHostCandidates.map((iface) => (
                   <option key={iface.address} value={iface.address}>
-                    {formatInterfaceLabel(iface, t)}
+                    {formatInterfaceLabel(iface, t, networkInterfaces)}
                   </option>
                 ))}
                 {p2pDevices.map((dev) => (
@@ -1122,7 +1318,9 @@ export function AgentRemoteSettingsPage({
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [modalOpen, setModalOpen] = React.useState(false);
-  const [localModalOpen, setLocalModalOpen] = React.useState(false);
+  const [localModalMode, setLocalModalMode] = React.useState<
+    "edit" | "first-enable" | null
+  >(null);
   const [editingCard, setEditingCard] = React.useState<RemoteServerCard | null>(null);
   const [binaryExpanded, setBinaryExpanded] = React.useState(false);
 
@@ -1411,7 +1609,7 @@ export function AgentRemoteSettingsPage({
                   size="sm"
                   data-testid="local-settings-btn"
                   disabled={busy}
-                  onClick={() => setLocalModalOpen(true)}
+                  onClick={() => setLocalModalMode("edit")}
                 >
                   {t.local.settings}
                 </Button>
@@ -1420,11 +1618,15 @@ export function AgentRemoteSettingsPage({
                     checked={localCfg.enabled}
                     disabled={busy}
                     label={t.local.enabled}
-                    onChange={(next) =>
+                    onChange={(next) => {
+                      if (next && !localCfg.configured && !localCfg.enabled) {
+                        setLocalModalMode("first-enable");
+                        return;
+                      }
                       void runAction(() =>
                         api.updateLocalServer({ enabled: next }),
-                      )
-                    }
+                      );
+                    }}
                   />
                 </span>
               </div>
@@ -1638,9 +1840,10 @@ export function AgentRemoteSettingsPage({
         </section>
       )}
 
-      {localModalOpen && (
+      {localModalMode !== null && (
         <LocalServerModal
-          open={localModalOpen}
+          open={localModalMode !== null}
+          mode={localModalMode}
           snapshot={snapshot}
           t={t}
           busy={busy}
@@ -1649,7 +1852,8 @@ export function AgentRemoteSettingsPage({
           p2pDevices={p2pDevices}
           onShareTargetChange={setShareTarget}
           onCopyText={copyText}
-          onClose={() => setLocalModalOpen(false)}
+          onSuggestPorts={(input) => api.suggestLocalPorts(input)}
+          onClose={() => setLocalModalMode(null)}
           onSave={(patch) => runAction(() => api.updateLocalServer(patch))}
           onRefreshAgents={() => runAction(() => api.probeLocalAgents())}
           onAllowP2pPort={() => runAction(() => api.allowLocalPortInDshRemote())}

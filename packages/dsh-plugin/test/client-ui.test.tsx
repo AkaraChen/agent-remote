@@ -19,6 +19,8 @@ import type {
   PluginStateSnapshot,
   RemoteServerInput,
   SessionSandboxState,
+  SuggestLocalPortsInput,
+  SuggestedLocalPorts,
   UpdateSessionSandboxInput,
 } from "../src/shared/types.ts";
 import type { RemoteResult } from "../src/typert/contract.ts";
@@ -460,6 +462,24 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       };
       return ok(structuredClone(state));
     },
+    async suggestLocalPorts(
+      input: SuggestLocalPortsInput,
+    ): Promise<RemoteResult<SuggestedLocalPorts>> {
+      calls.push(`suggestLocalPorts:${JSON.stringify(input)}`);
+      const preferredSsh = input.preferredSshPort ?? 2222;
+      const preferredWeb = input.preferredWebPort ?? 3000;
+      // Simulate default SSH port 2222 being occupied so auto-shift is exercised
+      const sshPort = preferredSsh === 2222 ? 2223 : preferredSsh;
+      const webPort = preferredWeb === sshPort ? preferredWeb + 1 : preferredWeb;
+      return ok({
+        baseIp: input.baseIp,
+        ipBindable: true,
+        sshPort,
+        webPort,
+        sshPortChanged: sshPort !== preferredSsh,
+        webPortChanged: webPort !== preferredWeb,
+      });
+    },
     async probeLocalAgents(): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push("probeLocalAgents");
       return ok(structuredClone(state));
@@ -900,7 +920,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-plugin-agent-remote");
-            expect(descriptor.descriptors.length).toBe(15);
+            expect(descriptor.descriptors.length).toBe(16);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -1210,7 +1230,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(localAgentTag?.getAttribute("data-tone")).toBe("neutral");
       expect(localAgentTag?.textContent).toBe("Claude Code");
 
-      // Toggle local shared gateway ON -> address summary & copy share link appear on row 1
+      // First-time toggle ON (!configured && !enabled) -> opens LocalServerModal in "first-enable" mode
+      // instead of starting immediately, preselects Tailscale (1st), auto-scans ports, and Escape keeps switch OFF
       const localSwitch = container!.querySelector(
         '[data-testid="local-enabled-switch"] button[role="switch"]',
       ) as HTMLButtonElement;
@@ -1219,10 +1240,117 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await act(async () => {
         localSwitch.click();
       });
+      expect(localSwitch.getAttribute("aria-checked")).toBe("false");
+      const firstEnableModal = container!.querySelector(
+        '[data-testid="local-server-modal"]',
+      ) as HTMLElement;
+      expect(firstEnableModal).toBeTruthy();
+      expect(firstEnableModal.getAttribute("data-mode")).toBe("first-enable");
+
+      // Verify strict dropdown order & semantic labels: Tailscale first, localhost last before Custom IP
+      const firstIpSelect = container!.querySelector(
+        '[data-testid="local-ip-select"]',
+      ) as HTMLSelectElement;
+      expect(firstIpSelect.value).toBe("100.100.10.20");
+      const optionLabels = [...firstIpSelect.options].map((o) => o.textContent);
+      expect(optionLabels).toEqual([
+        "Tailscale · 100.100.10.20 (my-box.ts.net)",
+        "LAN · 192.168.1.88",
+        "All Interfaces · 0.0.0.0",
+        "Localhost · 127.0.0.1",
+        "Custom IP...",
+      ]);
+
+      // Auto-assigned free ports (2222 -> 2223) with subtle hint
+      expect(calls).toContain(
+        'suggestLocalPorts:{"baseIp":"100.100.10.20","preferredSshPort":2222,"preferredWebPort":3000}',
+      );
+      expect(
+        (
+          container!.querySelector(
+            '[data-testid="local-ssh-port-input"]',
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("2223");
+      expect(
+        container!.querySelector('[data-testid="local-ports-auto-hint"]'),
+      ).toBeTruthy();
+
+      // Inline validation: equal ports and < 1024 disable submit button
+      const firstWebInput = container!.querySelector(
+        '[data-testid="local-web-port-input"]',
+      ) as HTMLInputElement;
+      const firstSubmitBtn = container!.querySelector(
+        '[data-testid="local-apply-ports-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        setInputValue(firstWebInput, "2223");
+      });
+      expect(firstSubmitBtn.disabled).toBe(true);
+      expect(
+        container!.querySelector('[data-testid="local-modal-validation-error"]'),
+      ).toBeTruthy();
+
+      await act(async () => {
+        setInputValue(firstWebInput, "80");
+      });
+      expect(firstSubmitBtn.disabled).toBe(true);
+
+      // Click one-click auto-assign button -> restores valid ports
+      const autoPortsBtn = container!.querySelector(
+        '[data-testid="local-auto-ports-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        autoPortsBtn.click();
+      });
+      expect(firstSubmitBtn.disabled).toBe(false);
+      expect(
+        container!.querySelector('[data-testid="local-modal-validation-error"]'),
+      ).toBeNull();
+
+      // Cancel keeps switch OFF and configured=false
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="local-modal-cancel"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+      expect(localSwitch.getAttribute("aria-checked")).toBe("false");
+
+      // Re-click switch -> opens first-enable modal again; confirm Enable submits configured: true, enabled: true
+      await act(async () => {
+        localSwitch.click();
+      });
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeTruthy();
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="local-apply-ports-btn"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+      expect(calls).toContain(
+        'updateLocalServer:{"configured":true,"enabled":true,"baseIp":"100.100.10.20","sshPort":2223,"webPort":3000}',
+      );
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
       expect(
         container!.querySelector('[data-testid="local-address-summary"]')?.textContent,
-      ).toBe("127.0.0.1:2222");
+      ).toBe("100.100.10.20:2223");
+
+      // Once configured=true, toggling switch OFF and back ON works directly without modal!
+      await act(async () => {
+        localSwitch.click();
+      });
+      expect(localSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
+      await act(async () => {
+        localSwitch.click();
+      });
+      expect(localSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
 
       // Copy share link button works immediately on running gateway
       const copyShareBtn = container!.querySelector(
@@ -1233,10 +1361,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         copyShareBtn.click();
       });
       expect(copiedClipboard.at(-1)).toBe(
-        "agent-remote://admin@127.0.0.1:2222?fp=SHA256%3Alocalgatewayfp",
+        "agent-remote://admin@100.100.10.20:2223?fp=SHA256%3Alocalgatewayfp",
       );
 
-      // Click Settings button on local row -> opens native Modal (`LocalServerModal`)
+      // Click Settings button on local row -> opens native Modal (`LocalServerModal`) in "edit" mode
       const localSettingsBtn = container!.querySelector(
         '[data-testid="local-settings-btn"]',
       ) as HTMLButtonElement;
@@ -1293,7 +1421,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         applyPortsBtn.click();
       });
       expect(calls).toContain(
-        'updateLocalServer:{"baseIp":"127.0.0.1","sshPort":2222,"webPort":3100}',
+        'updateLocalServer:{"configured":true,"baseIp":"100.100.10.20","sshPort":2223,"webPort":3100}',
       );
       // Saving closes local settings modal
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
@@ -1305,7 +1433,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const sshPortInput = container!.querySelector(
         '[data-testid="local-ssh-port-input"]',
       ) as HTMLInputElement;
-      expect(sshPortInput.value).toBe("2222");
+      expect(sshPortInput.value).toBe("2223");
       await act(async () => {
         setInputValue(sshPortInput, "2299");
       });
@@ -1325,7 +1453,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
             '[data-testid="local-ssh-port-input"]',
           ) as HTMLInputElement
         ).value,
-      ).toBe("2222");
+      ).toBe("2223");
       await act(async () => {
         domWindow!.dispatchEvent(
           new domWindow!.KeyboardEvent("keydown", { key: "Escape" }),
@@ -1382,7 +1510,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         ).click();
       });
       expect(copiedClipboard.at(-1)).toBe(
-        "agent-remote://admin@192.168.1.88:2222?fp=SHA256%3Alocalgatewayfp",
+        "agent-remote://admin@192.168.1.88:2223?fp=SHA256%3Alocalgatewayfp",
       );
 
       // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
@@ -1744,7 +1872,44 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           syncedEntryIds: [],
           dshRemoteHost: { installed: false, loopbackPortAllowed: false },
           dshRemoteClient: { available: false },
-          networkInterfaces: [],
+          networkInterfaces: [
+            {
+              address: "127.0.0.1",
+              label: "Localhost · 127.0.0.1",
+              interfaceName: "lo",
+              kind: "loopback",
+            },
+            {
+              address: "0.0.0.0",
+              label: "All Interfaces · 0.0.0.0",
+              interfaceName: "any",
+              kind: "any",
+            },
+            {
+              address: "203.0.113.9",
+              label: "Public · 203.0.113.9",
+              interfaceName: "eth1",
+              kind: "wan",
+            },
+            {
+              address: "192.168.1.10",
+              label: "LAN · 192.168.1.10",
+              interfaceName: "eth0",
+              kind: "lan",
+            },
+            {
+              address: "10.0.0.5",
+              label: "LAN · 10.0.0.5",
+              interfaceName: "wlan0",
+              kind: "lan",
+            },
+            {
+              address: "100.64.1.2",
+              label: "Tailscale · 100.64.1.2",
+              interfaceName: "tailscale0",
+              kind: "tailscale",
+            },
+          ],
           sandboxCapabilities: {
             canEnforceNoneNetwork: true,
             canEnforcePublicOnlyNetwork: true,
@@ -1759,6 +1924,16 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       },
       async updateLocalServer() {
         return this.getState();
+      },
+      async suggestLocalPorts(input) {
+        return {
+          baseIp: input.baseIp,
+          ipBindable: true,
+          sshPort: input.preferredSshPort ?? 2222,
+          webPort: input.preferredWebPort ?? 3000,
+          sshPortChanged: false,
+          webPortChanged: false,
+        };
       },
       async probeLocalAgents() {
         return this.getState();
@@ -1836,6 +2011,40 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     ).toBe("dev-mac");
     expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
     expect(container!.querySelector('[data-testid="local-agent-badges"]')).toBeNull();
+
+    // First-enable modal in zh locale shows Chinese title/button & strict NIC order with semantic prefixes
+    const zhLocalSwitch = container!.querySelector(
+      '[data-testid="local-enabled-switch"] button[role="switch"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      zhLocalSwitch.click();
+    });
+    const zhModal = container!.querySelector(
+      '[data-dsh-primitive="Modal"]',
+    ) as HTMLElement;
+    expect(zhModal?.getAttribute("aria-label")).toBe("开启本机共享");
+    expect(
+      container!.querySelector('[data-testid="local-apply-ports-btn"]')?.textContent,
+    ).toBe("开启");
+    const zhIpSelect = container!.querySelector(
+      '[data-testid="local-ip-select"]',
+    ) as HTMLSelectElement;
+    expect([...zhIpSelect.options].map((o) => o.textContent)).toEqual([
+      "Tailscale · 100.64.1.2",
+      "局域网 · 10.0.0.5 (wlan0)",
+      "局域网 · 192.168.1.10 (eth0)",
+      "公网 · 203.0.113.9",
+      "所有网卡 · 0.0.0.0",
+      "本机 (localhost) · 127.0.0.1",
+      "自定义 IP...",
+    ]);
+    await act(async () => {
+      (
+        container!.querySelector(
+          '[data-testid="local-modal-cancel"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
 
     // Open add server modal with dshRemoteClient.available=false -> no transport SegmentedControl
     const addBtn = container!.querySelector(

@@ -22,8 +22,14 @@ import {
   detectNetworkInterfaces,
   isPrivateLanIp,
   isTailscaleIp,
+  isVirtualContainerInterface,
   parseTailscaleStatusJson,
 } from "./host/network-interfaces.ts";
+import {
+  probeIpBindable,
+  suggestLocalPorts,
+  validateLocalServerConfig,
+} from "./host/port-scanner.ts";
 import {
   DshRemoteP2pBridgeManager,
   allowLocalPortInDshRemoteConfig,
@@ -86,6 +92,8 @@ import {
   type RemoteServerCard,
   type RemoteServerInput,
   type SandboxCapabilitiesSummary,
+  type SuggestLocalPortsInput,
+  type SuggestedLocalPorts,
   type UpdateSessionSandboxInput,
 } from "./shared/types.ts";
 import {
@@ -132,6 +140,7 @@ export {
   isAgentRemoteShareUri,
   isPrivateLanIp,
   isTailscaleIp,
+  isVirtualContainerInterface,
   listDshRemoteDevices,
   loadBuiltinSkillMarkdown,
   mapPlatformAssetName,
@@ -139,6 +148,7 @@ export {
   parseFingerprintMismatch,
   parseSha256Sums,
   parseTailscaleStatusJson,
+  probeIpBindable,
   registerAgentRemoteSkillAndTool,
   resolveAcpCatalogId,
   resolveCredentialSecret,
@@ -146,7 +156,9 @@ export {
   resolveRemoteEffectivePlacement,
   sanitizeCardForStorage,
   spawnNdjsonSandboxWorker,
+  suggestLocalPorts,
   unsetCredentialSecret,
+  validateLocalServerConfig,
   type ParsedShareUri,
   type SandboxWorkerFactory,
   type SandboxWorkerHandle,
@@ -215,15 +227,23 @@ function readPluginSettingsFile(
     ...fromDisk,
   };
 
+  const localServer: LocalServerConfig = {
+    ...DEFAULT_LOCAL_SERVER_CONFIG,
+    ...fallback?.localServer,
+    ...fromDisk?.localServer,
+  };
+  if (
+    fromDisk?.localServer?.enabled === true &&
+    fromDisk?.localServer?.configured === undefined
+  ) {
+    localServer.configured = true;
+  }
+
   return {
     ...(merged.binaryPath ? { binaryPath: merged.binaryPath } : {}),
     binaryVersion: merged.binaryVersion ?? DEFAULT_BINARY_VERSION,
     releaseBaseUrl: merged.releaseBaseUrl ?? DEFAULT_RELEASE_BASE_URL,
-    localServer: {
-      ...DEFAULT_LOCAL_SERVER_CONFIG,
-      ...fallback?.localServer,
-      ...fromDisk?.localServer,
-    },
+    localServer,
     remoteServers: (merged.remoteServers ?? []).map(sanitizeCardForStorage),
   };
 }
@@ -306,8 +326,18 @@ export async function createAgentRemotePlugin(
   const acpSync = new AcpAdapterSynchronizer(ctx);
   const p2pBridgeManager = new DshRemoteP2pBridgeManager(ctx);
   let cachedNetworkInterfaces: NetworkInterfaceOption[] = [
-    { address: "127.0.0.1", label: "127.0.0.1", interfaceName: "lo", kind: "loopback" },
-    { address: "0.0.0.0", label: "0.0.0.0", interfaceName: "any", kind: "any" },
+    {
+      address: "0.0.0.0",
+      label: "All Interfaces · 0.0.0.0",
+      interfaceName: "any",
+      kind: "any",
+    },
+    {
+      address: "127.0.0.1",
+      label: "Localhost · 127.0.0.1",
+      interfaceName: "lo",
+      kind: "loopback",
+    },
   ];
 
   const refreshNetworkInterfaces = async (): Promise<NetworkInterfaceOption[]> => {
@@ -432,6 +462,12 @@ export async function createAgentRemotePlugin(
       await persistSettings();
       await syncAcp();
       return getSnapshot();
+    },
+
+    async suggestLocalPorts(
+      input: SuggestLocalPortsInput,
+    ): Promise<SuggestedLocalPorts> {
+      return await suggestLocalPorts(input, localServerManager.getBoundEndpoints());
     },
 
     async probeLocalAgents() {

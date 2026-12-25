@@ -13,6 +13,7 @@ import {
   detectNetworkInterfaces,
   isPrivateLanIp,
   isTailscaleIp,
+  isVirtualContainerInterface,
   parseAgentRemoteShareUri,
   parseTailscaleStatusJson,
   type DshPluginContext,
@@ -91,6 +92,18 @@ describe("Network interfaces & Tailscale detection", () => {
       dnsName: "gpu-workstation.tailnet.ts.net",
     });
 
+    expect(isVirtualContainerInterface("docker0")).toBe(true);
+    expect(isVirtualContainerInterface("br-1a2b3c4d5e6f")).toBe(true);
+    expect(isVirtualContainerInterface("veth9a8b7c")).toBe(true);
+    expect(isVirtualContainerInterface("virbr0")).toBe(true);
+    expect(isVirtualContainerInterface("cni0")).toBe(true);
+    expect(isVirtualContainerInterface("flannel.1")).toBe(true);
+    expect(isVirtualContainerInterface("cali1234abcd")).toBe(true);
+    expect(isVirtualContainerInterface("kube-ipvs0")).toBe(true);
+    expect(isVirtualContainerInterface("eth0")).toBe(false);
+    expect(isVirtualContainerInterface("en0")).toBe(false);
+    expect(isVirtualContainerInterface("tailscale0")).toBe(false);
+
     const interfaces = await detectNetworkInterfaces({
       execTailscaleFn: async () =>
         JSON.stringify({
@@ -109,6 +122,66 @@ describe("Network interfaces & Tailscale detection", () => {
               mac: "00:00:00:00:00:00",
               internal: true,
               cidr: "127.0.0.1/8",
+            },
+          ],
+          docker0: [
+            {
+              address: "172.17.0.1",
+              netmask: "255.255.0.0",
+              family: "IPv4",
+              mac: "02:42:ac:11:00:01",
+              internal: false,
+              cidr: "172.17.0.1/16",
+            },
+          ],
+          "br-a1b2c3d4e5f6": [
+            {
+              address: "172.18.0.1",
+              netmask: "255.255.0.0",
+              family: "IPv4",
+              mac: "02:42:ac:12:00:01",
+              internal: false,
+              cidr: "172.18.0.1/16",
+            },
+          ],
+          veth1234abcd: [
+            {
+              address: "169.254.1.2",
+              netmask: "255.255.0.0",
+              family: "IPv4",
+              mac: "02:42:ac:12:00:02",
+              internal: false,
+              cidr: "169.254.1.2/16",
+            },
+          ],
+          virbr0: [
+            {
+              address: "192.168.122.1",
+              netmask: "255.255.255.0",
+              family: "IPv4",
+              mac: "52:54:00:00:00:01",
+              internal: false,
+              cidr: "192.168.122.1/24",
+            },
+          ],
+          "flannel.1": [
+            {
+              address: "10.244.0.1",
+              netmask: "255.255.255.0",
+              family: "IPv4",
+              mac: "02:42:0a:f4:00:01",
+              internal: false,
+              cidr: "10.244.0.1/24",
+            },
+          ],
+          utun4: [
+            {
+              address: "100.77.2.6",
+              netmask: "255.255.255.255",
+              family: "IPv4",
+              mac: "00:00:00:00:00:00",
+              internal: false,
+              cidr: "100.77.2.6/32",
             },
           ],
           tailscale0: [
@@ -130,21 +203,36 @@ describe("Network interfaces & Tailscale detection", () => {
               internal: false,
               cidr: "192.168.1.42/24",
             },
+            {
+              address: "203.0.113.10",
+              netmask: "255.255.255.0",
+              family: "IPv4",
+              mac: "aa:bb:cc:dd:ee:ff",
+              internal: false,
+              cidr: "203.0.113.10/24",
+            },
           ],
         }) as ReturnType<typeof os.networkInterfaces>,
     });
 
+    // Strict order: tailscale -> lan -> wan -> any (0.0.0.0) -> loopback (127.0.0.1)
+    // Virtual container bridges (docker0, br-*, veth*, virbr0, flannel.1) are filtered out
     expect(interfaces.map((i) => i.address)).toEqual([
-      "127.0.0.1",
-      "0.0.0.0",
       "100.101.20.30",
+      "100.77.2.6",
       "192.168.1.42",
+      "203.0.113.10",
+      "0.0.0.0",
+      "127.0.0.1",
     ]);
     const ts = interfaces.find((i) => i.address === "100.101.20.30")!;
     expect(ts.kind).toBe("tailscale");
     expect(ts.dnsName).toBe("gpu-workstation.tailnet.ts.net");
-    expect(ts.label).toContain("gpu-workstation.tailnet.ts.net");
+    expect(ts.label).toBe("Tailscale · 100.101.20.30 (gpu-workstation.tailnet.ts.net)");
+    expect(interfaces.find((i) => i.address === "100.77.2.6")?.kind).toBe("tailscale");
     expect(interfaces.find((i) => i.address === "192.168.1.42")?.kind).toBe("lan");
+    expect(interfaces.find((i) => i.address === "203.0.113.10")?.kind).toBe("wan");
+    expect(interfaces[interfaces.length - 1]?.kind).toBe("loopback");
   });
 });
 

@@ -13,6 +13,20 @@ export interface DetectNetworkInterfacesOptions {
   tailscaleTimeoutMs?: number;
 }
 
+const MACOS_APP_STORE_TAILSCALE_BIN =
+  "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
+const VIRTUAL_CONTAINER_IFACE_RE =
+  /^(?:docker\d*|br-[0-9a-f]+|veth[0-9a-f]*|virbr\d*|cni\d*|flannel\.\d+|cali[0-9a-f]*|kube-ipvs\d*)$/i;
+
+/**
+ * Checks whether an interface name belongs to virtual container/bridge/CNI noise
+ * (e.g., `docker0`, `br-*`, `veth*`, `virbr0`, `cni0`, `flannel.1`, `cali*`, `kube-ipvs0`).
+ */
+export function isVirtualContainerInterface(ifaceName: string): boolean {
+  return VIRTUAL_CONTAINER_IFACE_RE.test(ifaceName.trim());
+}
+
 /**
  * Checks whether an IPv4 address belongs to Tailscale's CGNAT range (`100.64.0.0/10`).
  */
@@ -87,11 +101,14 @@ export function parseTailscaleStatusJson(raw: string): TailscaleStatusInfo {
   }
 }
 
-function defaultExecTailscale(timeoutMs: number): Promise<string | null> {
+function execTailscaleBinary(
+  binary: string,
+  timeoutMs: number,
+): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     try {
       execFile(
-        "tailscale",
+        binary,
         ["status", "--json"],
         { timeout: timeoutMs, maxBuffer: 512 * 1024 },
         (err, stdout) => {
@@ -108,6 +125,15 @@ function defaultExecTailscale(timeoutMs: number): Promise<string | null> {
   });
 }
 
+async function defaultExecTailscale(timeoutMs: number): Promise<string | null> {
+  const primary = await execTailscaleBinary("tailscale", timeoutMs);
+  if (primary) return primary;
+  if (process.platform === "darwin") {
+    return await execTailscaleBinary(MACOS_APP_STORE_TAILSCALE_BIN, timeoutMs);
+  }
+  return null;
+}
+
 function classifyIpv4(
   address: string,
   ifaceName: string,
@@ -118,7 +144,8 @@ function classifyIpv4(
   if (
     tailscaleIps.has(address) ||
     isTailscaleIp(address) ||
-    /^tailscale/i.test(ifaceName)
+    /^tailscale/i.test(ifaceName) ||
+    (/^utun/i.test(ifaceName) && isTailscaleIp(address))
   ) {
     return "tailscale";
   }
@@ -147,13 +174,13 @@ export async function detectNetworkInterfaces(
 
   byAddress.set("127.0.0.1", {
     address: "127.0.0.1",
-    label: "127.0.0.1",
+    label: "Localhost · 127.0.0.1",
     interfaceName: "lo",
     kind: "loopback",
   });
   byAddress.set("0.0.0.0", {
     address: "0.0.0.0",
-    label: "0.0.0.0",
+    label: "All Interfaces · 0.0.0.0",
     interfaceName: "any",
     kind: "any",
   });
@@ -163,8 +190,8 @@ export async function detectNetworkInterfaces(
     byAddress.set(ip, {
       address: ip,
       label: tailscaleInfo.dnsName
-        ? `Tailscale (${ip} · ${tailscaleInfo.dnsName})`
-        : `Tailscale (${ip})`,
+        ? `Tailscale · ${ip} (${tailscaleInfo.dnsName})`
+        : `Tailscale · ${ip}`,
       interfaceName: "tailscale0",
       kind: "tailscale",
       ...(tailscaleInfo.dnsName ? { dnsName: tailscaleInfo.dnsName } : {}),
@@ -187,6 +214,10 @@ export async function detectNetworkInterfaces(
       const ip = info.address.trim();
       if (!ip) continue;
 
+      if (isVirtualContainerInterface(ifaceName) && !tailscaleIpSet.has(ip)) {
+        continue;
+      }
+
       const existing = byAddress.get(ip);
       if (existing) {
         if (existing.kind === "tailscale" && existing.interfaceName === "tailscale0") {
@@ -202,9 +233,13 @@ export async function detectNetworkInterfaces(
         label:
           kind === "tailscale"
             ? dnsName
-              ? `Tailscale (${ip} · ${dnsName})`
-              : `Tailscale (${ip})`
-            : `${ifaceName} (${ip})`,
+              ? `Tailscale · ${ip} (${dnsName})`
+              : `Tailscale · ${ip}`
+            : kind === "lan"
+              ? `LAN · ${ip}`
+              : kind === "wan"
+                ? `Public · ${ip}`
+                : `${ifaceName} · ${ip}`,
         interfaceName: ifaceName,
         kind,
         ...(dnsName ? { dnsName } : {}),
@@ -213,12 +248,12 @@ export async function detectNetworkInterfaces(
   }
 
   const order: Record<NetworkInterfaceKind, number> = {
-    loopback: 0,
-    any: 1,
-    tailscale: 2,
-    lan: 3,
-    wan: 4,
-    other: 5,
+    tailscale: 0,
+    lan: 1,
+    wan: 2,
+    other: 3,
+    any: 4,
+    loopback: 5,
   };
 
   return [...byAddress.values()].sort((a, b) => {
