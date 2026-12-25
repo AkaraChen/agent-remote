@@ -2079,4 +2079,409 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(netSwitch.getAttribute("aria-checked")).toBe("false");
     expect(sandboxState.effectiveNetworkMode).toBe("none");
   });
+
+  it("falls back synchronously to execCommand copy in non-HTTPS contexts, respects modal focus trap, never fakes Copied on failure, and degrades paste UI safely", async () => {
+    const { AgentRemoteSettingsPage } = await import(
+      "../src/client/settings-page.tsx"
+    );
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import(
+      "../src/shared/types.ts"
+    );
+
+    // Simulate non-HTTPS IP access (e.g. http://159.195.245.151:3080)
+    Object.defineProperty(domWindow!, "isSecureContext", {
+      configurable: true,
+      value: false,
+    });
+    Object.defineProperty(domWindow!.navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+
+    interface CopyCapture {
+      value: string;
+      parentRole: string | null;
+      inDialog: boolean;
+      readOnly: boolean;
+      ariaHidden: string | null;
+      syncDuringClick: boolean;
+    }
+
+    const captures: CopyCapture[] = [];
+    let execCommandResult = true;
+    let inClickHandler = false;
+
+    const origExecCommand = (
+      domWindow!.document as unknown as {
+        execCommand?: (cmd: string) => boolean;
+      }
+    ).execCommand;
+
+    Object.defineProperty(domWindow!.document, "execCommand", {
+      configurable: true,
+      writable: true,
+      value: (cmd: string) => {
+        if (cmd !== "copy") return false;
+        const active = domWindow!.document.activeElement as unknown as
+          | HTMLTextAreaElement
+          | null;
+        const parent = active?.parentElement ?? null;
+        captures.push({
+          value: active?.value ?? "",
+          parentRole: parent?.getAttribute("role") ?? null,
+          inDialog: Boolean(active?.closest('[role="dialog"]')),
+          readOnly: Boolean(active?.readOnly),
+          ariaHidden: active?.getAttribute("aria-hidden") ?? null,
+          syncDuringClick: inClickHandler,
+        });
+        return execCommandResult;
+      },
+    });
+
+    try {
+      const mockApi: AgentRemoteRpcApi = {
+        async getState() {
+          return {
+            hostname: "prod-http-box",
+            settings: {
+              localServer: {
+                ...DEFAULT_LOCAL_SERVER_CONFIG,
+                configured: true,
+                enabled: true,
+                baseIp: "159.195.245.151",
+                sshPort: 2222,
+                webPort: 3000,
+              },
+              remoteServers: [],
+            },
+            binary: {
+              state: "ready",
+              binaryPath: "/cache/agent-remote",
+              version: "0.1.0",
+              source: "cache",
+              downloadedBytes: 100,
+              totalBytes: 100,
+              percent: 100,
+              error: null,
+            },
+            localServer: {
+              status: "running",
+              pid: 4321,
+              webUrl: "http://159.195.245.151:3000",
+              sshAddress: "159.195.245.151:2222",
+              sshFingerprint: "SHA256:httpboxfp",
+              initialAdminPassword: "init-secret-pw-999",
+              error: null,
+              agents: [],
+              sandboxAvailable: true,
+            },
+            acpAdapterInstalled: false,
+            syncedEntryIds: [],
+            dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+            dshRemoteClient: { available: true },
+            networkInterfaces: [
+              {
+                address: "159.195.245.151",
+                label: "Public · 159.195.245.151",
+                interfaceName: "eth0",
+                kind: "wan",
+              },
+            ],
+            sandboxCapabilities: {
+              canEnforceNoneNetwork: true,
+              canEnforcePublicOnlyNetwork: false,
+            },
+          };
+        },
+        async setBinaryPath() {
+          return this.getState();
+        },
+        async ensureBinary() {
+          return this.getState();
+        },
+        async updateLocalServer() {
+          return this.getState();
+        },
+        async suggestLocalPorts(input) {
+          return {
+            baseIp: input.baseIp,
+            ipBindable: true,
+            sshPort: input.preferredSshPort ?? 2222,
+            webPort: input.preferredWebPort ?? 3000,
+            sshPortChanged: false,
+            webPortChanged: false,
+          };
+        },
+        async probeLocalAgents() {
+          return this.getState();
+        },
+        async saveRemoteServer() {
+          return this.getState();
+        },
+        async deleteRemoteServer() {
+          return this.getState();
+        },
+        async toggleRemoteServer() {
+          return this.getState();
+        },
+        async probeRemoteServer() {
+          return this.getState();
+        },
+        async allowLocalPortInDshRemote() {
+          return this.getState();
+        },
+        async listDshRemoteDevices() {
+          return [
+            {
+              id: "dev-p2p-1",
+              name: "Office GPU",
+              online: true,
+              platform: "linux",
+              allowedPorts: [3000, 3100],
+            },
+          ];
+        },
+        async installAcpAdapter() {
+          return this.getState();
+        },
+        async getSessionSandbox() {
+          throw new Error("not used");
+        },
+        async setSessionSandbox() {
+          throw new Error("not used");
+        },
+        async clearSessionSandboxAudit() {
+          throw new Error("not used");
+        },
+      };
+
+      const { createRoot } = await import("react-dom/client");
+      root = createRoot(container!);
+
+      await act(async () => {
+        root!.render(
+          React.createElement(AgentRemoteSettingsPage, {
+            api: mockApi,
+            locale: "zh",
+          }),
+        );
+      });
+
+      const expectedShareUri =
+        "agent-remote://admin@159.195.245.151:2222?fp=SHA256%3Ahttpboxfp";
+
+      // 1. Click copy-share-link-btn in non-HTTPS context -> synchronous execCommand("copy") & shows "已复制"
+      const copyShareBtn = container!.querySelector(
+        '[data-testid="copy-share-link-btn"]',
+      ) as HTMLButtonElement;
+      expect(copyShareBtn).toBeTruthy();
+      await act(async () => {
+        inClickHandler = true;
+        copyShareBtn.click();
+        inClickHandler = false;
+      });
+      expect(captures).toHaveLength(1);
+      expect(captures[0]!.value).toBe(expectedShareUri);
+      expect(captures[0]!.syncDuringClick).toBe(true);
+      expect(captures[0]!.readOnly).toBe(true);
+      expect(captures[0]!.ariaHidden).toBe("true");
+      expect(domWindow!.document.querySelectorAll("textarea")).toHaveLength(0);
+      expect(copyShareBtn.textContent).toContain("已复制");
+
+      // 2. Open LocalServerModal (role="dialog") -> click copy-initial-password-btn mounts textarea inside dialog
+      const localSettingsBtn = container!.querySelector(
+        '[data-testid="local-settings-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        localSettingsBtn.click();
+      });
+      const copyPwBtn = container!.querySelector(
+        '[data-testid="copy-initial-password-btn"]',
+      ) as HTMLButtonElement;
+      expect(copyPwBtn).toBeTruthy();
+      await act(async () => {
+        copyPwBtn.focus();
+        inClickHandler = true;
+        copyPwBtn.click();
+        inClickHandler = false;
+      });
+      expect(captures).toHaveLength(2);
+      expect(captures[1]!.value).toBe("init-secret-pw-999");
+      expect(captures[1]!.inDialog).toBe(true);
+      expect(captures[1]!.parentRole).toBe("dialog");
+      expect(captures[1]!.syncDuringClick).toBe(true);
+      expect(domWindow!.document.activeElement as unknown).toBe(copyPwBtn);
+      expect(copyPwBtn.textContent).toContain("已复制");
+
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="local-modal-cancel"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+
+      // 2b. Click top banner "复制命令" -> synchronous execCommand("copy") & shows "已复制"
+      const bannerButtons = [
+        ...container!.querySelectorAll(
+          '[data-testid="acp-adapter-missing-banner"] button',
+        ),
+      ] as HTMLButtonElement[];
+      const copyCmdBtn = bannerButtons.find((b) =>
+        b.textContent?.includes("复制命令"),
+      )!;
+      expect(copyCmdBtn).toBeTruthy();
+      await act(async () => {
+        inClickHandler = true;
+        copyCmdBtn.click();
+        inClickHandler = false;
+      });
+      expect(captures).toHaveLength(3);
+      expect(captures[2]!.value).toBe("dsh plugin add @zaimokuza/dsh-acp-adapter");
+      expect(captures[2]!.syncDuringClick).toBe(true);
+      expect(copyCmdBtn.textContent).toContain("已复制");
+
+      // 3. When execCommand("copy") returns false -> button does NOT say "已复制" & error banner shows manual copy text
+      execCommandResult = false;
+      const copyShareBtnAfter = container!.querySelector(
+        '[data-testid="copy-share-link-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        copyShareBtnAfter.click();
+      });
+      expect(copyShareBtnAfter.textContent).not.toContain("已复制");
+      expect(copyShareBtnAfter.textContent).toContain("复制连接串");
+      const errorBanner = container!.querySelector(
+        '[data-testid="agent-remote-error"]',
+      ) as HTMLElement;
+      expect(errorBanner).toBeTruthy();
+      expect(errorBanner.textContent).toContain("复制失败，请手动复制：");
+      expect(errorBanner.textContent).toContain(expectedShareUri);
+
+      // 4. Open RemoteServerModal in !canReadClipboard -> hides remote-paste-uri-btn, host input paste still auto-fills
+      const addRemoteBtn = container!.querySelector(
+        '[data-testid="add-remote-server-btn"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        addRemoteBtn.click();
+      });
+      expect(
+        container!.querySelector('[data-testid="remote-paste-uri-btn"]'),
+      ).toBeNull();
+      const hostInput = container!.querySelector(
+        '[data-testid="remote-input-host"]',
+      ) as HTMLInputElement;
+      expect(hostInput).toBeTruthy();
+      await act(async () => {
+        setInputValue(
+          hostInput,
+          "agent-remote://alice@159.195.245.151:2222?fp=SHA256:httpfp&name=HTTP+Box",
+        );
+      });
+      expect(hostInput.value).toBe("159.195.245.151:2222");
+      expect(
+        (
+          container!.querySelector(
+            '[data-testid="remote-input-username"]',
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("alice");
+      expect(
+        container!.querySelector('[data-testid="remote-preset-fingerprint"]')
+          ?.textContent,
+      ).toContain("SHA256:httpfp");
+
+      // 5. Switch to P2P mode in !canReadClipboard -> hides remote-paste-uri-btn & shows remote-p2p-paste-input
+      const p2pTab = container!.querySelector(
+        "#ar-remote-transport-dsh-remote-p2p",
+      ) as HTMLButtonElement;
+      await act(async () => {
+        p2pTab.click();
+      });
+      expect(
+        container!.querySelector('[data-testid="remote-paste-uri-btn"]'),
+      ).toBeNull();
+      const p2pPasteInput = container!.querySelector(
+        '[data-testid="remote-p2p-paste-input"]',
+      ) as HTMLInputElement;
+      expect(p2pPasteInput).toBeTruthy();
+      await act(async () => {
+        setInputValue(
+          p2pPasteInput,
+          "agent-remote://p2p/dev-p2p-1:3100?user=bob&fp=SHA256:p2pfp",
+        );
+      });
+      expect(
+        (
+          container!.querySelector(
+            '[data-testid="remote-input-username"]',
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("bob");
+      expect(
+        (
+          container!.querySelector(
+            '[data-testid="remote-input-dsh-web-port"]',
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("3100");
+
+      await act(async () => {
+        (
+          container!.querySelector(
+            '[data-testid="remote-modal-cancel"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+
+      // 6. Secure context: readText() throws NotAllowedError -> focuses #ar-remote-host & shows permission hint (not pasteInvalid); writeText() reject falls back to execCommand
+      Object.defineProperty(domWindow!, "isSecureContext", {
+        configurable: true,
+        value: true,
+      });
+      Object.defineProperty(domWindow!.navigator, "clipboard", {
+        configurable: true,
+        value: {
+          async writeText() {
+            throw new DOMException("Write denied", "NotAllowedError");
+          },
+          async readText() {
+            throw new DOMException("Read denied", "NotAllowedError");
+          },
+        },
+      });
+      execCommandResult = true;
+
+      await act(async () => {
+        copyShareBtnAfter.click();
+      });
+      expect(copyShareBtnAfter.textContent).toContain("已复制");
+
+      await act(async () => {
+        addRemoteBtn.click();
+      });
+      const pasteBtn = container!.querySelector(
+        '[data-testid="remote-paste-uri-btn"]',
+      ) as HTMLButtonElement;
+      expect(pasteBtn).toBeTruthy();
+      await act(async () => {
+        pasteBtn.click();
+      });
+      const secureHostInput = container!.querySelector(
+        '[data-testid="remote-input-host"]',
+      ) as HTMLInputElement;
+      expect(domWindow!.document.activeElement as unknown).toBe(secureHostInput);
+      const modalForm = container!.querySelector(
+        '[data-testid="remote-server-modal"]',
+      ) as HTMLElement;
+      expect(modalForm.textContent).toContain("Ctrl+V / ⌘V");
+      expect(modalForm.textContent).not.toContain("未检测到有效的");
+    } finally {
+      Object.defineProperty(domWindow!.document, "execCommand", {
+        configurable: true,
+        writable: true,
+        value: origExecCommand,
+      });
+    }
+  });
 });

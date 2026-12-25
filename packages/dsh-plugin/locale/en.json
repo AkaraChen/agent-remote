@@ -12,7 +12,8 @@
     "installAcpAdapter": "Install Now",
     "installing": "Installing...",
     "copyCommand": "Copy command",
-    "copied": "Copied"
+    "copied": "Copied",
+    "copyFailedPrefix": "Copy failed, please copy manually: "
   },
   "binary": {
     "title": "Binary Runtime",
@@ -97,6 +98,8 @@
       "pasteShareLink": "Paste Link",
       "pasteApplied": "Auto-filled from share link",
       "pasteInvalid": "No valid agent-remote:// share link found",
+      "pastePermissionDenied": "Clipboard read permission denied. Press Ctrl+V / ⌘V in the input to paste the share link.",
+      "p2pPastePlaceholder": "Press Ctrl+V / ⌘V to paste agent-remote:// share link",
       "fingerprintPreset": "Preset host fingerprint",
       "transport": "Connection",
       "transportDirect": "Direct",
