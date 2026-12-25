@@ -1,6 +1,6 @@
 # DSH Agent Share
 
-在 DeepSeek Harness 中共享本机 Agent，或使用会话沙箱隔离文件读写和命令执行。连接远端 Agent 时，可选择 **SSH 直连** 或 **DS Harness Remote**。
+基于会话沙箱共享 DSH、Codex、Claude Code、Pi 等本地 Agent，也可通过 **SSH 直连** 或 **DS Harness Remote**（`ds-harness-remote`）连接并使用远程 Agent。
 
 ## 依赖
 
@@ -14,7 +14,7 @@
 
 ## 共享本机 Agent
 
-1. 在 **服务器** 列表中打开 **本机** 开关，确认要共享的 Agent。
+1. 在 **共享本机 Agent** 区域打开开关，确认要共享的 Agent。
 2. 选择连接方式。
    - **SSH 直连**：选择对方能访问的网卡，在 **共享成员** 中为对方添加账号。
    - **DS Harness Remote**：在共享端的 **第三方插件授权** 中勾选 `dsh-agent-share · stream dsh-agent-share/sshDevice`。已授权设备可免密连接，无需开放端口。
@@ -22,7 +22,7 @@
 
 ## 使用远端 Agent
 
-1. 点击 **添加服务器**。如果有 `agent-remote://` 连接串，可直接粘贴以自动填写连接信息。
+1. 在 **远程 Agent** 区域点击 **添加连接**。如果有 `agent-remote://` 连接串，可直接粘贴以自动填写连接信息。
 2. 选择或确认连接方式。
    - **SSH 直连**：选择 **直连**，填写服务器地址、SSH 端口和用户名，使用密码或 SSH 私钥登录。
    - **DS Harness Remote**：选择已配对并获授权的设备，无需填写账号和密码。

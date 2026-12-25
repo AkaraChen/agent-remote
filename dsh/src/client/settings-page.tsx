@@ -349,8 +349,8 @@ function RemoteServerModal({
       }
       if (parsed.name) {
         setName(parsed.name);
-      } else if (!name.trim()) {
-        setName(parsed.dshRemoteDeviceId ?? parsed.host);
+      } else if (!name.trim() && !parsed.dshRemoteDeviceId) {
+        setName(parsed.host);
       }
       setFingerprint(parsed.fingerprint ?? "");
       setPasteNotice(t.remote.modal.pasteApplied);
@@ -628,6 +628,11 @@ function RemoteServerModal({
                   </option>
                 ))}
               </select>
+              {selectedDevice && (
+                <span style={styles.monoAddress} data-testid="remote-device-id">
+                  {selectedDevice.id}
+                </span>
+              )}
               <div id="ar-remote-device-help" style={{ ...styles.muted, lineHeight: 1.5 }} data-testid="stream-auth-help">
                 {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
               </div>
@@ -1710,8 +1715,227 @@ export function AgentRemoteSettingsPage({
         </section>
       )}
 
-      {/* 1. Unified Servers list (local pinned at row 1, followed by remote servers) */}
-      <section style={styles.section} data-testid="servers-section">
+      <section style={styles.section} data-testid="local-sharing-section">
+        <h2 style={styles.title}>{t.local.gatewayTitle}</h2>
+        <div data-testid="local-server-row" style={styles.flatRow}>
+          <div style={styles.rowBetween}>
+            <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
+              <StateDot
+                state={
+                  localCfg.enabled
+                    ? getLocalStatusDot(localServer.status)
+                    : "idle"
+                }
+              />
+              <strong style={{ fontWeight: 600 }} data-testid="local-host-name">
+                {formatLocalHostname(snapshot.hostname)}
+              </strong>
+              {localCfg.enabled && (
+                <span
+                  style={styles.monoAddress}
+                  data-testid="local-address-summary"
+                >
+                  {localCfg.baseIp}:{localCfg.sshPort}
+                </span>
+              )}
+            </div>
+
+            <div style={styles.row}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="local-settings-btn"
+                disabled={busy}
+                onClick={() => setLocalModalMode("edit")}
+              >
+                {t.local.settings}
+              </Button>
+              <span data-testid="local-enabled-switch">
+                <Switch
+                  checked={localCfg.enabled}
+                  disabled={busy}
+                  label={t.local.enabled}
+                  onChange={(next) => {
+                    if (next && !localCfg.configured && !localCfg.enabled) {
+                      setLocalModalMode("first-enable");
+                      return;
+                    }
+                    void runAction(() =>
+                      api.updateLocalServer({ enabled: next }),
+                    );
+                  }}
+                />
+              </span>
+            </div>
+          </div>
+
+          {localServer.agents.length > 0 && (
+            <div style={styles.row} data-testid="local-agent-badges">
+              {localServer.agents.map((agent) => (
+                <Tag key={agent.id} tone="neutral">
+                  {agent.name}
+                </Tag>
+              ))}
+            </div>
+          )}
+
+          {localServer.error && (
+            <div style={styles.errorText}>{localServer.error}</div>
+          )}
+        </div>
+
+        {localCfg.enabled && localServer.status === "running" && (
+          <section style={styles.flatSubSection} data-testid="shared-members-section">
+            <div style={styles.sectionHeader}>
+              <h3 style={{ ...styles.title, fontSize: "13px" }}>{t.members.title}</h3>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="add-shared-member-btn"
+                disabled={busy}
+                onClick={() => {
+                  setEditingMember(null);
+                  setMemberModalOpen(true);
+                }}
+              >
+                {t.members.add}
+              </Button>
+            </div>
+
+            {sharedMembers.length === 0 ? (
+              <div style={styles.flatRow} data-testid="shared-members-empty">
+                <span style={styles.muted}>{t.members.empty}</span>
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                {sharedMembers.map((member) => {
+                  const disabledSet = new Set(member.disabledAgents);
+                  const allowedAgents = localServer.agents.filter(
+                    (a) => !disabledSet.has(a.id),
+                  );
+                  const copyKey = `member-uri-${member.id}`;
+                  return (
+                    <div
+                      key={member.id}
+                      style={styles.flatRow}
+                      data-testid={`shared-member-row-${member.id}`}
+                    >
+                      <div style={styles.rowBetween}>
+                        <div style={{ ...styles.row, minWidth: 0, flex: "1 1 180px" }}>
+                          <StateDot state={member.banned ? "idle" : "done"} />
+                          <strong style={{ fontWeight: 600 }}>
+                            {member.username}
+                          </strong>
+                          {member.isDevice && <Tag tone="info">Remote</Tag>}
+                        </div>
+                        <div style={styles.row}>
+                          {member.isDevice ? null : member.shareSecret ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              icon={<IconCopyOutlineRegular size={13} />}
+                              data-testid={`member-copy-uri-${member.id}`}
+                              onClick={() =>
+                                copyText(copyKey, computeMemberShareUri(member))
+                              }
+                            >
+                              {copiedKey === copyKey
+                                ? t.members.shareLinkCopied
+                                : t.members.copyShareLink}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              data-testid={`member-reset-copy-${member.id}`}
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(() =>
+                                  api.updateSharedMember({
+                                    userId: member.id,
+                                    rotateSecret: true,
+                                  }),
+                                )
+                              }
+                            >
+                              {t.members.resetAndGenerate}
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid={`member-edit-${member.id}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setEditingMember(member);
+                              setMemberModalOpen(true);
+                            }}
+                          >
+                            {t.members.edit}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            style={{ color: "var(--dsw-alias-state-error-primary)" }}
+                            data-testid={`member-delete-${member.id}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(() =>
+                                api.deleteSharedMember(member.id),
+                              )
+                            }
+                          >
+                            {t.members.delete}
+                          </Button>
+                          <span data-testid={`member-toggle-${member.id}`}>
+                            <Switch
+                              checked={!member.banned}
+                              disabled={busy}
+                              label={member.username}
+                              onChange={(next) =>
+                                void runAction(() =>
+                                  api.updateSharedMember({
+                                    userId: member.id,
+                                    enabled: next,
+                                  }),
+                                )
+                              }
+                            />
+                          </span>
+                        </div>
+                      </div>
+
+                      {localServer.agents.length > 0 && (
+                        <div style={styles.row}>
+                          {allowedAgents.length > 0 ? (
+                            allowedAgents.map((agent) => (
+                              <Tag key={agent.id} tone="neutral">
+                                {agent.name}
+                              </Tag>
+                            ))
+                          ) : (
+                            <span style={styles.muted}>
+                              {t.members.noAllowedAgents}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+      </section>
+
+      <section style={styles.section} data-testid="remote-servers-section">
         <div style={styles.sectionHeader}>
           <h2 style={styles.title}>{t.remote.title}</h2>
           <Button
@@ -1729,75 +1953,11 @@ export function AgentRemoteSettingsPage({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column" }}>
-          <div data-testid="local-server-row" style={styles.flatRow}>
-            <div style={styles.rowBetween}>
-              <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
-                <StateDot
-                  state={
-                    localCfg.enabled
-                      ? getLocalStatusDot(localServer.status)
-                      : "idle"
-                  }
-                />
-                <strong style={{ fontWeight: 600 }} data-testid="local-host-name">
-                  {formatLocalHostname(snapshot.hostname)}
-                </strong>
-                <Tag tone="info">{t.local.badge}</Tag>
-                {localCfg.enabled && (
-                  <span
-                    style={styles.monoAddress}
-                    data-testid="local-address-summary"
-                  >
-                    {localCfg.baseIp}:{localCfg.sshPort}
-                  </span>
-                )}
-              </div>
-
-              <div style={styles.row}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="local-settings-btn"
-                  disabled={busy}
-                  onClick={() => setLocalModalMode("edit")}
-                >
-                  {t.local.settings}
-                </Button>
-                <span data-testid="local-enabled-switch">
-                  <Switch
-                    checked={localCfg.enabled}
-                    disabled={busy}
-                    label={t.local.enabled}
-                    onChange={(next) => {
-                      if (next && !localCfg.configured && !localCfg.enabled) {
-                        setLocalModalMode("first-enable");
-                        return;
-                      }
-                      void runAction(() =>
-                        api.updateLocalServer({ enabled: next }),
-                      );
-                    }}
-                  />
-                </span>
-              </div>
+          {settings.remoteServers.length === 0 && (
+            <div style={styles.flatRow} data-testid="remote-servers-empty">
+              <span style={styles.muted}>{t.remote.empty}</span>
             </div>
-
-            {localServer.agents.length > 0 && (
-              <div style={styles.row} data-testid="local-agent-badges">
-                {localServer.agents.map((agent) => (
-                  <Tag key={agent.id} tone="neutral">
-                    {agent.name}
-                  </Tag>
-                ))}
-              </div>
-            )}
-
-            {localServer.error && (
-              <div style={styles.errorText}>{localServer.error}</div>
-            )}
-          </div>
-
+          )}
           {settings.remoteServers.map((card) => (
             <div
               key={card.id}
@@ -1807,14 +1967,18 @@ export function AgentRemoteSettingsPage({
               <div style={styles.rowBetween}>
                 <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
                   <StateDot state={getRemoteCardDot(card)} />
-                  <strong style={{ fontWeight: 600 }}>{card.name}</strong>
-                  <span style={styles.monoAddress}>
-                    {card.transport === "dsh-remote-p2p"
-                      ? (card.dshRemoteDeviceId ?? card.host)
-                      : `${card.username}@${card.host}`}
-                  </span>
-                  {card.transport === "dsh-remote-p2p" && (
+                  <strong style={{ fontWeight: 600 }}>
+                    {card.transport === "dsh-remote-p2p" && card.name === card.dshRemoteDeviceId
+                      ? card.name.slice(0, 8) + "…"
+                      : card.name}
+                  </strong>
+                  {card.transport === "dsh-remote-p2p" ? (
                     <Tag tone="info">{t.remote.modal.transportP2p}</Tag>
+                  ) : (
+                    <>
+                      <span style={styles.monoAddress}>{card.username}@{card.host}</span>
+                      <Tag tone="info">SSH</Tag>
+                    </>
                   )}
                 </div>
 
@@ -1930,156 +2094,6 @@ export function AgentRemoteSettingsPage({
           ))}
         </div>
       </section>
-
-      {/* 2. Progressive Shared Members section (only when local sharing is enabled & running) */}
-      {localCfg.enabled && localServer.status === "running" && (
-        <section style={styles.section} data-testid="shared-members-section">
-          <div style={styles.sectionHeader}>
-            <h2 style={styles.title}>{t.members.title}</h2>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="add-shared-member-btn"
-              disabled={busy}
-              onClick={() => {
-                setEditingMember(null);
-                setMemberModalOpen(true);
-              }}
-            >
-              {t.members.add}
-            </Button>
-          </div>
-
-          {sharedMembers.length === 0 ? (
-            <div style={styles.flatRow} data-testid="shared-members-empty">
-              <span style={styles.muted}>{t.members.empty}</span>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              {sharedMembers.map((member) => {
-                const disabledSet = new Set(member.disabledAgents);
-                const allowedAgents = localServer.agents.filter(
-                  (a) => !disabledSet.has(a.id),
-                );
-                const copyKey = `member-uri-${member.id}`;
-                return (
-                  <div
-                    key={member.id}
-                    style={styles.flatRow}
-                    data-testid={`shared-member-row-${member.id}`}
-                  >
-                    <div style={styles.rowBetween}>
-                      <div style={{ ...styles.row, minWidth: 0, flex: "1 1 180px" }}>
-                        <StateDot state={member.banned ? "idle" : "done"} />
-                        <strong style={{ fontWeight: 600 }}>
-                          {member.username}
-                        </strong>
-                        {member.isDevice && <Tag tone="info">Remote</Tag>}
-                      </div>
-                      <div style={styles.row}>
-                        {member.isDevice ? null : member.shareSecret ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            icon={<IconCopyOutlineRegular size={13} />}
-                            data-testid={`member-copy-uri-${member.id}`}
-                            onClick={() =>
-                              copyText(copyKey, computeMemberShareUri(member))
-                            }
-                          >
-                            {copiedKey === copyKey
-                              ? t.members.shareLinkCopied
-                              : t.members.copyShareLink}
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            data-testid={`member-reset-copy-${member.id}`}
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(() =>
-                                api.updateSharedMember({
-                                  userId: member.id,
-                                  rotateSecret: true,
-                                }),
-                              )
-                            }
-                          >
-                            {t.members.resetAndGenerate}
-                          </Button>
-                        )}
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          data-testid={`member-edit-${member.id}`}
-                          disabled={busy}
-                          onClick={() => {
-                            setEditingMember(member);
-                            setMemberModalOpen(true);
-                          }}
-                        >
-                          {t.members.edit}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          style={{ color: "var(--dsw-alias-state-error-primary)" }}
-                          data-testid={`member-delete-${member.id}`}
-                          disabled={busy}
-                          onClick={() =>
-                            void runAction(() =>
-                              api.deleteSharedMember(member.id),
-                            )
-                          }
-                        >
-                          {t.members.delete}
-                        </Button>
-                        <span data-testid={`member-toggle-${member.id}`}>
-                          <Switch
-                            checked={!member.banned}
-                            disabled={busy}
-                            label={member.username}
-                            onChange={(next) =>
-                              void runAction(() =>
-                                api.updateSharedMember({
-                                  userId: member.id,
-                                  enabled: next,
-                                }),
-                              )
-                            }
-                          />
-                        </span>
-                      </div>
-                    </div>
-
-                    {localServer.agents.length > 0 && (
-                      <div style={styles.row}>
-                        {allowedAgents.length > 0 ? (
-                          allowedAgents.map((agent) => (
-                            <Tag key={agent.id} tone="neutral">
-                              {agent.name}
-                            </Tag>
-                          ))
-                        ) : (
-                          <span style={styles.muted}>
-                            {t.members.noAllowedAgents}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
 
       {/* 3. Local Agents in DSH toggle */}
       <section style={styles.section} data-testid="local-expose-runtime-section">

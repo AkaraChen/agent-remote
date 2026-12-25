@@ -33,12 +33,11 @@
     "collapse": "Collapse"
   },
   "local": {
-    "badge": "Local",
-    "settings": "Settings",
+    "settings": "Sharing Settings",
     "modalTitle": "Local Server Settings",
     "enableModalTitle": "Enable Local Server",
     "enableConfirm": "Enable",
-    "gatewayTitle": "Share This Device",
+    "gatewayTitle": "Share Local Agents",
     "runtimeTitle": "Local Agents",
     "enabled": "Share this device",
     "baseIp": "Bind Interface / IP",
@@ -81,18 +80,18 @@
     }
   },
   "remote": {
-    "title": "Servers",
-    "add": "Add Server",
+    "title": "Remote Agents",
+    "add": "Add Connection",
     "edit": "Edit",
     "delete": "Delete",
     "probe": "Probe",
     "probing": "Probing...",
-    "empty": "No servers",
+    "empty": "Connect to remote agents via SSH or DS Harness Remote.",
     "fingerprintMismatch": "SSH host key fingerprint changed!",
     "trustNewFingerprint": "Trust New Fingerprint",
     "modal": {
-      "addTitle": "Add Remote Server",
-      "editTitle": "Edit Remote Server",
+      "addTitle": "Add Connection",
+      "editTitle": "Edit Connection",
       "close": "Close",
       "pasteShareLink": "Paste Link",
       "pasteApplied": "Auto-filled from share link",

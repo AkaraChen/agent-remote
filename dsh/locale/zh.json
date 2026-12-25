@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH Agent Share",
-    "description": "共享本机 Agent，连接远端 Agent，支持使用会话沙箱隔离文件读写和命令执行。"
+    "description": "基于会话沙箱共享 DSH、Codex、Claude Code、Pi 等本地 Agent，也可通过 SSH 或 ds-harness-remote 连接并使用远程 Agent。"
   },
   "nav": {
     "title": "DSH Agent Share"
@@ -33,12 +33,11 @@
     "collapse": "收起"
   },
   "local": {
-    "badge": "本机",
-    "settings": "设置",
+    "settings": "共享设置",
     "modalTitle": "本机设置",
     "enableModalTitle": "开启本机共享",
     "enableConfirm": "开启",
-    "gatewayTitle": "共享本机",
+    "gatewayTitle": "共享本机 Agent",
     "runtimeTitle": "本机 Agent",
     "enabled": "共享本机",
     "baseIp": "监听网卡 / IP",
@@ -81,18 +80,18 @@
     }
   },
   "remote": {
-    "title": "服务器",
-    "add": "添加服务器",
+    "title": "远程 Agent",
+    "add": "添加连接",
     "edit": "编辑",
     "delete": "删除",
     "probe": "探测",
     "probing": "探测中...",
-    "empty": "暂无服务器",
+    "empty": "通过 SSH 或 DS Harness Remote 连接远程 Agent。",
     "fingerprintMismatch": "SSH 主机密钥指纹已变更！",
     "trustNewFingerprint": "信任新指纹",
     "modal": {
-      "addTitle": "添加远端服务器",
-      "editTitle": "编辑远端服务器",
+      "addTitle": "添加连接",
+      "editTitle": "编辑连接",
       "close": "关闭",
       "pasteShareLink": "粘贴连接串",
       "pasteApplied": "已从连接串自动回填",

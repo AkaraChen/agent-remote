@@ -872,6 +872,19 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
                 observed: "SHA256:newfp",
               },
             },
+            {
+              id: "paired",
+              name: "haru-local",
+              transport: "dsh-remote-p2p",
+              dshRemoteDeviceId: "01a0ab0e-974b-7001-b970-1d2c511e8ea2",
+              host: "dsh-remote://01a0ab0e-974b-7001-b970-1d2c511e8ea2",
+              enabled: true,
+              username: "",
+              authMode: "password",
+              tools: "client",
+              placement: "outside",
+              agents: [],
+            },
           ],
         },
         binary: {
@@ -1212,31 +1225,26 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeNull();
       expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
 
-      // 3. Unified Servers section in zh -> dynamic locale switch ("zh" -> "en")
-      expect(
-        container!.querySelector('[data-testid="servers-section"] h2')?.textContent,
-      ).toBe("服务器");
-      expect(
-        container!.querySelector(
-          '[data-testid="local-server-row"] [data-dsh-primitive="Tag"][data-tone="info"]',
-        )?.textContent,
-      ).toBe("本机");
+      // Sharing and remote connections have separate, localized headings.
+      const local = container!.querySelector('[data-testid="local-sharing-section"]')!;
+      const remote = container!.querySelector('[data-testid="remote-servers-section"]')!;
+      expect(local.querySelector("h2")?.textContent).toBe("共享本机 Agent");
+      expect(remote.querySelector("h2")?.textContent).toBe("远程 Agent");
+      expect(local.querySelector('[data-testid="add-remote-server-btn"]')).toBeNull();
+      expect(remote.querySelector('[data-testid="add-remote-server-btn"]')?.textContent).toBe("添加连接");
+      expect(local.querySelector('[data-tone="info"]')).toBeNull();
+      const paired = remote.querySelector('[data-testid="remote-card-paired"]')!;
+      expect(paired.textContent).toContain("haru-local");
+      expect(paired.textContent).toContain("DS Harness Remote");
+      expect(paired.textContent).not.toContain("01a0ab0e-974b-7001-b970-1d2c511e8ea2");
 
       await act(async () => {
         activeLocale = "en";
         for (const fn of localeSubscribers) fn();
       });
-      expect(
-        container!.querySelector('[data-testid="servers-section"] h2')?.textContent,
-      ).toBe("Servers");
-      expect(
-        container!.querySelector(
-          '[data-testid="local-server-row"] [data-dsh-primitive="Tag"][data-tone="info"]',
-        )?.textContent,
-      ).toBe("Local");
+      expect(local.querySelector("h2")?.textContent).toBe("Share Local Agents");
+      expect(remote.querySelector("h2")?.textContent).toBe("Remote Agents");
 
-      // 4. Flat layout verification: single unified servers-section, local row pinned first, zero card-in-card containers
-      expect(container!.querySelector('[data-testid="remote-servers-section"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-gateway-card"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-runtime-card"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
@@ -1244,7 +1252,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
 
       const serversSection = container!.querySelector(
-        '[data-testid="servers-section"]',
+        '[data-testid="remote-servers-section"]',
       ) as HTMLElement;
       const localRow = container!.querySelector(
         '[data-testid="local-server-row"]',
@@ -1267,7 +1275,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(remoteRow.style.borderRight).toBe("");
       expect(remoteRow.style.background).toBe("");
       expect(remoteRow.style.borderRadius).toBe("");
-      // Local row precedes remote row inside servers-section
+      expect(local.contains(localRow)).toBe(true);
+      expect(remote.contains(remoteRow)).toBe(true);
       expect(
         Boolean(localRow.compareDocumentPosition(remoteRow) & 4),
       ).toBe(true);
@@ -1412,7 +1421,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       // Admin share link button is intentionally removed from local-server-row;
       // sharing is done via personal shared member rows instead
       expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="shared-members-section"]')).toBeTruthy();
+      expect(local.querySelector('[data-testid="shared-members-section"]')).toBeTruthy();
 
       const copyMemberBtn = container!.querySelector(
         '[data-testid="member-copy-uri-mem-alice"]',
@@ -1626,6 +1635,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       ) as HTMLSelectElement;
       expect(container!.querySelector("#ar-remote-transport-dsh-remote-p2p")?.textContent).toContain("DS Harness Remote");
       expect(deviceSelect.value).toBe("dev-p2p-1");
+      expect(container!.querySelector('[data-testid="remote-device-id"]')?.textContent).toBe("dev-p2p-1");
 
       expect(container!.querySelector('[data-testid="remote-input-dsh-web-port"]')).toBeNull();
       expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share");
@@ -2066,11 +2076,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
 
     // Binary ready + no custom binaryPath -> completely hidden
     expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeNull();
-    // Unified servers list: .local stripped from hostname, no empty placeholder, no empty agent placeholder
+    // The remote empty state explains both available transports.
     expect(
       container!.querySelector('[data-testid="local-host-name"]')?.textContent,
     ).toBe("dev-mac");
-    expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
+    expect(container!.querySelector('[data-testid="remote-servers-empty"]')?.textContent).toContain("SSH");
     expect(container!.querySelector('[data-testid="local-agent-badges"]')).toBeNull();
 
     // First-enable modal in zh locale shows Chinese title/button & strict NIC order with semantic prefixes
