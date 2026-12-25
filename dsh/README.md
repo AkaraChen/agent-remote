@@ -37,6 +37,12 @@ dsh plugin --profile web add ./dsh-agent-share-*.tgz
 
 源码测试时，若当前发布版尚未支持设备认证，可在仓库根目录用 Bun 和 Rust 执行 `bun install --frozen-lockfile`、`bun run compile`，在插件设置中指定本机的 `agent-remote/dist/agent-remote`（Windows 加 `.exe`），再重启共享。用 `agent-remote __dsh-device-auth` 检查二进制，支持时会输出 `{"version":1}`。
 
+如果只在使用端测试免密连接，可以跳过 Rust 凭据组件和独立管理网页，直接在对应源码仓库中用 Bun 构建客户端。请在插件设置中指定输出文件的绝对路径。此构建不适合需要原生凭据读取的提供端。
+
+```sh
+bun install --frozen-lockfile
+bun build agent-remote/src/cli/index.ts --compile --external cpu-features --outfile agent-remote/dist/agent-remote
+```
 
 1. 在提供端启用「共享本机」。仅通过 Remote 使用时，可将网关绑定到 `127.0.0.1`。
 2. 在提供端本机的 Remote 设置中打开「第三方插件授权」，仅勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**。无需放行 Web 或 SSH 端口。撤销授权会断开已有流。
@@ -51,6 +57,6 @@ Remote 负责选择直连或中继。消费端为每张卡提供仅监听 `127.0
 
 ## 开发与打包
 
-在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。`dsh/dist` 不纳入 Git 版本控制，发包时由 `prepack` 自动构建。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
+在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。Git 安装直接加载仓库内的 `dsh/dist`。修改插件后请同步提交构建产物。npm 发包时由 `prepack` 重新构建。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
 
 在 `dsh/` 下运行 `npm pack` 可本地生成插件压缩包。GitHub Actions 在校验打包产物后，于推送 `v*` 标签或手动触发 `workflow_dispatch`（勾选 `publish_npm`）时通过 npm Trusted Publishing（OIDC）自动发布到 npm 并附带 provenance。
