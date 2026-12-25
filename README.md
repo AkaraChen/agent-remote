@@ -1,10 +1,4 @@
-<p align="center">
-  <h1>Agent Share</h1>
-</p>
-
-<p align="center">
-  <strong>在 DeepSeek Harness 里一键把闲置 Coding Agent 共享给朋友，或跨设备使用——不交账号、不传代码，原生界面即装即用。</strong>
-</p>
+<p align="center"><img src="assets/hero-zh.png" alt="Agent Share — 一次开启，把闲置的 Agent 借给朋友" width="100%"></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-agent-share"><img src="https://img.shields.io/npm/v/dsh-agent-share?color=CB3837&amp;logo=npm" alt="npm"></a>
@@ -13,17 +7,9 @@
   <a href="https://github.com/AkaraChen/agent-share/blob/main/package.json"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
 </p>
 
----
+在 **DeepSeek Harness** 中[安装 `dsh-agent-share`](#安装)，就能把 Claude Code、Codex、Antigravity、Grok Build、Kimi Code、Qwen Code、Pi、OpenCode 等借给朋友，或在自己的另一台设备上使用。
 
-## 一次开启，把闲置的 Agent 借给朋友。
-
-你手上可能同时养着 Claude Code、Codex、Antigravity、Grok Build、Kimi Code、Qwen Code、Pi、OpenCode……平时自己用不完，朋友临时想借用一下，或者你想在另一台笔记本上接着用。
-
-直接给账号密码容易触发异地风控、会话也会串台；开远程桌面或直接给 SSH 又得折腾代码同步。**Agent Share** 把这件事直接融进 **DeepSeek Harness**：Agent 继续留在你自己的电脑上运行，朋友在自己的 DSH 工作区里直接选中你的 Agent、挑模型、调思考强度（Thinking Effort），代码始终留在他自己电脑上。
-
-插件包名：
-
-`dsh-agent-share`
+Agent 继续在你的电脑上运行。朋友在自己的项目里[接入共享的 Agent](#快速开始)，用原生菜单切换模型和思考强度。
 
 ## 主要特性
 
