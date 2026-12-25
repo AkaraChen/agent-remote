@@ -3207,6 +3207,54 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     ).toBeNull();
   });
 
+  it("hides only the ACP workspace command hint and collapses an otherwise empty footer", async () => {
+    const { mountAcpTriggerBusyStyle } = await import("../src/client/index.tsx");
+    const doc = document;
+    const release = mountAcpTriggerBusyStyle(doc);
+    const menu = doc.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = `
+      <div role="presentation">
+        <button><span data-plugin="@zaimokuza/dsh-acp-adapter"><span>工作位置</span> <span>本机目录</span></span></button>
+      </div>
+      <div role="presentation"><div role="presentation">Agent 连接并公布命令后，可在这里查看。</div></div>`;
+    const other = menu.cloneNode(true) as HTMLElement;
+    other.querySelector("span span")!.textContent = "其他设置";
+    doc.body.append(menu, other);
+    const footer = menu.lastElementChild!;
+    const hint = footer.firstElementChild!;
+    const display = (el: Element) => doc.defaultView!.getComputedStyle(el).display;
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    await settle();
+    expect(display(footer)).toBe("none");
+    expect(display(menu.firstElementChild!)).not.toBe("none");
+    expect(display(other.lastElementChild!)).not.toBe("none");
+
+    hint.textContent = "Commands appear here when the connected Agent advertises them.";
+    const status = doc.createElement("div");
+    status.setAttribute("role", "presentation");
+    status.textContent = "只读";
+    footer.append(status);
+    await settle();
+    expect(display(footer)).not.toBe("none");
+    expect(display(hint)).toBe("none");
+    expect(display(status)).not.toBe("none");
+
+    hint.textContent = "连接失败";
+    const commands = doc.createElement("button");
+    commands.textContent = "Agent 命令";
+    menu.firstElementChild!.append(commands);
+    await settle();
+    expect(display(hint)).not.toBe("none");
+    expect(display(commands)).not.toBe("none");
+    hint.textContent = "Agent 连接并公布命令后，可在这里查看。";
+    await settle();
+    expect(display(hint)).toBe("none");
+    release?.();
+    expect(menu.querySelector("[data-agent-share-command-hint]")).toBeNull();
+    expect(display(hint)).not.toBe("none");
+  });
+
   it("Stage 19 UI: SandboxPill shows guidance when !binaryReady, SettingsPage polls download progress & renders local-expose-runtime-section, and RemoteServerModal auto-fills password from member URI", async () => {
     const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
     const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
