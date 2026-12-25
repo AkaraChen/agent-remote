@@ -15,8 +15,7 @@
     "url": "https://github.com/AkaraChen/agent-share/issues"
   },
   "publishConfig": {
-    "access": "public",
-    "provenance": true
+    "access": "public"
   },
   "icon": "./icon.svg",
   "main": "./dist/index.js",
