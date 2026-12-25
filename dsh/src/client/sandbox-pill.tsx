@@ -182,6 +182,7 @@ export function SandboxPill({
   }
 
   const enabled = Boolean(state?.enabled);
+  const binaryReady = state ? state.binaryReady !== false : true;
   const effectiveMode: SandboxNetworkMode = state?.effectiveNetworkMode ?? "none";
   const canPublicOnly = Boolean(state?.canEnforcePublicOnlyNetwork);
   const engineName = formatBackendDisplayName(state?.backend);
@@ -280,55 +281,96 @@ export function SandboxPill({
     }
   };
 
+  const binaryNotReadyMenuItems: MenuEntry[] = [
+    {
+      type: "label",
+      id: "sandbox-binary-not-ready",
+      text: t.sandbox.binaryNotReadyHint,
+    },
+  ];
+
   return (
     <div
       style={pillStyles.container(enabled, hovered, menuOpen, busy)}
       data-testid="sandbox-pill"
       data-enabled={enabled ? "true" : "false"}
+      data-binary-ready={binaryReady ? "true" : "false"}
       data-network-mode={effectiveMode}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
-      <button
-        type="button"
-        style={pillStyles.mainBtn(enabled, busy)}
-        data-testid="sandbox-pill-toggle"
-        disabled={busy}
-        aria-pressed={enabled}
-        onClick={() => void updateSandbox({ enabled: !enabled })}
-      >
-        <IconShieldOutlineRegular
-          size={15}
-          aria-hidden="true"
-          style={{ flexShrink: 0 }}
-        />
-        <span>{t.sandbox.pillLabel}</span>
-      </button>
-      {enabled && (
+      {!binaryReady ? (
         <Menu
           open={menuOpen}
           onClose={() => setMenuOpen(false)}
-          onSelect={handleMenuSelect}
-          selectedIds={selectedIds}
           portal
           side="top"
           align="start"
-          items={menuItems}
+          items={binaryNotReadyMenuItems}
           anchor={
             <button
               type="button"
-              style={pillStyles.chevronBtn(busy)}
-              data-testid="sandbox-pill-menu-trigger"
-              aria-label={t.sandbox.pillLabel}
+              style={pillStyles.mainBtn(false, busy)}
+              data-testid="sandbox-pill-toggle"
+              disabled={busy}
+              aria-pressed={false}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              disabled={busy}
               onClick={() => setMenuOpen((prev) => !prev)}
             >
-              <IconChevronDownOutlineRegular size={12} />
+              <IconShieldOutlineRegular
+                size={15}
+                aria-hidden="true"
+                style={{ flexShrink: 0 }}
+              />
+              <span>{t.sandbox.pillLabel}</span>
             </button>
           }
         />
+      ) : (
+        <>
+          <button
+            type="button"
+            style={pillStyles.mainBtn(enabled, busy)}
+            data-testid="sandbox-pill-toggle"
+            disabled={busy}
+            aria-pressed={enabled}
+            onClick={() => void updateSandbox({ enabled: !enabled })}
+          >
+            <IconShieldOutlineRegular
+              size={15}
+              aria-hidden="true"
+              style={{ flexShrink: 0 }}
+            />
+            <span>{t.sandbox.pillLabel}</span>
+          </button>
+          {enabled && (
+            <Menu
+              open={menuOpen}
+              onClose={() => setMenuOpen(false)}
+              onSelect={handleMenuSelect}
+              selectedIds={selectedIds}
+              portal
+              side="top"
+              align="start"
+              items={menuItems}
+              anchor={
+                <button
+                  type="button"
+                  style={pillStyles.chevronBtn(busy)}
+                  data-testid="sandbox-pill-menu-trigger"
+                  aria-label={t.sandbox.pillLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  disabled={busy}
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                >
+                  <IconChevronDownOutlineRegular size={12} />
+                </button>
+              }
+            />
+          )}
+        </>
       )}
     </div>
   );

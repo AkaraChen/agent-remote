@@ -33,6 +33,7 @@ export interface SessionSandboxAuditEvent {
 export interface SessionSandboxState {
   sessionId: string;
   enabled: boolean;
+  binaryReady: boolean;
   networkMode: SandboxNetworkMode;
   effectiveNetworkMode: SandboxNetworkMode;
   workspacePath: string | null;
@@ -217,17 +218,39 @@ export interface PluginSettingsState {
   remoteServers: RemoteServerCard[];
 }
 
+export interface SharedMemberInfo {
+  id: string;
+  username: string;
+  banned: boolean;
+  disabledAgents: string[];
+  shareSecret: string | null;
+}
+
+export interface CreateSharedMemberInput {
+  username: string;
+  disabledAgents?: string[];
+}
+
+export interface UpdateSharedMemberInput {
+  userId: string;
+  disabledAgents?: string[];
+  enabled?: boolean;
+  rotateSecret?: boolean;
+}
+
 export interface PluginStateSnapshot {
   hostname?: string;
   settings: PluginSettingsState;
   binary: BinaryStatus;
   localServer: LocalServerState;
   acpAdapterInstalled: boolean;
+  acpAdapterRecommendedSpec: string;
   syncedEntryIds: string[];
   dshRemoteHost: DshRemoteHostStatus;
   dshRemoteClient: DshRemoteClientStatus;
   networkInterfaces: NetworkInterfaceOption[];
   sandboxCapabilities: SandboxCapabilitiesSummary;
+  sharedMembers: SharedMemberInfo[];
 }
 
 export interface AgentRemoteRpcApi {
@@ -253,6 +276,9 @@ export interface AgentRemoteRpcApi {
     patch: UpdateSessionSandboxInput,
   ): Promise<SessionSandboxState>;
   clearSessionSandboxAudit(sessionId: string): Promise<SessionSandboxState>;
+  createSharedMember(input: CreateSharedMemberInput): Promise<PluginStateSnapshot>;
+  updateSharedMember(input: UpdateSharedMemberInput): Promise<PluginStateSnapshot>;
+  deleteSharedMember(userId: string): Promise<PluginStateSnapshot>;
 }
 
 export interface DshSettingsScope {

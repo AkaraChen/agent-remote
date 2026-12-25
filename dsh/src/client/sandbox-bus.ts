@@ -5,7 +5,7 @@ type SandboxFeatureListener = (enabled: boolean) => void;
 
 const listeners = new Set<SandboxStateListener>();
 const featureListeners = new Set<SandboxFeatureListener>();
-let currentFeatureEnabled = true;
+let currentFeatureEnabled = false;
 
 export function emitSessionSandboxState(state: SessionSandboxState): void {
   for (const fn of listeners) {

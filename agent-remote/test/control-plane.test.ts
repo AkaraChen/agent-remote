@@ -968,4 +968,192 @@ describe("Stage 1: Control Plane End-to-End", () => {
       dbCtx.close();
     }
   });
+
+  test("Stage 19: loopback AGENT_REMOTE_CONTROL_TOKEN enables admin CRUD, skips Origin CSRF, still rejects cross-site, blocks non-loopback Bearer, and silent bootstrap when env password given", async () => {
+    const dbPath = createTempDbPath();
+    const dbCtx = openDatabase(dbPath);
+    const logs: string[] = [];
+
+    try {
+      const auth = createAuth({
+        db: dbCtx.db,
+        baseURL: "http://127.0.0.1:3000",
+      });
+
+      // Explicit adminPassword must NOT log plaintext password to stdout
+      const boot = await ensureDefaultAdmin(dbCtx.db, auth, {
+        adminPassword: "ExplicitAdminPassword!999",
+        logger: { info: (...args: unknown[]) => logs.push(args.map(String).join(" ")) },
+      });
+      expect(boot.created).toBe(true);
+      expect(boot.generatedPassword).toBeUndefined();
+      expect(logs).toHaveLength(0);
+
+      const validToken = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8";
+      expect(validToken.length).toBeGreaterThanOrEqual(32);
+
+      // 1. Loopback app with valid 32+ char control token
+      const loopbackApp = createWebApp({
+        db: dbCtx.db,
+        auth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+        isLoopbackRequest: () => true,
+        controlToken: validToken,
+      });
+
+      // GET /api/admin/users with valid Bearer succeeds as first non-banned admin
+      const listRes = await loopbackApp.request("http://127.0.0.1:3000/api/admin/users", {
+        headers: { authorization: `Bearer ${validToken}` },
+      });
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { users: Array<{ username: string; role: string }> };
+      expect(listBody.users.some((u) => u.username === "admin" && u.role === "admin")).toBe(true);
+
+      // POST /api/admin/users with arbitrary Origin header succeeds (Origin CSRF skipped for loopback control token)
+      const createRes = await loopbackApp.request("http://127.0.0.1:3000/api/admin/users", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${validToken}`,
+          origin: "http://other.local:9999",
+        },
+        body: JSON.stringify({
+          username: "alice",
+          password: "AliceSecretPassword12345",
+          role: "user",
+          disabledAgents: ["codex"],
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const createdBody = (await createRes.json()) as {
+        user: { id: string; username: string; role: string; disabledAgents: string[] };
+      };
+      const aliceId = createdBody.user.id;
+      expect(createdBody.user.username).toBe("alice");
+      expect(createdBody.user.role).toBe("user");
+      expect(createdBody.user.disabledAgents).toEqual(["codex"]);
+
+      // Sec-Fetch-Site: cross-site is STILL rejected with 403 even with valid loopback control token
+      const crossSiteRes = await loopbackApp.request("http://127.0.0.1:3000/api/admin/users", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${validToken}`,
+          "sec-fetch-site": "cross-site",
+        },
+        body: JSON.stringify({
+          username: "mallory",
+          password: "MalloryPassword12345678",
+          role: "user",
+          disabledAgents: [],
+        }),
+      });
+      expect(crossSiteRes.status).toBe(403);
+
+      // PUT disabled-agents, PATCH ban, POST password, DELETE user all work with Bearer token
+      const putAgentsRes = await loopbackApp.request(
+        `http://127.0.0.1:3000/api/admin/users/${aliceId}/disabled-agents`,
+        {
+          method: "PUT",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${validToken}`,
+          },
+          body: JSON.stringify({ disabledAgents: ["claude"] }),
+        },
+      );
+      expect(putAgentsRes.status).toBe(200);
+
+      const banRes = await loopbackApp.request(
+        `http://127.0.0.1:3000/api/admin/users/${aliceId}/ban`,
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${validToken}`,
+          },
+          body: JSON.stringify({ banned: true }),
+        },
+      );
+      expect(banRes.status).toBe(200);
+
+      const pwRes = await loopbackApp.request(
+        `http://127.0.0.1:3000/api/admin/users/${aliceId}/password`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${validToken}`,
+          },
+          body: JSON.stringify({ password: "RotatedAlicePassword9999" }),
+        },
+      );
+      expect(pwRes.status).toBe(200);
+      // Unban alice then verify rotated password works
+      const unbanRes = await loopbackApp.request(
+        `http://127.0.0.1:3000/api/admin/users/${aliceId}/ban`,
+        {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${validToken}`,
+          },
+          body: JSON.stringify({ banned: false }),
+        },
+      );
+      expect(unbanRes.status).toBe(200);
+      const verifiedAlice = await verifyUserPassword(
+        dbCtx.db,
+        "alice",
+        "RotatedAlicePassword9999",
+      );
+      expect(verifiedAlice?.id).toBe(aliceId);
+
+      const delRes = await loopbackApp.request(
+        `http://127.0.0.1:3000/api/admin/users/${aliceId}`,
+        {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${validToken}` },
+        },
+      );
+      expect(delRes.status).toBe(200);
+
+      // Wrong Bearer token on loopback -> 401
+      const wrongRes = await loopbackApp.request("http://127.0.0.1:3000/api/admin/users", {
+        headers: { authorization: "Bearer wrong-token-0000000000000000000000000" },
+      });
+      expect(wrongRes.status).toBe(401);
+
+      // 2. Non-loopback app carrying valid Bearer token MUST ALWAYS return 401
+      const nonLoopbackApp = createWebApp({
+        db: dbCtx.db,
+        auth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+        isLoopbackRequest: () => false,
+        controlToken: validToken,
+      });
+      const remoteBearerRes = await nonLoopbackApp.request(
+        "http://192.168.1.5:3000/api/admin/users",
+        {
+          headers: { authorization: `Bearer ${validToken}` },
+        },
+      );
+      expect(remoteBearerRes.status).toBe(401);
+
+      // 3. Control token shorter than 32 chars is rejected even on loopback
+      const shortTokenApp = createWebApp({
+        db: dbCtx.db,
+        auth,
+        probeAgents: async () => MOCK_PROBED_AGENTS,
+        isLoopbackRequest: () => true,
+        controlToken: "too-short-token",
+      });
+      const shortRes = await shortTokenApp.request("http://127.0.0.1:3000/api/admin/users", {
+        headers: { authorization: "Bearer too-short-token" },
+      });
+      expect(shortRes.status).toBe(401);
+    } finally {
+      dbCtx.close();
+    }
+  });
 });

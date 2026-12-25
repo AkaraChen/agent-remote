@@ -259,18 +259,44 @@ describe("agent-remote:// share URI build & parse", () => {
       fingerprint: "SHA256:abc123XYZ",
     });
 
-    // Passwords in URI are ignored
-    const withPassword = parseAgentRemoteShareUri(
-      "agent-remote://alice:supersecret@192.168.1.10:2200?fp=SHA256:fp1",
+    // Passwords in direct and P2P URIs are encoded and parsed cleanly
+    const directWithPwd = buildDirectShareUri({
+      host: "192.168.1.10",
+      sshPort: 2200,
+      username: "alice",
+      password: "supersecret",
+      fingerprint: "SHA256:fp1",
+    });
+    expect(directWithPwd).toBe(
+      "agent-remote://alice:supersecret@192.168.1.10:2200?fp=SHA256%3Afp1",
     );
+    const withPassword = parseAgentRemoteShareUri(directWithPwd);
     expect(withPassword).toEqual({
       transport: "direct",
       host: "192.168.1.10:2200",
       port: 2200,
       username: "alice",
+      password: "supersecret",
       fingerprint: "SHA256:fp1",
     });
-    expect("password" in (withPassword as unknown as Record<string, unknown>)).toBe(false);
+
+    const p2pWithPwd = buildP2pShareUri({
+      deviceId: "dev-xyz",
+      username: "alice",
+      password: "p2p-secret-value",
+      fingerprint: "SHA256:p2pfp",
+    });
+    expect(p2pWithPwd).toBe(
+      "agent-remote://alice:p2p-secret-value@p2p/dev-xyz?fp=SHA256%3Ap2pfp",
+    );
+    expect(parseAgentRemoteShareUri(p2pWithPwd)).toEqual({
+      transport: "dsh-remote-p2p",
+      host: "dsh-remote://dev-xyz",
+      dshRemoteDeviceId: "dev-xyz",
+      username: "alice",
+      password: "p2p-secret-value",
+      fingerprint: "SHA256:p2pfp",
+    });
 
     const p2pUri = buildP2pShareUri({
       deviceId: "dev-office-1",

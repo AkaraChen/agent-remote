@@ -142,14 +142,67 @@ export class BinaryManager {
   resolveExistingBinaryPath(): string | null {
     const candidates = [
       this.status.binaryPath,
-      this.customBinaryPath,
-      this.env.AGENT_REMOTE_BIN?.trim(),
+      this.customBinaryPath ? path.resolve(this.customBinaryPath) : undefined,
+      this.env.AGENT_REMOTE_BIN?.trim()
+        ? path.resolve(this.env.AGENT_REMOTE_BIN.trim())
+        : undefined,
       getCachedBinaryPath(this.dshHome, this.version, this.platform),
     ];
     for (const candidate of candidates) {
       if (candidate && isUsableBinaryFile(candidate)) {
         return candidate;
       }
+    }
+    return null;
+  }
+
+  /**
+   * Synchronously marks an already-available local binary as `ready` without any network call.
+   */
+  syncExistingBinary(): string | null {
+    if (this.customBinaryPath) {
+      const resolved = path.resolve(this.customBinaryPath);
+      if (isUsableBinaryFile(resolved)) {
+        this.updateStatus({
+          state: "ready",
+          binaryPath: resolved,
+          source: "custom",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 100,
+          error: null,
+        });
+        return resolved;
+      }
+    }
+    const envBin = this.env.AGENT_REMOTE_BIN?.trim();
+    if (envBin) {
+      const resolved = path.resolve(envBin);
+      if (isUsableBinaryFile(resolved)) {
+        this.updateStatus({
+          state: "ready",
+          binaryPath: resolved,
+          source: "env",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 100,
+          error: null,
+        });
+        return resolved;
+      }
+    }
+    const cachePath = getCachedBinaryPath(this.dshHome, this.version, this.platform);
+    if (isUsableBinaryFile(cachePath)) {
+      this.updateStatus({
+        state: "ready",
+        binaryPath: cachePath,
+        source: "cache",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 100,
+        error: null,
+      });
+      return cachePath;
     }
     return null;
   }
