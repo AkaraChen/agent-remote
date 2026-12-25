@@ -533,6 +533,36 @@ describe("net-interfaces classification and Tailscale probing", () => {
           cidr: "169.254.10.20/16",
         },
       ],
+      docker0: [
+        {
+          address: "172.17.0.1",
+          netmask: "255.255.0.0",
+          family: "IPv4",
+          mac: "02:42:ac:11:00:01",
+          internal: false,
+          cidr: "172.17.0.1/16",
+        },
+      ],
+      "br-deadbeef1234": [
+        {
+          address: "172.18.0.1",
+          netmask: "255.255.0.0",
+          family: "IPv4",
+          mac: "02:42:ac:12:00:01",
+          internal: false,
+          cidr: "172.18.0.1/16",
+        },
+      ],
+      veth9988aabb: [
+        {
+          address: "10.200.0.1",
+          netmask: "255.255.255.0",
+          family: "IPv4",
+          mac: "02:42:0a:c8:00:01",
+          internal: false,
+          cidr: "10.200.0.1/24",
+        },
+      ],
     };
 
     const result = classifyNetworkInterfaces(fakeNics, {
@@ -549,8 +579,11 @@ describe("net-interfaces classification and Tailscale probing", () => {
     expect(byAddress.get("192.168.1.42")?.kind).toBe("lan");
     expect(byAddress.get("10.0.0.15")?.kind).toBe("lan");
     expect(byAddress.get("203.0.113.55")?.kind).toBe("public");
-    // Link-local 169.254.x.x is skipped
+    // Link-local 169.254.x.x and virtual container bridges are skipped
     expect(byAddress.has("169.254.10.20")).toBe(false);
+    expect(byAddress.has("172.17.0.1")).toBe(false);
+    expect(byAddress.has("172.18.0.1")).toBe(false);
+    expect(byAddress.has("10.200.0.1")).toBe(false);
     // Deduplicated
     expect(result.interfaces.filter((i) => i.address === "192.168.1.42").length).toBe(1);
   });

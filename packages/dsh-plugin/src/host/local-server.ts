@@ -9,6 +9,10 @@ import {
   type ProbedAgentInfo,
   type SandboxCapabilitiesSummary,
 } from "../shared/types.ts";
+import {
+  validateLocalServerConfig,
+  type SelfHeldPorts,
+} from "./port-scanner.ts";
 
 export interface LocalServerManagerOptions {
   dshHome: string;
@@ -124,6 +128,7 @@ export class LocalServerManager {
 
   private config: LocalServerConfig;
   private child: ChildProcess | null = null;
+  private boundEndpoints: SelfHeldPorts | null = null;
   private stopping = false;
   private sandboxProbed = false;
   private probeCapsInFlight: Promise<SandboxCapabilitiesSummary> | null = null;
@@ -159,6 +164,13 @@ export class LocalServerManager {
 
   getConfig(): LocalServerConfig {
     return { ...this.config };
+  }
+
+  getBoundEndpoints(): SelfHeldPorts | null {
+    if (!this.child || !this.boundEndpoints) {
+      return null;
+    }
+    return { ...this.boundEndpoints };
   }
 
   getState(): LocalServerState {
@@ -213,13 +225,24 @@ export class LocalServerManager {
     const next: LocalServerConfig = {
       ...prev,
       ...nextPatch,
+      baseIp: (nextPatch.baseIp ?? prev.baseIp).trim(),
     };
-    this.config = next;
 
+    const baseIpChanged = prev.baseIp !== next.baseIp;
     const serverParamsChanged =
-      prev.baseIp !== next.baseIp ||
+      baseIpChanged ||
       prev.sshPort !== next.sshPort ||
       prev.webPort !== next.webPort;
+
+    // Validate BEFORE mutating config or stopping a healthy running process.
+    if (next.enabled || serverParamsChanged) {
+      await validateLocalServerConfig(next, this.getBoundEndpoints(), {
+        checkBindable: next.enabled || baseIpChanged,
+        checkPortsAvailable: next.enabled,
+      });
+    }
+
+    this.config = next;
 
     if (!next.enabled) {
       if (this.child) {
@@ -278,6 +301,11 @@ export class LocalServerManager {
       env: { ...process.env },
     });
     this.child = child;
+    this.boundEndpoints = {
+      baseIp: this.config.baseIp,
+      sshPort: this.config.sshPort,
+      webPort: this.config.webPort,
+    };
     this.updateState({ pid: child.pid ?? null });
 
     await new Promise<void>((resolve, reject) => {
@@ -346,6 +374,7 @@ export class LocalServerManager {
       child.once("error", (err) => {
         if (this.child === child) {
           this.child = null;
+          this.boundEndpoints = null;
         }
         this.updateState({
           status: "error",
@@ -362,6 +391,7 @@ export class LocalServerManager {
       child.once("exit", (code, signal) => {
         if (this.child === child) {
           this.child = null;
+          this.boundEndpoints = null;
         }
         if (this.stopping) {
           this.updateState({
@@ -408,6 +438,7 @@ export class LocalServerManager {
         clearTimeout(killTimer);
         if (this.child === child) {
           this.child = null;
+          this.boundEndpoints = null;
         }
         this.updateState({
           status: "stopped",

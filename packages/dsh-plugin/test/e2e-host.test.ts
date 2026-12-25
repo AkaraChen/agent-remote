@@ -268,7 +268,7 @@ describe("Real DSH package & Typert manifest contracts", () => {
       events: [],
       objects: [],
     });
-    expect(typertHost.TYPERT.invocations.length).toBe(15);
+    expect(typertHost.TYPERT.invocations.length).toBe(16);
 
     for (const inv of typertHost.TYPERT.invocations) {
       expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
@@ -446,6 +446,126 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     expect(registeredTypertManifests).toHaveLength(0);
     if (serverPid) {
       expect(isPidAlive(serverPid)).toBe(false);
+    }
+  }, 30_000);
+
+  it("scans available ports via get-port-please, exempts self-held ports, rejects conflicts/unsafe ports/EADDRNOTAVAIL without killing healthy server, and migrates legacy enabled settings", async () => {
+    expect(fs.existsSync(COMPILED_BIN)).toBe(true);
+
+    const dshHome = createTempDir("dsh-port-guard-");
+    const webPort = await getFreePort();
+    const sshPort = await getFreePort();
+
+    // Pre-write legacy plugin-settings.json with enabled: true and NO configured field
+    const legacySettingsPath = path.join(dshHome, "agent-remote", "plugin-settings.json");
+    fs.mkdirSync(path.dirname(legacySettingsPath), { recursive: true });
+    fs.writeFileSync(
+      legacySettingsPath,
+      JSON.stringify({
+        binaryPath: COMPILED_BIN,
+        localServer: {
+          enabled: true,
+          baseIp: "127.0.0.1",
+          sshPort,
+          webPort,
+          exposeLocalRuntime: false,
+          localTools: "client",
+          preferSandboxPlacement: true,
+        },
+        remoteServers: [],
+      }),
+      "utf8",
+    );
+
+    // Occupy an external TCP port to test real EADDRINUSE detection
+    const occupiedServer = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      occupiedServer.once("error", reject);
+      occupiedServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const occupiedAddr = occupiedServer.address();
+    const occupiedPort =
+      occupiedAddr && typeof occupiedAddr !== "string" ? occupiedAddr.port : 0;
+    expect(occupiedPort).toBeGreaterThanOrEqual(1024);
+
+    const { ctx, unloadViaCordisEffect } = createRealContractDshContext({
+      dshHome,
+      acpAdapterInstalled: false,
+    });
+
+    const plugin = await createAgentRemotePlugin(ctx, {
+      autoStart: true,
+    });
+
+    try {
+      const initialSnap = PluginStateSnapshotSchema.parse(await plugin.rpc.getState());
+      // Backward compatibility: legacy enabled: true without configured -> configured: true
+      expect(initialSnap.settings.localServer.configured).toBe(true);
+      expect(initialSnap.localServer.status).toBe("running");
+      const healthyPid = initialSnap.localServer.pid!;
+      expect(healthyPid).toBeGreaterThan(0);
+
+      // 1. Self-held ports are exempt from conflict when suggesting ports on compatible IP
+      const selfSuggest = await plugin.rpc.suggestLocalPorts({
+        baseIp: "127.0.0.1",
+        preferredSshPort: sshPort,
+        preferredWebPort: webPort,
+      });
+      expect(selfSuggest.ipBindable).toBe(true);
+      expect(selfSuggest.sshPort).toBe(sshPort);
+      expect(selfSuggest.webPort).toBe(webPort);
+      expect(selfSuggest.sshPortChanged).toBe(false);
+      expect(selfSuggest.webPortChanged).toBe(false);
+
+      // 2. Externally occupied port + browser-unsafe web port (6000) auto-shift cleanly
+      const shiftedSuggest = await plugin.rpc.suggestLocalPorts({
+        baseIp: "127.0.0.1",
+        preferredSshPort: occupiedPort,
+        preferredWebPort: 6000,
+      });
+      expect(shiftedSuggest.ipBindable).toBe(true);
+      expect(shiftedSuggest.sshPort).not.toBe(occupiedPort);
+      expect(shiftedSuggest.sshPortChanged).toBe(true);
+      expect(shiftedSuggest.webPort).not.toBe(6000);
+      expect(shiftedSuggest.webPort).not.toBe(shiftedSuggest.sshPort);
+      expect(shiftedSuggest.webPortChanged).toBe(true);
+
+      // 3. Unbindable IP returns ipBindable: false
+      const unbindableSuggest = await plugin.rpc.suggestLocalPorts({
+        baseIp: "198.51.100.99",
+        preferredSshPort: 2222,
+        preferredWebPort: 3000,
+      });
+      expect(unbindableSuggest.ipBindable).toBe(false);
+      expect(unbindableSuggest.error).toContain("EADDRNOTAVAIL");
+
+      // 4. Backend applyConfig guardrails reject invalid/conflicting configs WITHOUT killing healthy server!
+      await expect(
+        plugin.rpc.updateLocalServer({ sshPort: 2222, webPort: 2222 }),
+      ).rejects.toThrow(/不能相同/);
+      await expect(
+        plugin.rpc.updateLocalServer({ sshPort: 80 }),
+      ).rejects.toThrow(/1024–65535/);
+      await expect(
+        plugin.rpc.updateLocalServer({ webPort: 6000 }),
+      ).rejects.toThrow(/ERR_UNSAFE_PORT/);
+      await expect(
+        plugin.rpc.updateLocalServer({ baseIp: "198.51.100.99" }),
+      ).rejects.toThrow(/EADDRNOTAVAIL/);
+      await expect(
+        plugin.rpc.updateLocalServer({ sshPort: occupiedPort }),
+      ).rejects.toThrow(/EADDRINUSE/);
+
+      // Healthy server process MUST still be alive with the exact same PID & config
+      const afterRejected = await plugin.rpc.getState();
+      expect(afterRejected.localServer.status).toBe("running");
+      expect(afterRejected.localServer.pid).toBe(healthyPid);
+      expect(isPidAlive(healthyPid)).toBe(true);
+      expect(afterRejected.settings.localServer.sshPort).toBe(sshPort);
+      expect(afterRejected.settings.localServer.webPort).toBe(webPort);
+    } finally {
+      await unloadViaCordisEffect();
+      await new Promise<void>((resolve) => occupiedServer.close(() => resolve()));
     }
   }, 30_000);
 

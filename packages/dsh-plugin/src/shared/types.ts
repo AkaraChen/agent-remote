@@ -91,6 +91,7 @@ export interface BinaryStatus {
 
 export interface LocalServerConfig {
   enabled: boolean;
+  configured?: boolean;
   baseIp: string;
   sshPort: number;
   webPort: number;
@@ -101,6 +102,7 @@ export interface LocalServerConfig {
 
 export const DEFAULT_LOCAL_SERVER_CONFIG: LocalServerConfig = {
   enabled: false,
+  configured: false,
   baseIp: "127.0.0.1",
   sshPort: 2222,
   webPort: 3000,
@@ -108,6 +110,22 @@ export const DEFAULT_LOCAL_SERVER_CONFIG: LocalServerConfig = {
   localTools: "client",
   preferSandboxPlacement: true,
 };
+
+export interface SuggestLocalPortsInput {
+  baseIp: string;
+  preferredSshPort?: number;
+  preferredWebPort?: number;
+}
+
+export interface SuggestedLocalPorts {
+  baseIp: string;
+  ipBindable: boolean;
+  sshPort: number;
+  webPort: number;
+  sshPortChanged: boolean;
+  webPortChanged: boolean;
+  error?: string;
+}
 
 export interface ProbedAgentInfo {
   id: string;
@@ -215,6 +233,7 @@ export interface AgentRemoteRpcApi {
   setBinaryPath(binaryPath: string): Promise<PluginStateSnapshot>;
   ensureBinary(): Promise<PluginStateSnapshot>;
   updateLocalServer(patch: Partial<LocalServerConfig>): Promise<PluginStateSnapshot>;
+  suggestLocalPorts(input: SuggestLocalPortsInput): Promise<SuggestedLocalPorts>;
   probeLocalAgents(): Promise<PluginStateSnapshot>;
   saveRemoteServer(input: RemoteServerInput): Promise<PluginStateSnapshot>;
   deleteRemoteServer(id: string): Promise<PluginStateSnapshot>;

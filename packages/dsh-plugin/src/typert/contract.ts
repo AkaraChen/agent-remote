@@ -90,6 +90,7 @@ export const BinaryStatusSchema = z.strictObject({
 
 export const LocalServerConfigSchema = z.strictObject({
   enabled: z.boolean(),
+  configured: z.boolean().optional(),
   baseIp: z.string(),
   sshPort: z.number(),
   webPort: z.number(),
@@ -100,12 +101,29 @@ export const LocalServerConfigSchema = z.strictObject({
 
 export const LocalServerConfigPatchSchema = z.strictObject({
   enabled: z.boolean().optional(),
+  configured: z.boolean().optional(),
   baseIp: z.string().optional(),
   sshPort: z.number().optional(),
   webPort: z.number().optional(),
   exposeLocalRuntime: z.boolean().optional(),
   localTools: ToolsLocationSchema.optional(),
   preferSandboxPlacement: z.boolean().optional(),
+});
+
+export const SuggestLocalPortsInputSchema = z.strictObject({
+  baseIp: z.string(),
+  preferredSshPort: z.number().optional(),
+  preferredWebPort: z.number().optional(),
+});
+
+export const SuggestedLocalPortsSchema = z.strictObject({
+  baseIp: z.string(),
+  ipBindable: z.boolean(),
+  sshPort: z.number(),
+  webPort: z.number(),
+  sshPortChanged: z.boolean(),
+  webPortChanged: z.boolean(),
+  error: z.string().optional(),
 });
 
 export const ProbedAgentInfoSchema = z.strictObject({
@@ -282,6 +300,11 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
     "updateLocalServer",
     [{ name: "patch", schema: LocalServerConfigPatchSchema }],
     PluginStateSnapshotSchema,
+  ),
+  defineDirectInvocation(
+    "suggestLocalPorts",
+    [{ name: "input", schema: SuggestLocalPortsInputSchema }],
+    SuggestedLocalPortsSchema,
   ),
   defineDirectInvocation("probeLocalAgents", [], PluginStateSnapshotSchema),
   defineDirectInvocation(

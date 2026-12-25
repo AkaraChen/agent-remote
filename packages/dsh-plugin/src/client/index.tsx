@@ -9,6 +9,8 @@ import {
   type PluginStateSnapshot,
   type RemoteServerInput,
   type SessionSandboxState,
+  type SuggestLocalPortsInput,
+  type SuggestedLocalPorts,
   type UpdateSessionSandboxInput,
 } from "../shared/types.ts";
 import {
@@ -133,6 +135,11 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
       patch: Partial<LocalServerConfig>,
     ): Promise<PluginStateSnapshot> {
       return unwrapRemoteResult(await raw.updateLocalServer(patch));
+    },
+    async suggestLocalPorts(
+      input: SuggestLocalPortsInput,
+    ): Promise<SuggestedLocalPorts> {
+      return unwrapRemoteResult(await raw.suggestLocalPorts(input));
     },
     async probeLocalAgents(): Promise<PluginStateSnapshot> {
       return unwrapRemoteResult(await raw.probeLocalAgents());

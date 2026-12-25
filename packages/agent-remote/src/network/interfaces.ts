@@ -185,6 +185,13 @@ export async function probeTailscaleStatus(
   });
 }
 
+const VIRTUAL_CONTAINER_IFACE_RE =
+  /^(?:docker\d*|br-[0-9a-f]+|veth[0-9a-f]*|virbr\d*|cni\d*|flannel\.\d+|cali[0-9a-f]*|kube-ipvs\d*)$/i;
+
+export function isVirtualContainerInterface(ifaceName: string): boolean {
+  return VIRTUAL_CONTAINER_IFACE_RE.test(ifaceName.trim());
+}
+
 function isTailscaleInterfaceName(name: string, address: string): boolean {
   if (/^tailscale/i.test(name)) {
     return true;
@@ -245,6 +252,9 @@ export function classifyNetworkInterfaces(
       if (!address || net.isIP(address) !== 4) continue;
       if (seenAddresses.has(address)) continue;
       if (isSkippedNonRoutableIpv4(address)) continue;
+      if (isVirtualContainerInterface(ifaceName) && !tailscaleIpSet.has(address)) {
+        continue;
+      }
 
       seenAddresses.add(address);
 
