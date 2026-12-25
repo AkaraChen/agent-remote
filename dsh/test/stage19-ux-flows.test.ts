@@ -374,6 +374,47 @@ describe("Stage 19 Path 3: Loopback web-host, sharedMembers CRUD, and skill reda
       const deletedSnap = await plugin.rpc.deleteSharedMember(alice.id);
       expect(deletedSnap.sharedMembers).toEqual([]);
       expect(creds.has(credKey)).toBe(false);
+
+      // Device member with SQLite username=NULL must appear in sharedMembers with isDevice=true
+      // and pass strict Typert PluginStateSnapshotSchema validation
+      const { LocalMembersManager } = await import("../src/host/local-members.ts");
+      const { PluginStateSnapshotSchema } = await import("../src/typert/contract.ts");
+      const devMembers = new LocalMembersManager({
+        getWebPort: () => webPort,
+        getControlToken: () => "tok",
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({
+              users: [
+                {
+                  id: "dsh-aabbccddeeff00112233445566778899",
+                  username: null,
+                  name: "DSH aabbccddeeff",
+                  role: "user",
+                  banned: false,
+                  disabledAgents: ["codex"],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )) as unknown as typeof fetch,
+      });
+      const devList = await devMembers.listMembers();
+      expect(devList).toEqual([
+        {
+          id: "dsh-aabbccddeeff00112233445566778899",
+          username: "DSH aabbccddeeff",
+          isDevice: true,
+          banned: false,
+          disabledAgents: ["codex"],
+          shareSecret: null,
+        },
+      ]);
+      const parsedSnap = PluginStateSnapshotSchema.parse({
+        ...deletedSnap,
+        sharedMembers: devList,
+      });
+      expect(parsedSnap.sharedMembers[0]?.isDevice).toBe(true);
     } finally {
       await plugin.dispose();
     }

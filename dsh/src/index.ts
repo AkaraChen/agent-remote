@@ -378,7 +378,8 @@ export async function createAgentRemotePlugin(
 
   const streamHost = new AgentShareStreamHost(ctx, () =>
     localServerManager.getConfig().enabled && localServerManager.getState().status === "running"
-      ? localServerManager.getBoundEndpoints() : null);
+      ? localServerManager.deviceGateway
+      : null);
 
   const acpSync = new AcpAdapterSynchronizer(ctx);
   const p2pBridgeManager = new DshRemoteP2pBridgeManager(ctx);
@@ -496,11 +497,12 @@ export async function createAgentRemotePlugin(
     ensureBinary: () => binaryManager.ensureBinary(),
     credentials: credentialsSvc,
     initialCards: settings.remoteServers,
+    bridgeKey: (id) => p2pBridgeManager.getBridgeKey(id),
     resolveCardHost: async (card, opts) => {
       if (card.transport === "dsh-remote-p2p") {
         if (card.dshRemoteWebPort !== undefined || !getDshRemoteClientStatus(ctx).available) {
           if (opts?.forProbe) throw new Error(card.dshRemoteWebPort !== undefined
-            ? "Legacy Remote card. Authorize stream dsh-agent-share/ssh and save the card again."
+            ? "Legacy Remote card. Authorize stream dsh-agent-share/sshDevice and save the card again."
             : STREAM_UPGRADE);
           return undefined;
         }

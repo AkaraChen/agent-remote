@@ -140,6 +140,12 @@ export function buildOarSessionOptions(params: {
     }
   }
 
+  // Codex only accepts qualified MCP names in disallowedTools. Denying
+  // mcp__workspace__* would disable the very tools that reach the client.
+  const codexWorkspace = params.runtime.id === "codex" && !!mcpServers;
+  const env = codexWorkspace
+    ? { ...params.env, OAR_CODEX_SANDBOX: "read-only" }
+    : params.env;
   const hasEffort = !refusedAny.effort && Boolean(params.effort);
 
   return {
@@ -149,15 +155,18 @@ export function buildOarSessionOptions(params: {
     ...(hasEffort ? { effort: params.effort } : {}),
     ...(hasEffort && !refused.effortFallback ? { effortFallback: "any" as const } : {}),
     ...(mcpServers ? { mcpServers } : {}),
-    ...(!refused.disallowedTools && mcpServers
+    ...(codexWorkspace
+      ? { launchArgs: ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"] }
+      : {}),
+    ...(!codexWorkspace && !refused.disallowedTools && mcpServers
       ? { disallowedTools: [...CONFLICTING_BUILTIN_TOOLS] }
       : {}),
     ...(!refused.appendSystemPrompt && mcpServers
       ? { appendSystemPrompt: WORKSPACE_MCP_SYSTEM_PROMPT_APPENDIX }
       : {}),
     ...(!refused.approvals ? { approvals: "host" as const } : {}),
-    ...(!refused.env && params.env && Object.keys(params.env).length > 0
-      ? { env: params.env }
+    ...(!refused.env && env && Object.keys(env).length > 0
+      ? { env }
       : {}),
   };
 }

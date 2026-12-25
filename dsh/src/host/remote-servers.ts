@@ -19,6 +19,7 @@ export interface RemoteAgentsCliOutput {
 }
 
 export interface RemoteServersManagerOptions {
+  bridgeKey?: (id: string) => string | undefined;
   dshHome: string;
   ensureBinary: () => Promise<string>;
   credentials?: DshCredentialsService;
@@ -119,9 +120,9 @@ export function sanitizeCardForStorage(card: RemoteServerCard): RemoteServerCard
     ...(card.dshRemoteWebPort !== undefined
       ? { dshRemoteWebPort: card.dshRemoteWebPort }
       : {}),
-    username: card.username,
-    authMode: card.authMode,
-    ...(card.authMode === "identity" && card.identityPath
+    username: transport === "dsh-remote-p2p" ? "dsh-device" : card.username,
+    authMode: transport === "dsh-remote-p2p" ? "device" : card.authMode,
+    ...(transport !== "dsh-remote-p2p" && card.authMode === "identity" && card.identityPath
       ? { identityPath: card.identityPath }
       : {}),
     ...(card.fingerprint ? { fingerprint: card.fingerprint } : {}),
@@ -186,6 +187,7 @@ function writePrivateClientConfigFile(
     host: string;
     username: string;
     hostKeyFingerprint?: string;
+    bridgeKey?: string;
     password?: string;
     identityPath?: string;
   },
@@ -207,6 +209,7 @@ function writePrivateClientConfigFile(
       [canonical]: {
         host: canonical,
         username: entry.username,
+        ...(entry.bridgeKey ? { bridgeKey: entry.bridgeKey } : {}),
         hostKeyFingerprint: entry.hostKeyFingerprint ?? "",
         ...(entry.password ? { password: entry.password } : {}),
         ...(entry.identityPath ? { identityPath: entry.identityPath } : {}),
@@ -227,6 +230,7 @@ function writePrivateClientConfigFile(
 }
 
 export class RemoteServersManager {
+  private readonly bridgeKey?: RemoteServersManagerOptions["bridgeKey"];
   private readonly dshHome: string;
   private readonly ensureBinary: () => Promise<string>;
   private readonly credentials?: DshCredentialsService;
@@ -239,6 +243,7 @@ export class RemoteServersManager {
   private cards: RemoteServerCard[];
 
   constructor(options: RemoteServersManagerOptions) {
+    this.bridgeKey = options.bridgeKey;
     this.dshHome = options.dshHome;
     this.ensureBinary = options.ensureBinary;
     this.credentials = options.credentials;
@@ -289,10 +294,12 @@ export class RemoteServersManager {
   async materializeCardClientConfig(card: RemoteServerCard): Promise<string> {
     const configPath = this.getCardClientConfigPath(card.id);
     if (card.transport === "dsh-remote-p2p" && !card.enabled) {
+      this.removeCardClientConfig(card.id);
       return configPath;
     }
     const hostAddr = await this.getEffectiveHostAddress(card, { forProbe: false });
     if (!hostAddr) {
+      this.removeCardClientConfig(card.id);
       return configPath;
     }
     let password: string | undefined;
@@ -302,6 +309,7 @@ export class RemoteServersManager {
     }
     writePrivateClientConfigFile(configPath, {
       host: hostAddr,
+      bridgeKey: card.authMode === "device" ? this.bridgeKey?.(card.id) : undefined,
       username: card.username,
       hostKeyFingerprint: card.fingerprint,
       ...(card.authMode === "password" && password ? { password } : {}),
@@ -353,7 +361,11 @@ export class RemoteServersManager {
     const transport: RemoteTransportMode = input.transport ?? "direct";
     const dshRemoteDeviceId = input.dshRemoteDeviceId?.trim() || undefined;
     let host = input.host.trim();
-    const username = input.username.trim();
+    const username = transport === "dsh-remote-p2p" ? "dsh-device" : (input.username?.trim() ?? "");
+    if (transport === "direct" && input.authMode === "device") {
+      throw new Error("Device authentication requires Remote");
+    }
+    const authMode = transport === "dsh-remote-p2p" ? "device" : (input.authMode ?? "password");
     if (transport === "dsh-remote-p2p") {
       if (!dshRemoteDeviceId) {
         throw new Error("DSH Remote P2P device ID is required");
@@ -370,14 +382,14 @@ export class RemoteServersManager {
 
     // Security iron rule: passwords ONLY live in ctx.credentials (and 0600 runtime client file),
     // never on card metadata, YAML, settings, or argv.
-    if (input.authMode === "password") {
+    if (authMode === "password") {
       if (input.password && input.password.length > 0) {
         if (!this.credentials) {
           throw new Error("ctx.credentials service is unavailable; cannot store remote password");
         }
         await this.credentials.set(credKey, input.password);
       }
-    } else if (existing?.authMode === "password" || input.authMode === "identity") {
+    } else if (existing || authMode === "identity") {
       await unsetCredentialSecret(this.credentials, credKey);
     }
 
@@ -399,8 +411,8 @@ export class RemoteServersManager {
         ? { dshRemoteDeviceId }
         : {}),
       username,
-      authMode: input.authMode,
-      ...(input.authMode === "identity" && input.identityPath?.trim()
+      authMode,
+      ...(authMode === "identity" && input.identityPath?.trim()
         ? { identityPath: input.identityPath.trim() }
         : {}),
       ...(input.fingerprint?.trim()
@@ -481,6 +493,33 @@ export class RemoteServersManager {
         "--json",
       ];
 
+      if (card.authMode === "device") {
+        try {
+          const capability = await execBinaryJson<{ version: number }>(
+            binaryPath,
+            ["__dsh-device-auth"],
+            { timeoutMs: 15_000 },
+          );
+          if (capability?.version !== 1) {
+            throw new Error("Expected device authentication protocol v1");
+          }
+        } catch (err) {
+          const reason = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+          const message = `Local agent-remote device authentication check failed (${binaryPath}): ${reason}. Check the configured path or update the binary.`;
+          this.cards[idx] = sanitizeCardForStorage({ ...card, lastError: message });
+          await this.onChange?.(this.listCards());
+          throw new Error(message);
+        }
+        const bridgeKey = this.bridgeKey?.(card.id);
+        if (!bridgeKey) throw new Error("DSH device bridge unavailable");
+        writePrivateClientConfigFile(clientConfigPath, {
+          host: hostAddr,
+          username: card.username,
+          hostKeyFingerprint: card.fingerprint,
+          bridgeKey,
+        });
+      }
+
       let stdinData: string | undefined;
       if (card.authMode === "password") {
         const credKey = getRemotePasswordCredentialKey(card.id);
@@ -539,6 +578,9 @@ export class RemoteServersManager {
       }
     } finally {
       await this.onProbeFinished?.(this.cards[idx] ?? card);
+      if (card.authMode === "device" && !this.getCard(id)?.enabled) {
+        this.removeCardClientConfig(id);
+      }
     }
   }
 }

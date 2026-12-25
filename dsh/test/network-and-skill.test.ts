@@ -304,7 +304,7 @@ describe("agent-remote:// share URI build & parse", () => {
       fingerprint: "SHA256:p2pfp",
     });
     expect(p2pUri).toBe(
-      "agent-remote://p2p/dev-office-1?user=admin&fp=SHA256%3Ap2pfp",
+      "agent-remote://p2p/dev-office-1?fp=SHA256%3Ap2pfp",
     );
 
     expect(parseAgentRemoteShareUri("agent-remote://p2p/dev-office-1:3100?user=bob"))
@@ -315,7 +315,7 @@ describe("agent-remote:// share URI build & parse", () => {
       transport: "dsh-remote-p2p",
       host: "dsh-remote://dev-office-1",
       dshRemoteDeviceId: "dev-office-1",
-      username: "admin",
+      username: "dsh-device",
       fingerprint: "SHA256:p2pfp",
     });
   });
@@ -368,6 +368,20 @@ describe("installAcpAdapter RPC, built-in /agent-remote skill, and agent_remote_
 
     const plugin = await createAgentRemotePlugin(ctx, {
       autoStart: true,
+      initialConfig: {
+        localServer: {
+          enabled: false,
+          configured: false,
+          baseIp: "127.0.0.1",
+          sshPort: 2222,
+          webPort: 3000,
+          exposeLocalRuntime: false,
+          localTools: "client",
+          preferSandboxPlacement: true,
+        },
+        remoteServers: [],
+      },
+      sandboxCapabilitiesOverride: { canEnforceNoneNetwork: false },
       detectNetworkInterfacesFn: async () => [
         { address: "127.0.0.1", label: "127.0.0.1", interfaceName: "lo", kind: "loopback" },
         { address: "0.0.0.0", label: "0.0.0.0", interfaceName: "any", kind: "any" },
