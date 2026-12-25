@@ -1,8 +1,7 @@
 {
   "meta": {
     "title": "Agent Remote",
-    "description": "Connect to remote agents or share local agents with other devices.",
-    "detail": "docs/DETAIL.md"
+    "description": "Connect to remote agents or share local agents with other devices."
   },
   "nav": {
     "title": "Agent Remote"

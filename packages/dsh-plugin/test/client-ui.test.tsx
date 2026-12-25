@@ -1144,7 +1144,34 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         container!.querySelector('[data-testid="remote-servers-section"] h2')?.textContent,
       ).toBe("Remote Servers");
 
-      // 4. Local Shared Gateway: collapsed when OFF; when ON running, ports editor collapsed by default
+      // 4. Flat layout verification: zero card-in-card containers on sections, remote rows, and details
+      const remoteSection = container!.querySelector(
+        '[data-testid="remote-servers-section"]',
+      ) as HTMLElement;
+      const localSection = container!.querySelector(
+        '[data-testid="local-gateway-card"]',
+      ) as HTMLElement;
+      const remoteRow = container!.querySelector(
+        '[data-testid="remote-card-gpu-1"]',
+      ) as HTMLElement;
+      expect(remoteSection.style.border).toBe("");
+      expect(remoteSection.style.background).toBe("");
+      expect(remoteSection.style.borderRadius).toBe("");
+      expect(localSection.style.border).toBe("");
+      expect(localSection.style.background).toBe("");
+      expect(localSection.style.borderRadius).toBe("");
+      expect(remoteRow.style.borderTop).toContain("--dsw-alias-border-l2");
+      expect(remoteRow.style.borderBottom).toBe("");
+      expect(remoteRow.style.borderLeft).toBe("");
+      expect(remoteRow.style.borderRight).toBe("");
+      expect(remoteRow.style.background).toBe("");
+      expect(remoteRow.style.borderRadius).toBe("");
+
+      // Standalone "Local Agents" card and expose switch are completely removed
+      expect(container!.querySelector('[data-testid="local-runtime-card"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeNull();
+
+      // Local Shared Gateway: collapsed when OFF; when ON running, ports editor collapsed by default
       expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
@@ -1158,13 +1185,40 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         localSwitch.click();
       });
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
-      expect(container!.querySelector('[data-testid="local-gateway-details"]')).toBeTruthy();
+      const localDetails = container!.querySelector(
+        '[data-testid="local-gateway-details"]',
+      ) as HTMLElement;
+      expect(localDetails).toBeTruthy();
+      expect(localDetails.style.borderTop).toContain("--dsw-alias-border-l2");
+      expect(localDetails.style.borderBottom).toBe("");
+      expect(localDetails.style.borderLeft).toBe("");
+      expect(localDetails.style.borderRight).toBe("");
+      expect(localDetails.style.background).toBe("");
+      expect(localDetails.style.borderRadius).toBe("");
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeTruthy();
       expect(
         container!.querySelector('[data-testid="local-ports-summary"]')?.textContent,
       ).toContain("127.0.0.1 · SSH 2222 · Web 3000");
       // Ports editor is collapsed by default when running
       expect(container!.querySelector('[data-testid="local-ports-editor"]')).toBeNull();
+
+      // Local agent tags render directly under Share This Device with tone="neutral" + Refresh button
+      const localAgentTag = container!.querySelector(
+        '[data-testid="local-agent-badges"] [data-dsh-primitive="Tag"]',
+      );
+      expect(localAgentTag?.getAttribute("data-tone")).toBe("neutral");
+      expect(localAgentTag?.textContent).toBe("Claude Code");
+      expect(container!.querySelector('[data-testid="local-sandbox-switch"]')).toBeNull();
+      expect(container!.querySelector("#ar-local-tools-sandbox")).toBeNull();
+
+      const refreshLocalAgentsBtn = container!.querySelector(
+        '[data-testid="local-refresh-agents-btn"]',
+      ) as HTMLButtonElement;
+      expect(refreshLocalAgentsBtn).toBeTruthy();
+      await act(async () => {
+        refreshLocalAgentsBtn.click();
+      });
+      expect(calls).toContain("probeLocalAgents");
 
       // Copy share link button works immediately on running gateway
       const copyShareBtn = container!.querySelector(
@@ -1225,23 +1279,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         container!.querySelector('[data-testid="dsh-remote-port-allowed-badge"]'),
       ).toBeTruthy();
 
-      // 5. Local Agents: collapsed when OFF, expands ONLY detected agent badges + Refresh (no sandbox/tools controls)
-      expect(container!.querySelector('[data-testid="local-runtime-details"]')).toBeNull();
-      const exposeSwitch = container!.querySelector(
-        '[data-testid="local-expose-switch"] button[role="switch"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        exposeSwitch.click();
-      });
-      expect(container!.querySelector('[data-testid="local-runtime-details"]')).toBeTruthy();
-      const localAgentTag = container!.querySelector(
-        '[data-testid="local-agent-badges"] [data-dsh-primitive="Tag"]',
-      );
-      expect(localAgentTag?.getAttribute("data-tone")).toBe("outline");
-      expect(container!.querySelector('[data-testid="local-sandbox-switch"]')).toBeNull();
-      expect(container!.querySelector("#ar-local-tools-sandbox")).toBeNull();
-
-      // 6. Fingerprint mismatch prompt & explicit Trust New Fingerprint
+      // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
       const trustBtn = container!.querySelector(
         '[data-testid="remote-trust-btn-gpu-1"]',
@@ -1280,14 +1318,23 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeTruthy();
 
-      // Expand advanced options -> reveals optional Name + tools + placement
+      // Expand advanced options -> reveals flat (no grey card/border) optional Name + tools + placement
       const advToggle = container!.querySelector(
         '[data-testid="remote-advanced-toggle"]',
       ) as HTMLButtonElement;
       await act(async () => {
         advToggle.click();
       });
-      expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeTruthy();
+      const advPanel = container!.querySelector(
+        '[data-testid="remote-advanced-panel"]',
+      ) as HTMLElement;
+      expect(advPanel).toBeTruthy();
+      expect(advPanel.style.borderTop).toContain("--dsw-alias-border-l2");
+      expect(advPanel.style.borderBottom).toBe("");
+      expect(advPanel.style.borderLeft).toBe("");
+      expect(advPanel.style.borderRight).toBe("");
+      expect(advPanel.style.background).toBe("");
+      expect(advPanel.style.borderRadius).toBe("");
       expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeTruthy();
 
       // Switch to P2P transport via SegmentedControl

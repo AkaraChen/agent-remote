@@ -1,8 +1,7 @@
 {
   "meta": {
     "title": "Agent Remote",
-    "description": "连接远端服务器的 Agent，或将本机 Agent 共享给其他设备。",
-    "detail": "docs/DETAIL.zh.md"
+    "description": "连接远端服务器的 Agent，或将本机 Agent 共享给其他设备。"
   },
   "nav": {
     "title": "Agent Remote"

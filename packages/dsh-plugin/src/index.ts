@@ -637,7 +637,7 @@ export async function createAgentRemotePlugin(
         if (settings.localServer.enabled) {
           await localServerManager.start();
         }
-        if (settings.localServer.exposeLocalRuntime) {
+        if (settings.localServer.enabled || settings.localServer.exposeLocalRuntime) {
           await localServerManager.probeLocalAgents().catch(() => {});
         }
       } catch (err) {
