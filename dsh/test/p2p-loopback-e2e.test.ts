@@ -554,7 +554,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
     const dataDir = createTempDir("dsh-p2p-data-");
     const shimDir = createTempDir("dsh-p2p-shim-");
     const workspaceDir = createTempDir("dsh-p2p-work-");
-    const cliShim = createAgentRemoteCliShim(shimDir);
+    const cliShim = process.env.TEST_AGENT_REMOTE_BIN || createAgentRemoteCliShim(shimDir);
 
     const dbCtx = openDatabase(path.join(dbDir, "test.db"));
     const auth = createAuth({
@@ -884,5 +884,5 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
       await sshServer?.close();
       dbCtx.close();
     }
-  }, 30_000);
+  }, 90_000);
 });

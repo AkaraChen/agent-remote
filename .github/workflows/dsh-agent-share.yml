@@ -14,8 +14,8 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '24.22.3'
       - uses: oven-sh/setup-bun@v2
@@ -23,7 +23,12 @@ jobs:
           bun-version: '1.5.0'
       - run: bun install --frozen-lockfile
       - run: bun run --cwd dsh typecheck
+      - name: Compile the CLI for the SSH integration test
+        working-directory: agent-remote
+        run: bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote
       - run: bun test dsh/test/remote-target.test.ts dsh/test/p2p-loopback-e2e.test.ts
+        env:
+          TEST_AGENT_REMOTE_BIN: ${{ github.workspace }}/agent-remote/dist/agent-remote
       - run: npm pack
         working-directory: dsh
       - name: Check repository entries and packed plugin
