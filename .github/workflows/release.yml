@@ -26,7 +26,7 @@ jobs:
             artifact_name: agent-remote-linux-arm64
             binary_path: agent-remote/dist/agent-remote
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
             artifact_name: agent-remote-darwin-arm64
             binary_path: agent-remote/dist/agent-remote
           - target: darwin-x64
