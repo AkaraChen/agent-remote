@@ -21,6 +21,13 @@ const pack = (cwd, dest) => execFileSync("npm", ["pack", "--ignore-scripts", "--
 async function compress() {
   if (!supported.includes(target)) throw Error("Unsupported native target " + target);
   const exe = resolve(root, "../agent-remote/dist", process.platform === "win32" ? "agent-remote.exe" : "agent-remote");
+  // Bun can silently omit optional native imports during a cross-build.
+  const addon = resolve(root, "../agent-remote/node_modules/@koromix",
+    "koffi-" + target, target.replace("-", "_"), "koffi.node");
+  const koffi = await readFile(addon);
+  if (!koffi.length || !(await readFile(exe)).includes(koffi)) {
+    throw Error("Compiled agent-remote is missing the Koffi addon for " + target);
+  }
   const capability = JSON.parse(execFileSync(exe, ["__dsh-device-auth"], { encoding: "utf8", timeout: 10000 }));
   if (capability.version !== 1) throw Error("Build the matching agent-remote CLI first");
   await mkdir(dir, { recursive: true });
