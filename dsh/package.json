@@ -5,6 +5,19 @@
   "license": "MIT",
   "type": "module",
   "description": "DeepSeek Harness (DSH) plugin for agent-remote: auto-downloaded single binary, local server & sandboxed runtime, remote SSH server cards, and hot-synced ACP adapter.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AkaraChen/agent-share.git",
+    "directory": "dsh"
+  },
+  "homepage": "https://github.com/AkaraChen/agent-share/tree/main/dsh",
+  "bugs": {
+    "url": "https://github.com/AkaraChen/agent-share/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "icon": "./icon.svg",
   "main": "./dist/index.js",
   "engines": {
@@ -26,7 +39,8 @@
     "cordis.patch.yml",
     "icon.svg",
     "locale",
-    "docs"
+    "docs",
+    "README.md"
   ],
   "dsh": {
     "bundle": {

@@ -37,9 +37,9 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 type ClientTab = "acpc" | "dsh" | "lody";
 
 const DSH_INSTALL_WEB =
-  "dsh plugin --profile web add github:AkaraChen/agent-share";
+  "dsh plugin --profile web add dsh-agent-share";
 const DSH_INSTALL_DESKTOP =
-  "dsh plugin --profile desktop add github:AkaraChen/agent-share";
+  "dsh plugin --profile desktop add dsh-agent-share";
 
 const LODY_INSTALL_UNIX =
   "curl -fsSL 'https://api.lody.ai/install.sh' | sh -s -- --channel 'stable'";

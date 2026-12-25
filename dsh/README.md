@@ -7,11 +7,12 @@
 使用 DSH 0.3.0-rc.1 或更高版本，以及 Node.js 24.22.3+（24.x）或 26.13.1+。桌面端将以下命令中的 `web` 换成 `desktop`。从以下来源任选一种安装，不要与旧插件 `dsh-plugin-agent-remote` 同时加载。旧插件使用不同的设置命名空间，升级前请记录服务器配置和指纹。
 
 ```sh
-# GitHub 仓库根目录，包含预构建入口
-dsh plugin --profile web add github:AkaraChen/agent-share
+# 从 npm 安装
+dsh plugin --profile web add dsh-agent-share
 
-# 或在本地仓库根目录
-dsh plugin --profile web add "link:$PWD"
+# 或在本地仓库构建后挂载 dsh/ 目录
+bun run --cwd dsh build
+dsh plugin --profile web add "link:$PWD/dsh"
 
 # 或解压 GitHub Actions 的 dsh-agent-share 工件后，在 tgz 所在目录
 dsh plugin --profile web add ./dsh-agent-share-*.tgz
@@ -41,6 +42,6 @@ Remote 负责选择直连或中继。消费端为每张卡提供仅监听 `127.0
 
 ## 开发与打包
 
-在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。提交源码时同步更新 `dsh/dist`，以便 DSH 无需执行安装脚本就能加载仓库。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
+在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。`dsh/dist` 不纳入 Git 版本控制，发包时由 `prepack` 自动构建。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
 
-在 `dsh/` 下运行 `npm pack` 生成插件压缩包。GitHub Actions 仅上传压缩包，不发布到 npm。
+在 `dsh/` 下运行 `npm pack` 可本地生成插件压缩包。GitHub Actions 在校验打包产物后，于推送 `v*` 标签或手动触发 `workflow_dispatch`（勾选 `publish_npm`）时通过 npm Trusted Publishing（OIDC）自动发布到 npm 并附带 provenance。

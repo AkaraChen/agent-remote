@@ -1,40 +1,41 @@
-name: Package dsh-agent-share
+name: Package and Publish dsh-agent-share
 
 on:
   pull_request:
   push:
-    branches: ['**']
+    branches: ['main']
     tags: ['v*']
   workflow_dispatch:
-
-permissions:
-  contents: read
+    inputs:
+      publish_npm:
+        description: 'Publish dsh-agent-share to npm via OIDC Trusted Publishing'
+        type: boolean
+        default: false
 
 jobs:
   package:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.3'
+          node-version: '24'
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.5.0'
       - run: bun install --frozen-lockfile
+      - run: bun run --cwd dsh build
       - run: bun run --cwd dsh typecheck
       - name: Compile the CLI for the SSH integration test
         working-directory: agent-remote
         run: bun build src/cli/index.ts --compile --external cpu-features --outfile dist/agent-remote
-      - run: bun test dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts
+      - run: bun test dsh/test/remote-target.test.ts dsh/test/plugin-stream-e2e.test.ts dsh/test/client-ui.test.tsx dsh/test/network-and-skill.test.ts
         env:
           TEST_AGENT_REMOTE_BIN: ${{ github.workspace }}/agent-remote/dist/agent-remote
       - run: npm pack
         working-directory: dsh
-      - name: Check repository entries and packed plugin
+      - name: Check packed plugin
         run: |
-          git diff --exit-code --stat -- dsh/dist
-          node dsh/scripts/check-package.mjs .
           tar -xzf dsh/dsh-agent-share-*.tgz -C "$RUNNER_TEMP"
           node dsh/scripts/check-package.mjs "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v4
@@ -42,3 +43,28 @@ jobs:
           name: dsh-agent-share
           path: dsh/dsh-agent-share-*.tgz
           if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.repository == 'AkaraChen/agent-share' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_npm == true))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+      - name: Ensure npm supports OIDC Trusted Publishing
+        run: npm install -g npm@latest
+      - run: bun install --frozen-lockfile
+      - name: Sync version from git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: dsh
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      - run: bun run --cwd dsh build
+      - name: Publish to npm via Trusted Publishing (OIDC)
+        working-directory: dsh
+        run: npm publish --provenance --access public
