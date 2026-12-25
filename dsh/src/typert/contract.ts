@@ -3,7 +3,7 @@ import { PLUGIN_ID, TYPERT_NAMESPACE } from "../shared/types.ts";
 
 export const AgentPlacementSchema = z.enum(["outside", "inside"]);
 export const ToolsLocationSchema = z.enum(["client", "sandbox"]);
-export const RemoteAuthModeSchema = z.enum(["password", "identity"]);
+export const RemoteAuthModeSchema = z.enum(["password", "identity", "device"]);
 export const RemoteTransportModeSchema = z.enum(["direct", "dsh-remote-p2p"]);
 export const SandboxNetworkModeSchema = z.enum(["public-only", "none"]);
 export const NetworkInterfaceKindSchema = z.enum([
@@ -182,8 +182,8 @@ export const RemoteServerInputSchema = z.strictObject({
   host: z.string(),
   port: z.number().optional(),
   dshRemoteDeviceId: z.string().optional(),
-  username: z.string(),
-  authMode: RemoteAuthModeSchema,
+  username: z.string().optional(),
+  authMode: RemoteAuthModeSchema.optional(),
   password: z.string().optional(),
   identityPath: z.string().optional(),
   fingerprint: z.string().optional(),

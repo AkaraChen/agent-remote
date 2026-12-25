@@ -14,8 +14,10 @@ const card: RemoteServerCard = {
   authMode: "password", placement: "outside", tools: "client", agents: [],
 };
 
-function dial(address: string) {
-  return connect(Number(address.split(":")[1]), "127.0.0.1");
+function dial(manager: DshRemoteP2pBridgeManager, address: string) {
+  const socket = connect(Number(address.split(":")[1]), "127.0.0.1");
+  socket.write(Buffer.from(manager.getBridgeKey(card.id)!, "hex"));
+  return socket;
 }
 
 it("does not substitute an active peer when Remote is old or the selected device is denied", async () => {
@@ -29,9 +31,13 @@ it("does not substitute an active peer when Remote is old or the selected device
   try {
     await expect(manager.ensureBridge({ ...card, dshRemoteDeviceId: "" })).rejects.toThrow();
     const address = await manager.ensureBridge(card);
-    await once(dial(address), "close");
+    await once(dial(manager, address), "close");
     service = { ...old, ...remote.client };
-    await once(dial(address), "close");
+    const unrelated = connect(Number(address.split(":")[1]), "127.0.0.1");
+    unrelated.write(Buffer.alloc(32));
+    await once(unrelated, "close");
+    expect(remote.requests).toEqual([]);
+    await once(dial(manager, address), "close");
     expect(remote.requests).toEqual(["B"]);
     expect(fallback).not.toHaveBeenCalled();
   } finally {
@@ -47,7 +53,7 @@ it("cancels an in-flight open when the listener is disabled", async () => {
       return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
     },
   }) });
-  const socket = dial(await manager.ensureBridge(card));
+  const socket = dial(manager, await manager.ensureBridge(card));
   const signal = await opening.promise;
   await manager.syncCards([]);
   expect(signal.aborted).toBe(true);
@@ -77,14 +83,15 @@ it("runs concurrent full-duplex streams and closes sockets on revoke, disconnect
   const bound = server.address();
   if (!bound || typeof bound === "string") throw new Error("no port");
   const host = new AgentShareStreamHost({ get: () => remote.host }, () => ({
-    baseIp: "0.0.0.0", sshPort: bound.port, webPort: 3000,
+    port: bound.port, key: "01".repeat(32),
   }));
   const manager = new DshRemoteP2pBridgeManager({ get: () => remote.client });
   const sockets: Socket[] = [];
   const open = async () => {
     const incoming = once(server, "connection");
-    const local = dial(await manager.ensureBridge(card));
+    const local = dial(manager, await manager.ensureBridge(card));
     const [peer] = await incoming as [Socket];
+    expect((await collect(peer, 64)).subarray(0,32)).toEqual(Buffer.alloc(32,1));
     sockets.push(local, peer);
     return { local, peer };
   };

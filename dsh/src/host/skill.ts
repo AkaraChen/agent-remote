@@ -391,14 +391,14 @@ export function createAgentRemoteManageTool(
             const parsed = parseAgentRemoteShareUri(input.uri);
             if (!parsed) {
               return {
-                text: "Invalid agent-remote:// URI. Expected agent-remote://user@host:port?fp=... or agent-remote://p2p/<deviceId>?user=...",
+                text: "Invalid agent-remote:// URI. Expected agent-remote://user@host:port?fp=... or agent-remote://p2p/<deviceId>",
                 isError: true,
               };
             }
             if (parsed.legacyP2p) {
               return { text: "Legacy Remote link. Request a new PluginStream link or migrate in Agent Share settings.", isError: true };
             }
-            const authMode = input.identityPath?.trim() ? "identity" : "password";
+            const authMode = parsed.transport === "dsh-remote-p2p" ? "device" : input.identityPath?.trim() ? "identity" : "password";
             const snap = await rpc.saveRemoteServer({
               name:
                 input.name?.trim() ||
@@ -427,7 +427,7 @@ export function createAgentRemoteManageTool(
                 {
                   imported: created ?? null,
                   note:
-                    authMode === "password"
+                    authMode === "device" ? "Uses the authorized Remote device identity." : authMode === "password"
                       ? "Imported without password. Enter the password in DSH Settings -> Agent Share -> Edit server."
                       : "Imported with SSH identity path.",
                 },

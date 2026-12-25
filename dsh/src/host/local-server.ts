@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -128,6 +129,7 @@ export class LocalServerManager {
 
   private config: LocalServerConfig;
   private child: ChildProcess | null = null;
+  deviceGateway: { port: number; key: string } | null = null;
   private boundEndpoints: SelfHeldPorts | null = null;
   private stopping = false;
   private sandboxProbed = false;
@@ -296,9 +298,11 @@ export class LocalServerManager {
       String(this.config.sshPort),
     ];
 
+    const key = randomBytes(32).toString("hex");
+    this.deviceGateway = null;
     const child = spawn(binaryPath, args, {
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env },
+      env: { ...process.env, AGENT_REMOTE_DSH_KEY: key },
     });
     this.child = child;
     this.boundEndpoints = {
@@ -324,6 +328,8 @@ export class LocalServerManager {
       }, this.startTimeoutMs);
 
       const handleLine = (line: string) => {
+        const device = /^DSH device listener (\d+)$/.exec(line);
+        if (device && this.child === child) this.deviceGateway = { port: Number(device[1]), key };
         const adminMatch = ADMIN_PASS_RE.exec(line);
         if (adminMatch && adminMatch[1]) {
           // In-memory only: never persisted to YAML or settings

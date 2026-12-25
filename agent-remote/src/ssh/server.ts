@@ -1,3 +1,4 @@
+import * as net from "node:net";
 import * as crypto from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { Runtime } from "@botiverse/oar";
@@ -60,6 +61,8 @@ export interface StartSshGatewayOptions {
   maxConnections?: number;
   /** Maximum time in ms for a client to complete authentication. Default: 20_000. */
   authTimeoutMs?: number;
+  /** Ephemeral local capability, only supplied by the managed DSH gateway. */
+  deviceKey?: string;
   onSessionCleanup?: () => void;
 }
 
@@ -68,6 +71,7 @@ export interface SshGatewayServer {
   readonly host: string;
   readonly port: number;
   readonly hostKeyFingerprint: string;
+  readonly devicePort?: number;
   readonly activeConnectionCount: number;
   injectSocket(stream: Duplex, remoteIp?: string): void;
   close(): Promise<void>;
@@ -177,7 +181,7 @@ export async function startSshGatewayServer(
     throw new Error("Exhausted virtual reverse-forward ports");
   };
 
-  const server = new Ssh2Server(
+  const makeServer = (device?: string) => new Ssh2Server(
     {
       hostKeys: [hostPrivateKeyPem],
       ident: "SSH-2.0-agent-remote",
@@ -258,6 +262,27 @@ export async function startSshGatewayServer(
         void (async () => {
           const username = ctx.username.trim().toLowerCase();
           const rateKey = `${remoteIp}:${username || "_empty"}`;
+
+          // Only the private, authenticated IPC listener sets device. TCP and WS
+          // always use the ordinary server, regardless of username or source IP.
+          if (device) {
+            if (ctx.method !== "none" || username !== "dsh-device") return ctx.reject();
+            const id = "dsh-" + device;
+            const now = new Date();
+            options.db.insert(user).values({
+              id, name: "DSH " + device.slice(0, 12), email: id + "@device.invalid",
+              role: "user", createdAt: now, updatedAt: now,
+            }).onConflictDoNothing().run();
+            const row = options.db.select().from(user).where(eq(user.id, id)).get();
+            if (!row || row.banned || row.role !== "user") return ctx.reject();
+            authenticatedUser = {
+              id, username, name: row.name, role: "user",
+              disabledAgents: parseJsonStringArray(row.disabledAgents),
+            };
+            clearAuthTimeout();
+            ctx.accept();
+            return;
+          }
 
           if (ctx.method === "none") {
             ctx.reject(["publickey", "password"]);
@@ -343,7 +368,7 @@ export async function startSshGatewayServer(
           }
 
           ctx.reject(["publickey", "password"]);
-        })();
+        })().catch(() => client.end());
       });
 
       // Strictly reject client-initiated direct-tcpip forwarding (prevents LAN pivoting).
@@ -553,6 +578,7 @@ export async function startSshGatewayServer(
     },
   );
 
+  const server = makeServer();
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(listenPort, listenHost, () => {
@@ -566,7 +592,39 @@ export async function startSshGatewayServer(
     throw new Error("Failed to determine SSH gateway listening address");
   }
 
+  let deviceListener: net.Server | undefined;
+  let devicePort: number | undefined;
+  if (options.deviceKey && /^[a-f0-9]{64}$/.test(options.deviceKey)) {
+    const key = Buffer.from(options.deviceKey, "hex");
+    deviceListener = net.createServer(socket => {
+      socket.setNoDelay(true);
+      socket.on("error", () => socket.destroy());
+      socket.setTimeout(5000, () => socket.destroy());
+      // Fixed header: 32 local capability bytes, then 32 bytes of peer identity.
+      const receive = () => {
+        const header: Buffer | null = socket.read(64);
+        if (!header) return;
+        socket.off("readable", receive);
+        if (header.length !== 64 || !timingSafeBufferEqual(key, header.subarray(0, 32))) {
+          socket.destroy();
+          return;
+        }
+        socket.setTimeout(0);
+        const isolated = makeServer(header.subarray(32).toString("hex"));
+        (isolated as Ssh2Server & { injectSocket(s: Duplex): void }).injectSocket(socket);
+      };
+      socket.on("readable", receive);
+    });
+    deviceListener.maxConnections = maxConnections;
+    await new Promise<void>((resolve, reject) => {
+      deviceListener!.once("error", reject);
+      deviceListener!.listen(0, "127.0.0.1", () => resolve());
+    });
+    devicePort = (deviceListener.address() as net.AddressInfo).port;
+  }
+
   return {
+    devicePort,
     server,
     host: listenHost,
     port: addr.port,
@@ -594,6 +652,7 @@ export async function startSshGatewayServer(
       injectable.injectSocket(stream);
     },
     async close() {
+      deviceListener?.close();
       for (const conn of Array.from(activeConnections)) {
         conn.end();
       }

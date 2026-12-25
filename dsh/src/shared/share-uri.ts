@@ -65,7 +65,7 @@ export function buildDirectShareUri(options: BuildDirectShareUriOptions): string
 
 /**
  * Builds a passwordless P2P `agent-remote://` share URI:
- * `agent-remote://p2p/<deviceId>?user=admin`
+ * `agent-remote://p2p/<deviceId>`
  */
 export function buildP2pShareUri(options: BuildP2pShareUriOptions): string {
   const deviceId = options.deviceId.trim();
@@ -73,14 +73,14 @@ export function buildP2pShareUri(options: BuildP2pShareUriOptions): string {
     throw new Error("Device ID is required to build a P2P share URI");
   }
   const params = new URLSearchParams();
-  params.set("user", (options.username ?? "admin").trim() || "admin");
+
   if (options.fingerprint?.trim()) {
     params.set("fp", options.fingerprint.trim());
   }
   if (options.name?.trim()) {
     params.set("name", options.name.trim());
   }
-  return `${SHARE_SCHEME}p2p/${encodeURIComponent(deviceId)}?${params.toString()}`;
+  return `${SHARE_SCHEME}p2p/${encodeURIComponent(deviceId)}${params.size ? `?${params}` : ""}`;
 }
 
 /**
@@ -120,7 +120,7 @@ export function parseAgentRemoteShareUri(raw: string): ParsedShareUri | null {
   const placement: AgentPlacement | undefined =
     placementRaw === "inside" || placementRaw === "outside" ? placementRaw : undefined;
 
-  // P2P form: agent-remote://p2p/<deviceId>?user=admin
+  // P2P form: agent-remote://p2p/<deviceId>
   if (parsed.hostname.toLowerCase() === "p2p") {
     const match = /^\/([^/:]+)(?::(\d+))?$/.exec(parsed.pathname);
     if (!match || parsed.port) return null;
@@ -131,11 +131,7 @@ export function parseAgentRemoteShareUri(raw: string): ParsedShareUri | null {
       return null;
     }
     if (!deviceId || deviceId.trim() !== deviceId) return null;
-    const username =
-      parsed.searchParams.get("user")?.trim() ||
-      decodeURIComponent(parsed.username || "").trim() ||
-      "admin";
-
+    const username = "dsh-device";
     return {
       transport: "dsh-remote-p2p",
       host: `dsh-remote://${deviceId}`,

@@ -330,7 +330,7 @@ function RemoteServerModal({
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [username, setUsername] = React.useState(initial?.username ?? "");
   const [authMode, setAuthMode] = React.useState<RemoteAuthMode>(
-    initial?.authMode ?? "password",
+    initial?.authMode === "identity" ? "identity" : "password",
   );
   const [password, setPassword] = React.useState("");
   const [identityPath, setIdentityPath] = React.useState(initial?.identityPath ?? "");
@@ -457,10 +457,10 @@ function RemoteServerModal({
               dshRemoteDeviceId: dshRemoteDeviceId.trim(),
             }
           : {}),
-        username: username.trim(),
-        authMode,
-        ...(authMode === "password" && password ? { password } : {}),
-        ...(authMode === "identity" && identityPath.trim()
+        username: isP2p ? "dsh-device" : username.trim(),
+        authMode: isP2p ? "device" : authMode,
+        ...(!isP2p && authMode === "password" && password ? { password } : {}),
+        ...(!isP2p && authMode === "identity" && identityPath.trim()
           ? { identityPath: identityPath.trim() }
           : {}),
         ...(fingerprint.trim() ? { fingerprint: fingerprint.trim() } : {}),
@@ -638,20 +638,6 @@ function RemoteServerModal({
               </select>
             </div>
 
-            <div style={styles.field}>
-              <label style={styles.label} htmlFor="ar-remote-user">
-                {t.remote.modal.username}
-              </label>
-              <Input
-                id="ar-remote-user"
-                data-testid="remote-input-username"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="alice"
-              />
-            </div>
-
             <div style={styles.muted} data-testid="stream-auth-help">
               {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
             </div>
@@ -715,7 +701,7 @@ function RemoteServerModal({
           </>
         )}
 
-        {authMode === "password" ? (
+        {transport === "dsh-remote-p2p" ? null : authMode === "password" ? (
           <div style={styles.field}>
             <div style={styles.rowBetween}>
               <label style={styles.label} htmlFor="ar-remote-password">
@@ -1627,7 +1613,7 @@ export function AgentRemoteSettingsPage({
                   <strong style={{ fontWeight: 600 }}>{card.name}</strong>
                   <span style={styles.monoAddress}>
                     {card.transport === "dsh-remote-p2p"
-                      ? `${card.username}@${card.dshRemoteDeviceId ?? card.host}`
+                      ? card.dshRemoteDeviceId ?? card.host
                       : `${card.username}@${card.host}`}
                   </span>
                   {card.transport === "dsh-remote-p2p" && (

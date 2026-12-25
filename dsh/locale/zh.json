@@ -126,8 +126,8 @@
       "placementInside": "沙盒",
       "cancel": "取消",
       "save": "保存",
-      "streamAuth": "在提供端的 Remote 本机「第三方插件授权」中开启 dsh-agent-share · stream dsh-agent-share/ssh。无需开放端口。",
-      "migrate": "旧版端口连接。请升级两端 Remote，授权 stream dsh-agent-share/ssh 后重新保存，旧端口将被移除。"
+      "streamAuth": "在提供端的 Remote 本机「第三方插件授权」中开启 dsh-agent-share · stream dsh-agent-share/sshDevice。授权后，受信设备可免密使用共享 Agent。无需开放端口。",
+      "migrate": "旧版端口连接。请升级两端 Remote 和 agent-remote，授权 stream dsh-agent-share/sshDevice 后重新保存，旧端口将被移除。"
     }
   },
   "sandbox": {

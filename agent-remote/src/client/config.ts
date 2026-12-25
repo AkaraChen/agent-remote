@@ -8,6 +8,7 @@ export interface ClientHostProfile {
   hostKeyFingerprint: string;
   identityPath?: string;
   password?: string;
+  bridgeKey?: string;
   updatedAt: string;
 }
 

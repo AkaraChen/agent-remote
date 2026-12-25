@@ -5,7 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { mockRemote } from "./stream-fixture.ts";
-import { createAuth } from "../../agent-remote/src/auth/index.ts";
+
+import { fetchRemoteAgents } from "../../agent-remote/src/client/ssh-client.ts";
 import { openDatabase } from "../../agent-remote/src/db/index.ts";
 import {
   startSshGatewayServer,
@@ -233,27 +234,13 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
     const cliShim = process.env.TEST_AGENT_REMOTE_BIN || createAgentRemoteCliShim(shimDir);
 
     const dbCtx = openDatabase(path.join(dbDir, "test.db"));
-    const auth = createAuth({
-      db: dbCtx.db,
-      baseURL: "http://127.0.0.1:3000",
-      trustedOrigins: ["http://127.0.0.1:3000"],
-    });
-    await auth.api.createUser({
-      body: {
-        name: "alice",
-        email: "alice@example.com",
-        password: "P2pSecretPassword123!",
-        role: "user",
-        data: { username: "alice", displayUsername: "alice", disabledAgents: "[]" },
-      },
-    });
-
+    const key = crypto.randomUUID().replaceAll("-", "").repeat(2);
     let sshServer: SshGatewayServer | null = null;
     let provider: AgentShareStreamHost | undefined;
 
     try {
       sshServer = await startSshGatewayServer({
-        db: dbCtx.db,
+        db: dbCtx.db, deviceKey: key,
         host: "127.0.0.1",
         port: 0,
         dataDir,
@@ -262,9 +249,14 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         resolveHostApiKey: () => null,
       });
 
+      // A direct loopback connection cannot assert the device principal.
+      await expect(fetchRemoteAgents({
+        host: "127.0.0.1:" + sshServer.port, username: "dsh-device",
+        configPath: path.join(dshHome, "direct.json"), acceptTofu: true,
+      })).rejects.toThrow();
       const remote = mockRemote("dev-lab-gpu");
       provider = new AgentShareStreamHost({ get: () => remote.host }, () => ({
-        baseIp: "127.0.0.1", sshPort: sshServer!.port, webPort: 3000,
+        port: sshServer!.devicePort!, key,
       }));
       const acpEntry: CordisEntryLike = {
         id: "dsh-acp-adapter",
@@ -353,9 +345,7 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
           transport: "dsh-remote-p2p",
           host: "",
           dshRemoteDeviceId: "dev-lab-gpu",
-          username: "alice",
-          authMode: "password",
-          password: "P2pSecretPassword123!",
+
           tools: "client",
           placement: "outside",
         });
@@ -364,7 +354,10 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         expect(migrated.settings.remoteServers[0]?.fingerprint).toBe(sshServer.hostKeyFingerprint);
         const probedSnap = await controller.rpc.probeRemoteServer("lab-p2p");
         const p2pCard = probedSnap.settings.remoteServers.find((c) => c.id === "lab-p2p");
-        expect(p2pCard).toBeTruthy();
+        expect(p2pCard?.authMode).toBe("device");
+        expect(credentialsStore.size).toBe(0);
+        const rows = dbCtx.sqlite.query("SELECT role, username FROM user").all();
+        expect(rows).toEqual([{ role: "user", username: null }]);
         expect(p2pCard!.fingerprint).toBe(sshServer.hostKeyFingerprint);
         expect(p2pCard!.agents.map((a) => a.id)).toContain("p2p-test-agent");
 
@@ -485,6 +478,9 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         expect(remote.requests.every(id => id === "dev-lab-gpu")).toBe(true);
 
         // 6. Disabling P2P card MUST close local TCP bridge and NOT re-open it via materializeAllCardClientConfigs
+        dbCtx.sqlite.exec("UPDATE user SET banned = 1");
+        await expect(controller.rpc.probeRemoteServer("lab-p2p")).rejects.toThrow();
+        dbCtx.sqlite.exec("UPDATE user SET banned = 0");
         await controller.rpc.toggleRemoteServer("lab-p2p", false);
         expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
 

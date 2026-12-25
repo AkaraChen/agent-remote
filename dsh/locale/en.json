@@ -126,8 +126,8 @@
       "placementInside": "Sandbox",
       "cancel": "Cancel",
       "save": "Save",
-      "streamAuth": "On the Host, authorize dsh-agent-share · stream dsh-agent-share/ssh in Remote’s local third-party plugin settings. No port grant is needed.",
-      "migrate": "Legacy port link. Upgrade both Remote installations, authorize stream dsh-agent-share/ssh and save again to remove the old port."
+      "streamAuth": "On the Host, authorize dsh-agent-share · stream dsh-agent-share/sshDevice in Remote’s local third-party plugin settings. Trusted devices can then use shared agents without a password or a port grant.",
+      "migrate": "Legacy port link. Upgrade both Remote installations, authorize stream dsh-agent-share/sshDevice and save again to remove the old port."
     }
   },
   "sandbox": {

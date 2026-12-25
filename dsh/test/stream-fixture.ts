@@ -44,7 +44,7 @@ export function mockRemote(deviceId: string) {
     async openPluginStream(_ctx: DshPluginContext, target: string, pkg: string, endpoint: string, signal: AbortSignal) {
       requests.push(target);
       signal.throwIfAborted();
-      if (!handler || target !== deviceId || pkg !== "dsh-agent-share" || endpoint !== "dsh-agent-share/ssh") {
+      if (!handler || target !== deviceId || pkg !== "dsh-agent-share" || endpoint !== "dsh-agent-share/sshDevice") {
         throw new Error("Stream denied");
       }
       const [local, remote] = pair(signal);

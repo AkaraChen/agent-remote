@@ -1,6 +1,6 @@
 export type AgentPlacement = "outside" | "inside";
 export type ToolsLocation = "client" | "sandbox";
-export type RemoteAuthMode = "password" | "identity";
+export type RemoteAuthMode = "password" | "identity" | "device";
 export type RemoteTransportMode = "direct" | "dsh-remote-p2p";
 export type SandboxNetworkMode = "public-only" | "none";
 export type NetworkInterfaceKind =
@@ -191,8 +191,8 @@ export interface RemoteServerInput {
   host: string;
   port?: number;
   dshRemoteDeviceId?: string;
-  username: string;
-  authMode: RemoteAuthMode;
+  username?: string;
+  authMode?: RemoteAuthMode;
   password?: string;
   identityPath?: string;
   fingerprint?: string;

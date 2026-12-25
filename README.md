@@ -39,6 +39,9 @@ dsh plugin --profile desktop add dsh-agent-share
 
 # Web 端
 dsh plugin --profile web add dsh-agent-share
+
+# 或直接从 Git 仓库安装插件
+dsh plugin --profile web add github:AkaraChen/agent-share
 ```
 
 > 本机共享、SSH 和 Remote 流无需额外依赖；如需在主会话模型选择器里直接使用远端 Agent，以及查看 `@zaimokuza/dsh-acp-adapter` 版本兼容性与本地 `.tgz` 安装方式，请见 [dsh-agent-share 插件文档](dsh/README.md)。
@@ -50,14 +53,14 @@ dsh plugin --profile web add dsh-agent-share
 1. 重启或重载 DSH，打开 **设置 → 插件 → Agent Share**。
 2. 在 **服务器** 列表置顶的 **本机** 一行打开开关：
    - **直连 / Tailscale**：首次开启会弹窗确认监听网卡（Tailscale 置顶、局域网/公网次之、`localhost` 置底）并自动扫描空闲端口。
-   - **免公网穿透（推荐）**：若两端都装了支持 PluginStream 的 `ds-harness-remote`，网关只绑定 `127.0.0.1` 即可；在本机 Remote 设置的 **第三方插件授权** 中勾选 **`dsh-agent-share · stream dsh-agent-share/ssh`**，无需开放任何端口。
+   - **免公网穿透（推荐）**：若两端都装了支持 PluginStream 的 `ds-harness-remote`，网关只绑定 `127.0.0.1` 即可；在本机 Remote 设置的 **第三方插件授权** 中勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**，无需开放任何端口。
 3. 插件会自动下载校验单二进制并探测你本机已安装的 Agent 标签。
 4. 点击 **复制连接串**（`agent-remote://...`，不含密码）发给朋友；需要调整账号密码或管理多人权限时，点旁边的 **设置** 或打开管理面板即可。
 
 ### 场景二：使用朋友分享给你的 Agent
 
 1. 打开 **设置 → 插件 → Agent Share**，点击 **添加服务器**。
-2. 粘贴朋友发来的 `agent-remote://...` 连接串，填入账号和密码（或 SSH 私钥）保存并探测，核对 SSH 主机指纹即可。
+2. 粘贴朋友发来的 `agent-remote://...` 连接串，DSH Remote 使用已授权设备身份免密连接，直连需要账号和密码（或 SSH 私钥）。保存并探测，核对 SSH 主机指纹即可。
 3. 回到自己的本地项目新建会话，直接在右下角 **模型选择器** 中切换到朋友共享的 Agent、挑选模型并调节思考强度。
 4. 聊天时，输入框左下角会原生显示 **工作位置 · 本机目录**，可随时一键切换到 **远端沙盒**。
 

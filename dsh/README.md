@@ -10,7 +10,11 @@
 # 从 npm 安装
 dsh plugin --profile web add dsh-agent-share
 
-# 或在本地仓库构建后挂载 dsh/ 目录
+# 或从源码仓库直接安装，仓库根目录包含插件入口
+dsh plugin --profile web add github:AkaraChen/agent-share
+
+# 本地开发时，也可以自行构建后挂载 dsh/ 目录
+bun install --frozen-lockfile
 bun run --cwd dsh build
 dsh plugin --profile web add "link:$PWD/dsh"
 
@@ -29,16 +33,21 @@ dsh plugin --profile web add ./dsh-agent-share-*.tgz
 
 ### 通过 Remote 共享
 
+两端均需使用支持设备认证的 Agent Share 插件和 `agent-remote` 可执行文件。旧的 `stream dsh-agent-share/ssh` 授权不会自动升级。提供端授权新端点后，Remote 已验证的对端设备可使用共享 Agent。每个设备对应独立的普通用户，遵守禁用账号、Agent 可用范围和 SSH 主机指纹检查。终端权限保持独立。
+
+源码测试时，若当前发布版尚未支持设备认证，可在仓库根目录用 Bun 和 Rust 执行 `bun install --frozen-lockfile`、`bun run compile`，在插件设置中指定本机的 `agent-remote/dist/agent-remote`（Windows 加 `.exe`），再重启共享。用 `agent-remote __dsh-device-auth` 检查二进制，支持时会输出 `{"version":1}`。
+
+
 1. 在提供端启用「共享本机」。仅通过 Remote 使用时，可将网关绑定到 `127.0.0.1`。
-2. 在提供端本机的 Remote 设置中打开「第三方插件授权」，仅勾选 **`dsh-agent-share · stream dsh-agent-share/ssh`**。无需放行 Web 或 SSH 端口。撤销授权会断开已有流。
-3. 在使用端添加远端服务器，选择「DSH Remote」及目标设备，填写 Agent Share 账号和密码或私钥。通过可信渠道核对 SSH 指纹。指纹变化时请先核实原因。
-4. 也可以在提供端的共享地址中选择 Remote，再复制链接。链接采用 `agent-remote://p2p/<本机Host设备ID>?user=admin&fp=...`，不含密码和端口。使用端粘贴链接后请确认目标设备。
+2. 在提供端本机的 Remote 设置中打开「第三方插件授权」，仅勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**。无需放行 Web 或 SSH 端口。撤销授权会断开已有流。
+3. 在使用端添加远端服务器，选择「DSH Remote」及目标设备，无需输入账号、密码或私钥。通过可信渠道核对 SSH 指纹。指纹变化时请先核实原因。
+4. 也可以在提供端的共享地址中选择 Remote，再复制链接。链接采用 `agent-remote://p2p/<本机Host设备ID>?fp=...`，不含密码和端口。使用端粘贴链接后请确认目标设备。
 
 Remote 负责选择直连或中继。消费端为每张卡提供仅监听 `127.0.0.1` 的临时 SSH 桥，提供端仅连接本插件启动的 SSH 网关。接口缺失、目标不可用或授权失败时，连接关闭，不切换设备或改走 SSH 直连。原有独立 SSH 和 WebSocket 服务仍可单独使用。
 
 ### 从旧版端口连接迁移
 
-旧卡保留设备 ID、账号和 SSH 指纹，重新保存前不会启动隧道。升级两端 Remote 并完成精确流授权后，编辑卡片、核对目标和指纹并保存。旧版含端口链接可在设置中粘贴，保存时移除端口。若之前仅为 Agent Share 开放过 Remote Web 端口，请在本机 Remote 设置中撤销该端口授权。
+旧卡保留设备 ID 和 SSH 指纹，重新保存前不会启动隧道。升级两端 Remote 并完成精确流授权后，编辑卡片、核对目标和指纹并保存。旧版含端口链接可在设置中粘贴，保存时移除端口。若之前仅为 Agent Share 开放过 Remote Web 端口，请在本机 Remote 设置中撤销该端口授权。
 
 ## 开发与打包
 
