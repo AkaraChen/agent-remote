@@ -441,6 +441,8 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     }
 
     // Verify server exited cleanly, subagent providers unregistered, and ctx.agentRemote removed
+    const remaining = acpEntry!.options.config as { agents: Record<string, unknown> };
+    expect(Object.keys(remaining.agents)).toEqual(["user-custom-agent"]);
     expect(subagentProviders.size).toBe(0);
     expect(ctx.agentRemote).toBeUndefined();
     expect(registeredTypertManifests).toHaveLength(0);

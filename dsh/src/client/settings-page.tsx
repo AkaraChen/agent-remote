@@ -220,20 +220,6 @@ const styles = {
     background: "var(--dsw-alias-bg-module-platform)",
     overflow: "hidden" as const,
   },
-  warnBanner: {
-    background: "var(--dsw-alias-settings-card-fill)",
-    border: "0.5px solid var(--dsw-alias-state-warn-label)",
-    borderRadius: "var(--dsw-radius-xl, 12px)",
-    padding: "12px 16px",
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: "8px",
-  },
-  warnText: {
-    color: "var(--dsw-alias-state-warn-label)",
-    fontSize: "12px",
-    fontWeight: 500,
-  },
   errorBanner: {
     background: "var(--dsw-alias-settings-card-fill)",
     border: "0.5px solid var(--dsw-alias-state-error-primary)",
@@ -610,7 +596,17 @@ function RemoteServerModal({
               <select
                 id="ar-remote-dsh-device"
                 data-testid="remote-select-dsh-device"
-                style={styles.select}
+                style={{
+                  ...styles.select,
+                  width: "100%",
+                  minWidth: 0,
+                  height: "34px",
+                  borderRadius: "10px",
+                  fontSize: "14px",
+                  outline: "revert",
+                }}
+                aria-describedby="ar-remote-device-help"
+                disabled={!dshRemoteClientAvailable}
                 required
                 value={dshRemoteDeviceId}
                 onChange={(e) => {
@@ -636,10 +632,9 @@ function RemoteServerModal({
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div style={styles.muted} data-testid="stream-auth-help">
-              {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
+              <div id="ar-remote-device-help" style={{ ...styles.muted, lineHeight: 1.5 }} data-testid="stream-auth-help">
+                {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
+              </div>
             </div>
           </div>
         ) : (
@@ -1413,38 +1408,6 @@ export function AgentRemoteSettingsPage({
 
   return (
     <div style={styles.root} data-testid="agent-remote-settings">
-      {!acpAdapterInstalled && (
-        <div style={styles.warnBanner} data-testid="acp-adapter-missing-banner">
-          <div style={styles.warnText}>{t.banner.acpAdapterMissingTitle}</div>
-          <div style={styles.row}>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              data-testid="install-acp-adapter-btn"
-              disabled={busy || installingAcp}
-              onClick={() => {
-                setInstallingAcp(true);
-                void runAction(() => api.installAcpAdapter()).finally(() =>
-                  setInstallingAcp(false),
-                );
-              }}
-            >
-              {installingAcp ? t.banner.installing : t.banner.installAcpAdapter}
-            </Button>
-            <code style={styles.code}>{ACP_INSTALL_CMD}</code>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => copyText("acp-cmd", ACP_INSTALL_CMD)}
-            >
-              {copiedKey === "acp-cmd" ? t.banner.copied : t.banner.copyCommand}
-            </Button>
-          </div>
-        </div>
-      )}
-
       {errorMsg && (
         <div style={styles.errorBanner} role="alert" data-testid="agent-remote-error">
           {errorMsg}
@@ -1821,6 +1784,39 @@ export function AgentRemoteSettingsPage({
             </div>
           )}
         </section>
+      )}
+
+      {!acpAdapterInstalled && (
+        <details data-testid="optional-acp-adapter">
+          <summary style={{ cursor: "pointer" }}>{t.banner.acpAdapterMissingTitle}</summary>
+          <p style={styles.muted}>{t.banner.acpAdapterMissingBody}</p>
+          <div style={styles.row}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="install-acp-adapter-btn"
+              disabled={busy || installingAcp}
+              onClick={() => {
+                setInstallingAcp(true);
+                void runAction(() => api.installAcpAdapter()).finally(() =>
+                  setInstallingAcp(false),
+                );
+              }}
+            >
+              {installingAcp ? t.banner.installing : t.banner.installAcpAdapter}
+            </Button>
+            <code style={styles.code}>{ACP_INSTALL_CMD}</code>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => copyText("acp-cmd", ACP_INSTALL_CMD)}
+            >
+              {copiedKey === "acp-cmd" ? t.banner.copied : t.banner.copyCommand}
+            </Button>
+          </div>
+        </details>
       )}
 
       {localModalMode !== null && (

@@ -137,7 +137,17 @@ it("only uses legacy settings when both the adapter and namespace API exist", as
     set(_key: string, value: unknown) { writes.push(value); },
   };
   const plugins = { has: () => true };
-  await new AcpAdapterSynchronizer({ settings }).sync({});
+  const providers: string[] = [];
+  const withoutAdapter = new AcpAdapterSynchronizer({
+    settings,
+    subagents: { registerProvider(provider) { providers.push(provider.name); return () => {}; } },
+  });
+  const result = await withoutAdapter.sync({
+    "ar-local-demo": { name: "Demo", command: "agent-remote", args: ["local"], env: {} },
+  });
+  expect(result.acpAdapterInstalled).toBe(false);
+  expect(providers).toEqual(["ar-local-demo"]);
+  withoutAdapter.dispose();
   await new AcpAdapterSynchronizer({ plugins, settings: { set: settings.set } }).sync({});
   expect(writes).toHaveLength(0);
   await new AcpAdapterSynchronizer({ plugins, settings }).sync({});
@@ -158,4 +168,30 @@ it("reports a missing local device CLI before requesting a bridge key", async ()
   expect(manager.getCard(card.id)?.lastError).toContain(missing);
   expect(manager.getCard(card.id)?.lastError).toContain("ENOENT");
   expect(bridgeKey).not.toHaveBeenCalled();
+});
+
+it("clears local and remote ACP entries on disable even during an edit", async () => {
+  const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
+  const manual = { manual: { command: "keep" }, "ar-custom": { command: "other" } };
+  let config: Record<string, unknown> = { agents: manual, other: true };
+  const sync = new AcpAdapterSynchronizer({
+    configEditor: {
+      entries: () => [{ id: "dsh-acp-adapter", options: {} }],
+      async edit<T>(_entry: unknown, update: (current: T) => T) {
+        await Promise.resolve();
+        config = update(config as T) as Record<string, unknown>;
+      },
+    },
+  });
+  const entries = {
+    "ar-local-pi": { name: "Pi", command: "/bin/agent-remote", args: ["local"], env: {} },
+    "ar-haru-codex": { name: "Codex", command: "agent-remote", args: ["connect"], env: {} },
+  };
+  const writing = sync.sync(entries);
+  const stopping = sync.dispose();
+  await writing;
+  await stopping;
+  await sync.sync(entries);
+  expect(config).toEqual({ agents: manual, other: true });
+  expect(sync.getSyncedEntryIds()).toEqual([]);
 });

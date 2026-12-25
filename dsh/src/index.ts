@@ -685,8 +685,8 @@ export async function createAgentRemotePlugin(
     } catch {
       // Ignore
     }
+    await acpSync.dispose();
     await sessionSandbox.dispose();
-    acpSync.dispose();
     streamHost.dispose();
     await p2pBridgeManager.dispose();
     await localServerManager.dispose();
@@ -696,9 +696,7 @@ export async function createAgentRemotePlugin(
   if (typeof ctx.effect === "function") {
     ctx.effect(() => () => dispose());
   } else if (typeof ctx.on === "function") {
-    ctx.on("dispose", () => {
-      void dispose();
-    });
+    ctx.on("dispose", dispose);
   }
 
   const init = async (): Promise<PluginStateSnapshot> => {

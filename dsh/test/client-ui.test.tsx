@@ -1102,8 +1102,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         root!.render(React.createElement(SlotComponent, { view: "page" }));
       });
 
-      const banner = container!.querySelector('[data-testid="acp-adapter-missing-banner"]');
-      expect(banner).toBeTruthy();
+      const banner = container!.querySelector('[data-testid="optional-acp-adapter"]');
+      expect(banner?.tagName).toBe("DETAILS");
+      expect(banner?.hasAttribute("open")).toBe(false);
+      expect(calls).not.toContain("installAcpAdapter");
+      (banner!.querySelector("summary") as HTMLElement).click();
       expect(banner!.textContent).toContain("dsh plugin add @zaimokuza/dsh-acp-adapter");
       const installAcpBtn = container!.querySelector(
         '[data-testid="install-acp-adapter-btn"]',
@@ -1113,7 +1116,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         installAcpBtn.click();
       });
       expect(calls).toContain("installAcpAdapter");
-      expect(container!.querySelector('[data-testid="acp-adapter-missing-banner"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="optional-acp-adapter"]')).toBeNull();
 
       // Zero explanatory subtitle <p> elements inside settings cards
       expect(
@@ -1561,10 +1564,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const deviceSelect = container!.querySelector(
         '[data-testid="remote-select-dsh-device"]',
       ) as HTMLSelectElement;
+      expect(container!.querySelector("#ar-remote-transport-dsh-remote-p2p")?.textContent).toContain("DS Harness Remote");
       expect(deviceSelect.value).toBe("dev-p2p-1");
 
       expect(container!.querySelector('[data-testid="remote-input-dsh-web-port"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/sshDevice");
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share");
 
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
@@ -2306,10 +2310,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         ).click();
       });
 
-      // 2b. Click top banner "复制命令" -> synchronous execCommand("copy") & shows "已复制"
+      // 2b. Click optional adapter "复制命令" -> synchronous execCommand("copy") & shows "已复制"
       const bannerButtons = [
         ...container!.querySelectorAll(
-          '[data-testid="acp-adapter-missing-banner"] button',
+          '[data-testid="optional-acp-adapter"] button',
         ),
       ] as HTMLButtonElement[];
       const copyCmdBtn = bannerButtons.find((b) =>
@@ -2398,7 +2402,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(container!.querySelector('[data-testid="remote-input-username"]')).toBeNull();
       expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share/sshDevice");
+      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share");
 
       await act(async () => {
         (

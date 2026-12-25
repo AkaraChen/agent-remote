@@ -7,9 +7,9 @@
     "title": "Agent Share"
   },
   "banner": {
-    "acpAdapterMissingTitle": "未检测到 @zaimokuza/dsh-acp-adapter",
+    "acpAdapterMissingTitle": "在 DSH 主会话中使用共享 Agent（可选）",
     "acpAdapterMissingBody": "共享不依赖适配器。要在主会话使用同步的 Agent，请先确认适配器与当前 DSH 版本兼容。",
-    "installAcpAdapter": "一键安装",
+    "installAcpAdapter": "安装 ACP 适配器",
     "installing": "安装中...",
     "copyCommand": "复制命令",
     "copied": "已复制",
@@ -71,7 +71,7 @@
     "copyPassword": "复制",
     "noAgents": "未检测到本机 Agent",
     "refreshAgents": "刷新",
-    "dshRemoteTitle": "DSH Remote",
+    "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "已停止",
       "starting": "启动中",
@@ -101,13 +101,13 @@
       "fingerprintPreset": "已预设主机指纹",
       "transport": "连接方式",
       "transportDirect": "直连",
-      "transportP2p": "DSH Remote",
+      "transportP2p": "DS Harness Remote",
       "dshDevice": "已配对设备",
       "dshDevicePlaceholder": "请选择已配对设备",
       "refreshDevices": "刷新设备",
       "loadingDevices": "刷新中...",
       "noDevices": "未发现已配对设备",
-      "dshClientUnavailable": "请在两端安装或升级至支持 PluginStream 的 ds-harness-remote。",
+      "dshClientUnavailable": "请在两端安装最新版 ds-harness-remote。",
       "deviceOnline": "在线",
       "deviceOffline": "离线",
       "name": "名称（选填）",
@@ -126,8 +126,8 @@
       "placementInside": "沙盒",
       "cancel": "取消",
       "save": "保存",
-      "streamAuth": "在提供端的 Remote 本机「第三方插件授权」中开启 dsh-agent-share · stream dsh-agent-share/sshDevice。授权后，受信设备可免密使用共享 Agent。无需开放端口。",
-      "migrate": "旧版端口连接。请升级两端 Remote 和 agent-remote，授权 stream dsh-agent-share/sshDevice 后重新保存，旧端口将被移除。"
+      "streamAuth": "在共享端的「第三方插件授权」中允许 dsh-agent-share，受信设备即可免密连接。",
+      "migrate": "请更新两端的 Remote 和 agent-remote，授权 dsh-agent-share 后重新保存以移除旧端口。"
     }
   },
   "sandbox": {

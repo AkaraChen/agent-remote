@@ -239,6 +239,7 @@ export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
 function mergeManagedAgents(
   existingAgentsRaw: unknown,
   entries: Record<string, AcpAdapterAgentEntry>,
+  previous: Record<string, AcpAdapterAgentEntry>,
 ): Record<string, unknown> {
   const existingAgents: Record<string, unknown> =
     existingAgentsRaw &&
@@ -249,7 +250,12 @@ function mergeManagedAgents(
 
   const nextAgents: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(existingAgents)) {
-    if (!key.startsWith(ACP_ENTRY_PREFIX)) {
+    const { command, args } = (value ?? {}) as Partial<AcpAdapterAgentEntry>;
+    const managed = key.startsWith(ACP_ENTRY_PREFIX) &&
+      typeof command === "string" &&
+      (previous[key]?.command === command || /(?:^|[\\/])agent-remote(?:\.exe)?$/i.test(command)) &&
+      Array.isArray(args) && (args[0] === "local" || args[0] === "connect");
+    if (!managed) {
       nextAgents[key] = value;
     }
   }
@@ -581,7 +587,22 @@ export class AcpAdapterSynchronizer {
     return { ...this.currentEntries };
   }
 
-  async sync(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+  private pending: Promise<void> | undefined;
+  private cleanup: Promise<void> | undefined;
+
+  sync(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+    if (this.cleanup) {
+      return this.cleanup.then(() => ({ syncedEntryIds: [], acpAdapterInstalled: false }));
+    }
+    const write = this.pending
+      ? this.pending.then(() => this.apply(entries))
+      : this.apply(entries);
+    this.pending = write.then(() => {}, () => {});
+    return write;
+  }
+
+  private async apply(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+    const previous = this.currentEntries;
     this.currentEntries = { ...entries };
 
     // 1. Primary path: hot-sync via ctx.configEditor.edit(acpEntry, ...)
@@ -593,7 +614,7 @@ export class AcpAdapterSynchronizer {
         const base = current && typeof current === "object" ? { ...current } : {};
         return {
           ...base,
-          agents: mergeManagedAgents(base.agents, entries),
+          agents: mergeManagedAgents(base.agents, entries, previous),
         };
       });
       try {
@@ -610,7 +631,7 @@ export class AcpAdapterSynchronizer {
         existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
       const nextValue = {
         ...existing,
-        agents: mergeManagedAgents(existing.agents, entries),
+        agents: mergeManagedAgents(existing.agents, entries, previous),
       };
 
       if (typeof settingsSvc.replace === "function") {
@@ -623,7 +644,7 @@ export class AcpAdapterSynchronizer {
     }
 
     // 2. Fallback path B: register one real SubagentProvider per ar-* entry
-    this.syncSubagentProviders();
+    if (!this.cleanup) this.syncSubagentProviders();
 
     return {
       syncedEntryIds: Object.keys(this.currentEntries),
@@ -665,7 +686,16 @@ export class AcpAdapterSynchronizer {
     }
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.cleanup) return this.cleanup;
     this.disposeSubagents();
+    // Flush the empty set after any outstanding adapter edit, including on hot disable.
+    this.cleanup = Promise.resolve(this.pending)
+      .then(() => this.apply({}))
+      .then(() => {})
+      .catch((error) => {
+        this.ctx.logger?.warn?.("[dsh-agent-share] ACP cleanup failed", error);
+      });
+    return this.cleanup;
   }
 }

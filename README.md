@@ -21,7 +21,7 @@ Agent 继续在你的电脑上运行。朋友在自己的项目里[接入共享�
 帮我在当前 DeepSeek Harness 里安装并配置好 `dsh-agent-share` 插件（仓库：https://github.com/AkaraChen/agent-share ，插件说明见 `dsh/README.md`）：
 1. 先检查我当前运行的是哪个 profile（desktop 还是 web）、DSH 版本（需 >= 0.3.0-rc.1）和 Node 版本（需 ^24.22.3 或 >= 26.13.1）；如果以前装过旧插件 `dsh-plugin-agent-remote`，先提醒我记录服务器地址/指纹并卸载旧包避免冲突。
 2. 按我当前的 profile 从 npm 安装插件：`dsh plugin --profile <desktop|web> add dsh-agent-share`。
-3. 顺带检查我当前环境有没有装与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`（注意：不要在 DSH 0.3 上强装仅兼容 0.2.2 的旧版），如果缺少或版本不匹配，结合我本机情况帮我想办法装好兼容版本，这样同步过来的远端 Agent 就能直接出现在主会话的模型选择器里；另外看看我有没有装 `ds-harness-remote`，有的话顺便告诉我怎么配合免公网打洞。
+3. 默认不安装 ACP 适配器。只有我明确需要在 DSH 主会话中选择共享 Agent 时，才检查并安装与当前 DSH 兼容的 @zaimokuza/dsh-acp-adapter。检查是否已安装 ds-harness-remote，有的话说明如何配合免公网打洞。
 4. 装完提示我重启/重载对应 DSH，并教我怎么打开「设置 → 插件 → Agent Share」（或调用内置 `/agent-remote` 技能）开启本机共享、复制 `agent-remote://` 连接串，或者粘贴朋友发来的连接串。
 ```
 
@@ -61,7 +61,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 
 1. 打开 **设置 → 插件 → Agent Share**，点击 **添加服务器**。
 2. 粘贴朋友发来的 `agent-remote://...` 连接串，DSH Remote 使用已授权设备身份免密连接，直连需要账号和密码（或 SSH 私钥）。保存并探测，核对 SSH 主机指纹即可。
-3. 回到自己的本地项目新建会话，直接在右下角 **模型选择器** 中切换到朋友共享的 Agent、挑选模型并调节思考强度。
+3. **可选**，如需在主会话中使用共享 Agent，请先安装[兼容的 ACP 适配器](dsh/README.md)。回到自己的本地项目新建会话，直接在右下角 **模型选择器** 中切换到朋友共享的 Agent、挑选模型并调节思考强度。
 4. 聊天时，输入框左下角会原生显示 **工作位置 · 本机目录**，可随时一键切换到 **远端沙盒**。
 
 ### 顺手能力：内置会话沙盒

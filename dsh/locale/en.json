@@ -7,9 +7,9 @@
     "title": "Agent Share"
   },
   "banner": {
-    "acpAdapterMissingTitle": "@zaimokuza/dsh-acp-adapter is not installed",
+    "acpAdapterMissingTitle": "Use shared agents in DSH main sessions (optional)",
     "acpAdapterMissingBody": "Sharing works without the adapter. To use synced agents in main sessions, check adapter compatibility with your DSH version before installing.",
-    "installAcpAdapter": "Install Now",
+    "installAcpAdapter": "Install ACP adapter",
     "installing": "Installing...",
     "copyCommand": "Copy command",
     "copied": "Copied",
@@ -71,7 +71,7 @@
     "copyPassword": "Copy",
     "noAgents": "No local agents detected",
     "refreshAgents": "Refresh",
-    "dshRemoteTitle": "DSH Remote",
+    "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "Stopped",
       "starting": "Starting",
@@ -101,13 +101,13 @@
       "fingerprintPreset": "Preset host fingerprint",
       "transport": "Connection",
       "transportDirect": "Direct",
-      "transportP2p": "DSH Remote",
+      "transportP2p": "DS Harness Remote",
       "dshDevice": "Paired Device",
       "dshDevicePlaceholder": "Select a paired device",
       "refreshDevices": "Refresh",
       "loadingDevices": "Loading...",
       "noDevices": "No paired devices found",
-      "dshClientUnavailable": "Install or upgrade ds-harness-remote on both devices for PluginStream.",
+      "dshClientUnavailable": "Install the latest ds-harness-remote on both devices.",
       "deviceOnline": "online",
       "deviceOffline": "offline",
       "name": "Name (optional)",
@@ -126,8 +126,8 @@
       "placementInside": "Sandbox",
       "cancel": "Cancel",
       "save": "Save",
-      "streamAuth": "On the Host, authorize dsh-agent-share · stream dsh-agent-share/sshDevice in Remote’s local third-party plugin settings. Trusted devices can then use shared agents without a password or a port grant.",
-      "migrate": "Legacy port link. Upgrade both Remote installations, authorize stream dsh-agent-share/sshDevice and save again to remove the old port."
+      "streamAuth": "On the sharing device, allow dsh-agent-share under Third-party plugin permissions. Trusted devices can then connect without a password.",
+      "migrate": "Update Remote and agent-remote on both devices, authorize dsh-agent-share, then save again to remove the old port."
     }
   },
   "sandbox": {
