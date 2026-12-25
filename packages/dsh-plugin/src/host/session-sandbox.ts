@@ -654,6 +654,7 @@ export interface SessionSandboxControllerOptions {
   ensureBinary: () => Promise<string>;
   getCapabilities: () => SandboxCapabilitiesSummary;
   workerFactory?: SandboxWorkerFactory;
+  initialFeatureEnabled?: boolean;
 }
 
 export class SessionSandboxController {
@@ -668,6 +669,7 @@ export class SessionSandboxController {
   private readonly agentsBySession = new Map<string, Set<DshAgentLike>>();
   private readonly agentDisposers = new Map<DshAgentLike, Array<() => void>>();
   private readonly globalDisposers: Array<() => void> = [];
+  private featureEnabled: boolean;
   private disposed = false;
 
   constructor(options: SessionSandboxControllerOptions) {
@@ -677,6 +679,7 @@ export class SessionSandboxController {
     this.ensureBinary = options.ensureBinary;
     this.getCapabilities = options.getCapabilities;
     this.workerFactory = options.workerFactory ?? spawnNdjsonSandboxWorker;
+    this.featureEnabled = options.initialFeatureEnabled ?? true;
 
     const persisted = readPersistedSessionSandboxes(this.filePath);
     for (const [sessionId, entry] of Object.entries(persisted)) {
@@ -699,6 +702,32 @@ export class SessionSandboxController {
 
   getPersistenceFilePath(): string {
     return this.filePath;
+  }
+
+  isFeatureEnabled(): boolean {
+    return this.featureEnabled;
+  }
+
+  async setFeatureEnabled(enabled: boolean): Promise<void> {
+    this.featureEnabled = Boolean(enabled);
+    if (!this.featureEnabled) {
+      for (const agent of Array.from(this.agentDisposers.keys())) {
+        this.detachFromAgent(agent);
+      }
+      const now = new Date().toISOString();
+      const disposePromises: Array<Promise<void>> = [];
+      for (const rec of this.sessions.values()) {
+        if (rec.enabled) {
+          rec.enabled = false;
+          rec.updatedAt = now;
+        }
+        if (rec.worker) {
+          disposePromises.push(this.disposeSessionWorker(rec));
+        }
+      }
+      this.persistAll();
+      await Promise.all(disposePromises);
+    }
   }
 
   init(): void {
@@ -856,7 +885,7 @@ export class SessionSandboxController {
     const rec = this.getOrCreateSession(sessionId);
     rec.workspacePath = this.resolveWorkspacePath(agent);
 
-    if (rec.enabled) {
+    if (this.featureEnabled && rec.enabled) {
       this.attachToAgent(sessionId, agent);
     }
   }
@@ -1214,6 +1243,9 @@ export class SessionSandboxController {
     sessionId: string,
     patch: UpdateSessionSandboxInput,
   ): Promise<SessionSandboxState> {
+    if (!this.featureEnabled && patch.enabled === true) {
+      throw new Error("Session sandbox feature is disabled in plugin settings.");
+    }
     this.ensureTrackedLiveAgent(sessionId);
     const rec = this.getOrCreateSession(sessionId);
     const prevEnabled = rec.enabled;
@@ -1272,6 +1304,26 @@ export class SessionSandboxController {
     const sessionId = this.extractSessionIdFromCommandContext(rawArgs, cmdCtx);
     const argText = this.extractArgTextFromCommand(rawArgs);
     const token = argText.trim().toLowerCase().split(/\s+/)[0] ?? "";
+
+    if (!this.featureEnabled) {
+      if (token === "status") {
+        return {
+          kind: "success",
+          text: "Session sandbox feature is disabled in Agent Remote plugin settings.",
+        };
+      }
+      if (token === "off" || token === "disable") {
+        await this.setState(sessionId, { enabled: false });
+        return {
+          kind: "success",
+          text: `Sandbox disabled for session "${sessionId}". Native host tools restored.`,
+        };
+      }
+      return {
+        kind: "error",
+        text: "Session sandbox feature is disabled in Agent Remote plugin settings. Re-enable it in Settings -> Agent Remote.",
+      };
+    }
 
     let state: SessionSandboxState;
     if (!token) {

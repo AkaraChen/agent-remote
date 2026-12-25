@@ -211,6 +211,7 @@ export interface PluginSettingsState {
   binaryPath?: string;
   binaryVersion?: string;
   releaseBaseUrl?: string;
+  sandboxFeatureEnabled?: boolean;
   localServer: LocalServerConfig;
   remoteServers: RemoteServerCard[];
 }
@@ -245,6 +246,7 @@ export interface AgentRemoteRpcApi {
   allowLocalPortInDshRemote(): Promise<PluginStateSnapshot>;
   listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]>;
   installAcpAdapter(): Promise<PluginStateSnapshot>;
+  setSandboxFeatureEnabled(enabled: boolean): Promise<PluginStateSnapshot>;
   getSessionSandbox(sessionId: string): Promise<SessionSandboxState>;
   setSessionSandbox(
     sessionId: string,

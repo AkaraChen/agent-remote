@@ -243,6 +243,7 @@ function readPluginSettingsFile(
     ...(merged.binaryPath ? { binaryPath: merged.binaryPath } : {}),
     binaryVersion: merged.binaryVersion ?? DEFAULT_BINARY_VERSION,
     releaseBaseUrl: merged.releaseBaseUrl ?? DEFAULT_RELEASE_BASE_URL,
+    sandboxFeatureEnabled: merged.sandboxFeatureEnabled ?? true,
     localServer,
     remoteServers: (merged.remoteServers ?? []).map(sanitizeCardForStorage),
   };
@@ -262,6 +263,7 @@ function writePluginSettingsFile(
     ...(settings.binaryPath ? { binaryPath: settings.binaryPath } : {}),
     ...(settings.binaryVersion ? { binaryVersion: settings.binaryVersion } : {}),
     ...(settings.releaseBaseUrl ? { releaseBaseUrl: settings.releaseBaseUrl } : {}),
+    sandboxFeatureEnabled: settings.sandboxFeatureEnabled ?? true,
     localServer: { ...settings.localServer },
     remoteServers: settings.remoteServers.map(sanitizeCardForStorage),
   };
@@ -359,6 +361,7 @@ export async function createAgentRemotePlugin(
     ensureBinary: () => binaryManager.ensureBinary(),
     getCapabilities: getSandboxCapabilities,
     workerFactory: options.sandboxWorkerFactory,
+    initialFeatureEnabled: settings.sandboxFeatureEnabled ?? true,
   });
   sessionSandbox.init();
 
@@ -518,6 +521,17 @@ export async function createAgentRemotePlugin(
       }
       await pluginManager.installBundle(ACP_ADAPTER_PACKAGE);
       await syncAcp();
+      return getSnapshot();
+    },
+
+    async setSandboxFeatureEnabled(enabled: boolean) {
+      const nextEnabled = Boolean(enabled);
+      settings = {
+        ...settings,
+        sandboxFeatureEnabled: nextEnabled,
+      };
+      await sessionSandbox.setFeatureEnabled(nextEnabled);
+      await persistSettings();
       return getSnapshot();
     },
 

@@ -14,6 +14,8 @@ import type {
 import { getLocaleBundle } from "./i18n.ts";
 import {
   emitSessionSandboxState,
+  getSandboxFeatureEnabled,
+  subscribeSandboxFeatureEnabled,
   subscribeSessionSandboxState,
 } from "./sandbox-bus.ts";
 
@@ -90,6 +92,31 @@ const pillStyles = {
   },
 };
 
+function formatBackendDisplayName(backend: string | null | undefined): string {
+  const trimmed = backend?.trim();
+  if (!trimmed) return "Sandbox";
+  const lower = trimmed.toLowerCase();
+  if (lower === "bubblewrap") return "Bubblewrap";
+  if (lower === "seatbelt") return "Seatbelt";
+  if (lower === "processcontainer") return "ProcessContainer";
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+function abbreviateWorkspacePath(rawPath: string | null | undefined): string {
+  const trimmed = rawPath?.trim();
+  if (!trimmed) return "";
+  const normalized = trimmed.replace(/\/+$/, "") || "/";
+  const homeShort = normalized.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~");
+  if (homeShort.length <= 32) {
+    return homeShort;
+  }
+  const parts = homeShort.split("/").filter(Boolean);
+  if (parts.length <= 2) {
+    return homeShort;
+  }
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
 export function SandboxPill({
   api,
   sessionId,
@@ -97,6 +124,9 @@ export function SandboxPill({
   sidebarRight,
 }: SandboxPillProps): React.ReactElement | null {
   const t = React.useMemo(() => getLocaleBundle(locale), [locale]);
+  const [featureEnabled, setFeatureEnabled] = React.useState<boolean>(() =>
+    getSandboxFeatureEnabled(),
+  );
   const [state, setState] = React.useState<SessionSandboxState | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -105,7 +135,17 @@ export function SandboxPill({
   const effectiveSessionId = sessionId?.trim() || "";
 
   React.useEffect(() => {
-    if (!effectiveSessionId) {
+    setFeatureEnabled(getSandboxFeatureEnabled());
+    return subscribeSandboxFeatureEnabled((next) => {
+      setFeatureEnabled(next);
+      if (!next) {
+        setMenuOpen(false);
+      }
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (!effectiveSessionId || !featureEnabled) {
       setState(null);
       return;
     }
@@ -129,15 +169,22 @@ export function SandboxPill({
       active = false;
       unsub();
     };
-  }, [api, effectiveSessionId]);
+  }, [api, effectiveSessionId, featureEnabled]);
 
-  if (!effectiveSessionId) {
+  if (!effectiveSessionId || !featureEnabled) {
     return null;
   }
 
   const enabled = Boolean(state?.enabled);
   const effectiveMode: SandboxNetworkMode = state?.effectiveNetworkMode ?? "none";
   const canPublicOnly = Boolean(state?.canEnforcePublicOnlyNetwork);
+  const engineName = formatBackendDisplayName(state?.backend);
+  const networkLabel =
+    effectiveMode === "public-only"
+      ? t.sandbox.networkPublicOnly
+      : t.sandbox.networkNone;
+  const shortWorkspace = abbreviateWorkspacePath(state?.workspacePath);
+  const statusSummary = `${engineName} · ${networkLabel}${shortWorkspace ? ` · ${shortWorkspace}` : ""}`;
 
   const updateSandbox = async (patch: {
     enabled?: boolean;
@@ -169,6 +216,20 @@ export function SandboxPill({
     canPublicOnly && effectiveMode === "public-only" ? ["toggle-network"] : [];
 
   const menuItems: MenuEntry[] = [
+    {
+      type: "label",
+      id: "sandbox-purpose",
+      text: t.sandbox.purposeShort,
+    },
+    {
+      type: "label",
+      id: "sandbox-status",
+      text: statusSummary,
+    },
+    {
+      type: "separator",
+      id: "sandbox-sep",
+    },
     ...(canPublicOnly
       ? [
           {
@@ -185,6 +246,10 @@ export function SandboxPill({
       id: "open-sandbox-panel",
       label: t.sandbox.menuOpenPanel,
     },
+    {
+      id: "turn-off-sandbox",
+      label: t.sandbox.menuTurnOff,
+    },
   ];
 
   const handleMenuSelect = (id: string) => {
@@ -200,6 +265,9 @@ export function SandboxPill({
         break;
       case "open-sandbox-panel":
         openSandboxSidebar();
+        break;
+      case "turn-off-sandbox":
+        void updateSandbox({ enabled: false });
         break;
       default:
         break;

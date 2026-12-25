@@ -64,6 +64,31 @@ const sidebarStyles = {
     fontSize: "12px",
     color: "var(--dsw-alias-label-tertiary)",
   },
+  factsBlock: {
+    display: "flex",
+    flexDirection: "column" as const,
+    gap: "8px",
+    paddingTop: "4px",
+  },
+  factRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
+    minWidth: 0,
+  },
+  workspaceCode: {
+    fontFamily: "var(--ds-font-family-code, ui-monospace, monospace)",
+    fontSize: "12px",
+    color: "var(--dsw-alias-label-primary)",
+    background: "var(--dsw-alias-bg-module-platform)",
+    padding: "2px 6px",
+    borderRadius: "4px",
+    overflow: "hidden" as const,
+    textOverflow: "ellipsis" as const,
+    whiteSpace: "nowrap" as const,
+    maxWidth: "70%",
+  },
   eventList: {
     display: "flex",
     flexDirection: "column" as const,
@@ -220,22 +245,50 @@ export function SandboxSidebarPanel({
           </span>
         </div>
 
-        {enabled && canPublicOnly && (
-          <div style={sidebarStyles.rowBetween} data-testid="sandbox-network-row">
-            <span style={sidebarStyles.switchLabel}>{t.sandbox.allowNetwork}</span>
-            <span data-testid="sandbox-network-switch">
-              <Switch
-                checked={effectiveMode === "public-only"}
-                disabled={busy}
-                label={t.sandbox.allowNetwork}
-                onChange={(next) =>
-                  void updateSandbox({
-                    enabled: true,
-                    networkMode: next ? "public-only" : "none",
-                  })
-                }
-              />
-            </span>
+        <span style={sidebarStyles.muted} data-testid="sandbox-purpose-text">
+          {t.sandbox.purposeDescription}
+        </span>
+
+        {enabled && (
+          <div style={sidebarStyles.factsBlock} data-testid="sandbox-basic-facts">
+            {state?.workspacePath && (
+              <div style={sidebarStyles.factRow} data-testid="sandbox-workspace-row">
+                <span style={sidebarStyles.label}>{t.sandbox.workspaceLabel}</span>
+                <code
+                  style={sidebarStyles.workspaceCode}
+                  title={state.workspacePath}
+                  data-testid="sandbox-workspace-path"
+                >
+                  {state.workspacePath}
+                </code>
+              </div>
+            )}
+
+            {canPublicOnly ? (
+              <div style={sidebarStyles.rowBetween} data-testid="sandbox-network-row">
+                <span style={sidebarStyles.switchLabel}>{t.sandbox.allowNetwork}</span>
+                <span data-testid="sandbox-network-switch">
+                  <Switch
+                    checked={effectiveMode === "public-only"}
+                    disabled={busy}
+                    label={t.sandbox.allowNetwork}
+                    onChange={(next) =>
+                      void updateSandbox({
+                        enabled: true,
+                        networkMode: next ? "public-only" : "none",
+                      })
+                    }
+                  />
+                </span>
+              </div>
+            ) : (
+              <div style={sidebarStyles.rowBetween} data-testid="sandbox-network-row">
+                <span style={sidebarStyles.label}>{t.sandbox.networkPolicyLabel}</span>
+                <span style={sidebarStyles.muted} data-testid="sandbox-network-static">
+                  {t.sandbox.networkNone}
+                </span>
+              </div>
+            )}
           </div>
         )}
       </section>

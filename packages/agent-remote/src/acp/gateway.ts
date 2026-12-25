@@ -58,12 +58,16 @@ import {
   revokeSessionProxyToken,
   type SessionProxyTokenStore,
 } from "../proxy/index.ts";
-import { assertPlacementAllowed } from "../sandbox/index.ts";
+import {
+  assertPlacementAllowed,
+  probeSandboxCapabilities,
+} from "../sandbox/index.ts";
 import { serveWorkspaceMcp, type AuthorizeToolCallFn } from "../tools/index.ts";
 import { assertSafeClientWorkspaceCwd } from "../tools/workspace-path.ts";
 import {
   MODEL_CONFIG_ID,
   REASONING_EFFORT_CONFIG_ID,
+  WORKSPACE_TOOLS_CONFIG_ID,
   buildSessionConfigOptions,
   discoverRuntimeModels,
   resolveEffectiveOarModelAndEffort,
@@ -118,18 +122,23 @@ export interface AcpGatewayOptions {
 interface ActiveManagedSession {
   readonly sessionId: string;
   readonly cwd: string;
-  readonly workspaceRoot: string;
-  readonly effectiveInstallation: AvailableInstallation;
-  readonly mcpEndpoint?: { url: string; token: string };
-  readonly extraEnv?: Record<string, string | null>;
+  selectedTools: "client" | "sandbox";
+  workspaceRoot: string;
+  effectiveInstallation: AvailableInstallation;
+  mcpEndpoint?: { url: string; token: string };
+  extraEnv?: Record<string, string | null>;
   oarSession: OarSession | null;
   oarDirty: boolean;
   pendingResumeNativeSessionId?: string;
   unsubscribeEvents: () => void;
   unsubscribeRawEvents: () => void;
+  authorizeToolCall: AuthorizeToolCallFn;
   clientMcpBridge?: ClientMcpBridge;
   sandboxMcpServer?: ServedMcpTools;
-  relays: HostUnixRelay[];
+  proxyRelay?: HostUnixRelay;
+  mcpRelay?: HostUnixRelay;
+  proxySocketPath?: string;
+  proxyProvider?: string;
   proxyToken?: string;
   sessionTempDir?: string;
   clientStubDir?: string;
@@ -290,6 +299,18 @@ export async function serveAcpOverChannel(
   const managedSessions = new Map<string, ActiveManagedSession>();
   let connectionClosed = false;
 
+  const canUseClientTools =
+    Boolean(options.localMode) ||
+    (options.execCommand.mcpPort !== undefined &&
+      Boolean(options.execCommand.mcpToken) &&
+      Boolean(options.openReverseStream));
+  const canUseSandboxTools = probeSandboxCapabilities().canEnforceNoneNetwork;
+  const supportsWorkspaceToolsSwitch = canUseClientTools && canUseSandboxTools;
+  const buildToolsConfig = (currentTools: "client" | "sandbox") => ({
+    supported: supportsWorkspaceToolsSwitch,
+    currentTools,
+  });
+
   const revokeToken = (token: string) => {
     if (options.proxyTokenStore) {
       options.proxyTokenStore.revoke(token);
@@ -335,14 +356,20 @@ export async function serveAcpOverChannel(
 
     if (managed.clientMcpBridge) {
       await managed.clientMcpBridge.close().catch(() => {});
+      managed.clientMcpBridge = undefined;
     }
     if (managed.sandboxMcpServer) {
       await managed.sandboxMcpServer.close().catch(() => {});
+      managed.sandboxMcpServer = undefined;
     }
-    for (const relay of managed.relays) {
-      await relay.close().catch(() => {});
+    if (managed.mcpRelay) {
+      await managed.mcpRelay.close().catch(() => {});
+      managed.mcpRelay = undefined;
     }
-    managed.relays = [];
+    if (managed.proxyRelay) {
+      await managed.proxyRelay.close().catch(() => {});
+      managed.proxyRelay = undefined;
+    }
 
     if (managed.proxyToken) {
       revokeToken(managed.proxyToken);
@@ -522,9 +549,12 @@ export async function serveAcpOverChannel(
     });
   };
 
-  const validateLocalClientCwd = (sessionCwd: string): string => {
+  const validateLocalClientCwd = (
+    sessionCwd: string,
+    tools: "client" | "sandbox" = options.execCommand.tools,
+  ): string => {
     const targetCwd = path.resolve(sessionCwd);
-    if (!options.localMode || options.execCommand.tools !== "client") {
+    if (!options.localMode || tools !== "client") {
       return targetCwd;
     }
     try {
@@ -551,10 +581,13 @@ export async function serveAcpOverChannel(
     return targetCwd;
   };
 
-  const discoverModelsForCwd = async (sessionCwd: string): Promise<readonly ModelEntry[]> => {
+  const discoverModelsForCwd = async (
+    sessionCwd: string,
+    tools: "client" | "sandbox" = options.execCommand.tools,
+  ): Promise<readonly ModelEntry[]> => {
     let listingCwd: string;
-    if (options.localMode && options.execCommand.tools === "client") {
-      listingCwd = validateLocalClientCwd(sessionCwd);
+    if (options.localMode && tools === "client") {
+      listingCwd = validateLocalClientCwd(sessionCwd, tools);
     } else {
       listingCwd = options.dataDir;
     }
@@ -681,9 +714,194 @@ export async function serveAcpOverChannel(
     return nextOarSession;
   };
 
+  const startToolsBackend = async (params: {
+    sessionId: string;
+    sessionCwd: string;
+    tools: "client" | "sandbox";
+    sessionTempDir?: string;
+    authorizeToolCall: AuthorizeToolCallFn;
+    existingClientStubDir?: string;
+  }): Promise<{
+    workspaceRoot: string;
+    clientStubDir?: string;
+    clientMcpBridge?: ClientMcpBridge;
+    sandboxMcpServer?: ServedMcpTools;
+    mcpEndpoint?: { url: string; token: string };
+    mcpPortForRelay?: number;
+  }> => {
+    let workspaceRoot: string;
+    let clientStubDir = params.existingClientStubDir;
+    let clientMcpBridge: ClientMcpBridge | undefined;
+    let sandboxMcpServer: ServedMcpTools | undefined;
+    let mcpEndpoint: { url: string; token: string } | undefined;
+    let mcpPortForRelay: number | undefined;
+
+    if (params.tools === "client") {
+      if (options.localMode) {
+        workspaceRoot = validateLocalClientCwd(params.sessionCwd, "client");
+        sandboxMcpServer = await serveWorkspaceMcp({
+          workspaceRoot,
+          bashMode: "host",
+          authorizeToolCall: params.authorizeToolCall,
+        });
+        const localAuthHeader = sandboxMcpServer.server.headers?.Authorization ?? "";
+        const localToken = localAuthHeader.replace(/^Bearer\s+/i, "");
+        mcpEndpoint = {
+          url: sandboxMcpServer.server.url,
+          token: localToken,
+        };
+        const localUrlPort = new URL(sandboxMcpServer.server.url).port;
+        mcpPortForRelay = localUrlPort ? Number(localUrlPort) : undefined;
+      } else {
+        // NEVER pass the client's remote filesystem path as the server-side OAR cwd:
+        // cross-machine paths don't exist on the server (ENOENT) and colliding paths
+        // would expose host owner directories to outside-sandbox agents.
+        clientStubDir =
+          clientStubDir ??
+          path.resolve(
+            options.dataDir,
+            "client-stubs",
+            options.user.id,
+            params.sessionId,
+          );
+        fs.mkdirSync(clientStubDir, { recursive: true, mode: 0o700 });
+        workspaceRoot = clientStubDir;
+
+        if (
+          options.execCommand.mcpPort !== undefined &&
+          options.execCommand.mcpToken &&
+          options.openReverseStream
+        ) {
+          clientMcpBridge = await startClientMcpBridge({
+            forwardBindAddr: options.forwardBindAddr ?? "127.0.0.1",
+            forwardBindPort: options.execCommand.mcpPort,
+            clientMcpToken: options.execCommand.mcpToken,
+            openReverseStream: options.openReverseStream,
+            authorizeToolCall: params.authorizeToolCall,
+          });
+          mcpEndpoint = {
+            url: clientMcpBridge.url,
+            token: clientMcpBridge.token,
+          };
+          mcpPortForRelay = clientMcpBridge.port;
+        }
+      }
+    } else {
+      // Tool = sandbox
+      workspaceRoot = options.localMode
+        ? path.resolve(options.dataDir, "local-workspaces", params.sessionId)
+        : path.resolve(
+            options.dataDir,
+            "workspaces",
+            options.user.id,
+            params.sessionId,
+          );
+      fs.mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 });
+      sandboxMcpServer = await serveWorkspaceMcp({
+        workspaceRoot,
+        bashMode: "sandbox",
+        sandbox: {
+          networkMode: "none",
+          sessionTempDir: params.sessionTempDir,
+          extraDeniedPaths: options.extraDeniedPaths,
+        },
+        authorizeToolCall: params.authorizeToolCall,
+      });
+      const sandboxAuthHeader = sandboxMcpServer.server.headers?.Authorization ?? "";
+      const sandboxToken = sandboxAuthHeader.replace(/^Bearer\s+/i, "");
+      mcpEndpoint = {
+        url: sandboxMcpServer.server.url,
+        token: sandboxToken,
+      };
+      const sandboxUrlPort = new URL(sandboxMcpServer.server.url).port;
+      mcpPortForRelay = sandboxUrlPort ? Number(sandboxUrlPort) : undefined;
+    }
+
+    return {
+      workspaceRoot,
+      clientStubDir,
+      clientMcpBridge,
+      sandboxMcpServer,
+      mcpEndpoint,
+      mcpPortForRelay,
+    };
+  };
+
+  const configureInsideToolsRelay = async (params: {
+    sessionTempDir: string;
+    workspaceRoot: string;
+    proxySocketPath: string;
+    proxyToken: string;
+    proxyProvider: string;
+    mcpPortForRelay?: number;
+    mcpEndpoint?: { url: string; token: string };
+  }): Promise<{
+    mcpRelay?: HostUnixRelay;
+    effectiveInstallation: AvailableInstallation;
+    extraEnv?: Record<string, string | null>;
+  }> => {
+    let mcpSocketPath: string | undefined;
+    let mcpRelay: HostUnixRelay | undefined;
+    if (params.mcpPortForRelay !== undefined) {
+      mcpSocketPath = path.join(params.sessionTempDir, "mcp.sock");
+      mcpRelay = await startHostUnixRelay({
+        socketPath: mcpSocketPath,
+        targetPort: params.mcpPortForRelay,
+      });
+    }
+
+    const relaySpec = {
+      proxySocketPath: params.proxySocketPath,
+      proxySessionToken: params.proxyToken,
+      agentId: options.execCommand.agentId,
+      provider: params.proxyProvider,
+      ...(mcpSocketPath ? { mcpSocketPath } : {}),
+      ...(params.mcpPortForRelay !== undefined ? { mcpPort: params.mcpPortForRelay } : {}),
+      ...(params.mcpEndpoint ? { mcpToken: params.mcpEndpoint.token } : {}),
+    };
+
+    if (admission.installation.via === "executable") {
+      const wrapperPath = createSandboxedExecutableWrapper({
+        sessionTempDir: params.sessionTempDir,
+        workspaceRoot: params.workspaceRoot,
+        realCommand: admission.installation.command,
+        spec: relaySpec,
+        extraDeniedPaths: options.extraDeniedPaths,
+      });
+      return {
+        mcpRelay,
+        effectiveInstallation: {
+          ...admission.installation,
+          command: wrapperPath,
+        },
+      };
+    }
+
+    // Bundled / in-process runtime: expose ONLY the UDS relay & ar_sess_* token
+    // (never the real API key) so the runtime runs its child inside MXC bubblewrap.
+    return {
+      mcpRelay,
+      effectiveInstallation: admission.installation,
+      extraEnv: {
+        AGENT_REMOTE_PLACEMENT: "inside",
+        AGENT_REMOTE_SANDBOX_TEMP_DIR: params.sessionTempDir,
+        AGENT_REMOTE_WORKSPACE_ROOT: params.workspaceRoot,
+        AGENT_REMOTE_PROXY_SOCKET: params.proxySocketPath,
+        AGENT_REMOTE_PROXY_TOKEN: params.proxyToken,
+        AGENT_REMOTE_PROXY_PROVIDER: params.proxyProvider,
+        ...(mcpSocketPath ? { AGENT_REMOTE_MCP_SOCKET: mcpSocketPath } : {}),
+        ...(params.mcpPortForRelay !== undefined
+          ? { AGENT_REMOTE_MCP_PORT: String(params.mcpPortForRelay) }
+          : {}),
+        ...(params.mcpEndpoint ? { AGENT_REMOTE_MCP_TOKEN: params.mcpEndpoint.token } : {}),
+      },
+    };
+  };
+
   const prepareManagedSession = async (params: {
     sessionId: string;
     sessionCwd: string;
+    selectedTools: "client" | "sandbox";
     client: AgentContext;
     resumeNativeSessionId?: string;
     usableModels: readonly ModelEntry[];
@@ -699,16 +917,19 @@ export async function serveAcpOverChannel(
       params.client,
     );
 
-    const relays: HostUnixRelay[] = [];
+    let proxyRelay: HostUnixRelay | undefined;
+    let mcpRelay: HostUnixRelay | undefined;
+    let proxySocketPath: string | undefined;
+    let proxyProvider: string | undefined;
     let clientMcpBridge: ClientMcpBridge | undefined;
     let sandboxMcpServer: ServedMcpTools | undefined;
     let sessionTempDir: string | undefined;
     let proxyToken: string | undefined;
 
     const needsTempDir =
-      options.execCommand.tools === "sandbox" ||
+      params.selectedTools === "sandbox" ||
       options.execCommand.placement === "inside" ||
-      (options.execCommand.tools === "client" &&
+      (params.selectedTools === "client" &&
         (Boolean(options.localMode) ||
           (options.execCommand.mcpPort !== undefined &&
             Boolean(options.execCommand.mcpToken) &&
@@ -726,107 +947,19 @@ export async function serveAcpOverChannel(
     let mcpPortForRelay: number | undefined;
 
     try {
-      if (options.execCommand.tools === "client") {
-        if (options.localMode) {
-          const targetCwd = path.resolve(params.sessionCwd);
-          try {
-            assertSafeClientWorkspaceCwd(targetCwd, options.localMode.allowHome);
-          } catch (err) {
-            throw RequestError.invalidParams(
-              err instanceof Error ? err.message : String(err),
-            );
-          }
-
-          let stat: fs.Stats;
-          try {
-            stat = fs.statSync(targetCwd);
-          } catch {
-            throw RequestError.invalidParams(
-              `Workspace directory does not exist: "${targetCwd}"`,
-            );
-          }
-          if (!stat.isDirectory()) {
-            throw RequestError.invalidParams(
-              `Workspace path is not a directory: "${targetCwd}"`,
-            );
-          }
-
-          workspaceRoot = targetCwd;
-          sandboxMcpServer = await serveWorkspaceMcp({
-            workspaceRoot,
-            bashMode: "host",
-            authorizeToolCall,
-          });
-          const localAuthHeader = sandboxMcpServer.server.headers?.Authorization ?? "";
-          const localToken = localAuthHeader.replace(/^Bearer\s+/i, "");
-          mcpEndpoint = {
-            url: sandboxMcpServer.server.url,
-            token: localToken,
-          };
-          const localUrlPort = new URL(sandboxMcpServer.server.url).port;
-          mcpPortForRelay = localUrlPort ? Number(localUrlPort) : undefined;
-        } else {
-          // NEVER pass the client's remote filesystem path as the server-side OAR cwd:
-          // cross-machine paths don't exist on the server (ENOENT) and colliding paths
-          // would expose host owner directories to outside-sandbox agents.
-          clientStubDir = path.resolve(
-            options.dataDir,
-            "client-stubs",
-            options.user.id,
-            params.sessionId,
-          );
-          fs.mkdirSync(clientStubDir, { recursive: true, mode: 0o700 });
-          workspaceRoot = clientStubDir;
-
-          if (
-            options.execCommand.mcpPort !== undefined &&
-            options.execCommand.mcpToken &&
-            options.openReverseStream
-          ) {
-            clientMcpBridge = await startClientMcpBridge({
-              forwardBindAddr: options.forwardBindAddr ?? "127.0.0.1",
-              forwardBindPort: options.execCommand.mcpPort,
-              clientMcpToken: options.execCommand.mcpToken,
-              openReverseStream: options.openReverseStream,
-              authorizeToolCall,
-            });
-            mcpEndpoint = {
-              url: clientMcpBridge.url,
-              token: clientMcpBridge.token,
-            };
-            mcpPortForRelay = clientMcpBridge.port;
-          }
-        }
-      } else {
-        // Tool = sandbox
-        workspaceRoot = options.localMode
-          ? path.resolve(options.dataDir, "local-workspaces", params.sessionId)
-          : path.resolve(
-              options.dataDir,
-              "workspaces",
-              options.user.id,
-              params.sessionId,
-            );
-        fs.mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 });
-        sandboxMcpServer = await serveWorkspaceMcp({
-          workspaceRoot,
-          bashMode: "sandbox",
-          sandbox: {
-            networkMode: "none",
-            sessionTempDir,
-            extraDeniedPaths: options.extraDeniedPaths,
-          },
-          authorizeToolCall,
-        });
-        const sandboxAuthHeader = sandboxMcpServer.server.headers?.Authorization ?? "";
-        const sandboxToken = sandboxAuthHeader.replace(/^Bearer\s+/i, "");
-        mcpEndpoint = {
-          url: sandboxMcpServer.server.url,
-          token: sandboxToken,
-        };
-        const sandboxUrlPort = new URL(sandboxMcpServer.server.url).port;
-        mcpPortForRelay = sandboxUrlPort ? Number(sandboxUrlPort) : undefined;
-      }
+      const backend = await startToolsBackend({
+        sessionId: params.sessionId,
+        sessionCwd: params.sessionCwd,
+        tools: params.selectedTools,
+        sessionTempDir,
+        authorizeToolCall,
+      });
+      workspaceRoot = backend.workspaceRoot;
+      clientStubDir = backend.clientStubDir;
+      clientMcpBridge = backend.clientMcpBridge;
+      sandboxMcpServer = backend.sandboxMcpServer;
+      mcpEndpoint = backend.mcpEndpoint;
+      mcpPortForRelay = backend.mcpPortForRelay;
 
       let effectiveInstallation: AvailableInstallation = admission.installation;
       let extraEnv: Record<string, string | null> | undefined;
@@ -845,78 +978,41 @@ export async function serveAcpOverChannel(
           throw new Error("Missing sessionTempDir for inside sandbox placement.");
         }
 
-        const provider = hostResolved.provider;
+        proxyProvider = hostResolved.provider;
         const upstreamBaseUrl = hostResolved.upstreamBaseUrl;
 
         const issued = issueToken({
           agentId: options.execCommand.agentId,
-          provider,
+          provider: proxyProvider,
           upstreamBaseUrl,
           apiKey: hostResolved.apiKey,
         });
         proxyToken = issued.token;
 
-        const proxySocketPath = path.join(sessionTempDir, "proxy.sock");
-        const proxyRelay = await startHostUnixRelay({
+        proxySocketPath = path.join(sessionTempDir, "proxy.sock");
+        proxyRelay = await startHostUnixRelay({
           socketPath: proxySocketPath,
           targetPort: options.proxyServerPort,
         });
-        relays.push(proxyRelay);
 
-        let mcpSocketPath: string | undefined;
-        if (mcpPortForRelay !== undefined) {
-          mcpSocketPath = path.join(sessionTempDir, "mcp.sock");
-          const mcpRelay = await startHostUnixRelay({
-            socketPath: mcpSocketPath,
-            targetPort: mcpPortForRelay,
-          });
-          relays.push(mcpRelay);
-        }
-
-        const relaySpec = {
+        const insideCfg = await configureInsideToolsRelay({
+          sessionTempDir,
+          workspaceRoot,
           proxySocketPath,
-          proxySessionToken: proxyToken,
-          agentId: options.execCommand.agentId,
-          provider,
-          ...(mcpSocketPath ? { mcpSocketPath } : {}),
-          ...(mcpPortForRelay !== undefined ? { mcpPort: mcpPortForRelay } : {}),
-          ...(mcpEndpoint ? { mcpToken: mcpEndpoint.token } : {}),
-        };
-
-        if (admission.installation.via === "executable") {
-          const wrapperPath = createSandboxedExecutableWrapper({
-            sessionTempDir,
-            workspaceRoot,
-            realCommand: admission.installation.command,
-            spec: relaySpec,
-            extraDeniedPaths: options.extraDeniedPaths,
-          });
-          effectiveInstallation = {
-            ...admission.installation,
-            command: wrapperPath,
-          };
-        } else {
-          // Bundled / in-process runtime: expose ONLY the UDS relay & ar_sess_* token
-          // (never the real API key) so the runtime runs its child inside MXC bubblewrap.
-          extraEnv = {
-            AGENT_REMOTE_PLACEMENT: "inside",
-            AGENT_REMOTE_SANDBOX_TEMP_DIR: sessionTempDir,
-            AGENT_REMOTE_WORKSPACE_ROOT: workspaceRoot,
-            AGENT_REMOTE_PROXY_SOCKET: proxySocketPath,
-            AGENT_REMOTE_PROXY_TOKEN: proxyToken,
-            AGENT_REMOTE_PROXY_PROVIDER: provider,
-            ...(mcpSocketPath ? { AGENT_REMOTE_MCP_SOCKET: mcpSocketPath } : {}),
-            ...(mcpPortForRelay !== undefined
-              ? { AGENT_REMOTE_MCP_PORT: String(mcpPortForRelay) }
-              : {}),
-            ...(mcpEndpoint ? { AGENT_REMOTE_MCP_TOKEN: mcpEndpoint.token } : {}),
-          };
-        }
+          proxyToken,
+          proxyProvider,
+          mcpPortForRelay,
+          mcpEndpoint,
+        });
+        mcpRelay = insideCfg.mcpRelay;
+        effectiveInstallation = insideCfg.effectiveInstallation;
+        extraEnv = insideCfg.extraEnv;
       }
 
       const managed: ActiveManagedSession = {
         sessionId: params.sessionId,
         cwd: params.sessionCwd,
+        selectedTools: params.selectedTools,
         workspaceRoot,
         effectiveInstallation,
         mcpEndpoint,
@@ -926,9 +1022,13 @@ export async function serveAcpOverChannel(
         pendingResumeNativeSessionId: params.resumeNativeSessionId,
         unsubscribeEvents: () => {},
         unsubscribeRawEvents: () => {},
+        authorizeToolCall,
         clientMcpBridge,
         sandboxMcpServer,
-        relays,
+        proxyRelay,
+        mcpRelay,
+        proxySocketPath,
+        proxyProvider,
         proxyToken,
         sessionTempDir,
         clientStubDir,
@@ -948,7 +1048,8 @@ export async function serveAcpOverChannel(
     } catch (err) {
       if (clientMcpBridge) await clientMcpBridge.close().catch(() => {});
       if (sandboxMcpServer) await sandboxMcpServer.close().catch(() => {});
-      for (const relay of relays) await relay.close().catch(() => {});
+      if (mcpRelay) await mcpRelay.close().catch(() => {});
+      if (proxyRelay) await proxyRelay.close().catch(() => {});
       if (proxyToken) revokeToken(proxyToken);
       if (sessionTempDir) fs.rmSync(sessionTempDir, { recursive: true, force: true });
       if (clientStubDir) fs.rmSync(clientStubDir, { recursive: true, force: true });
@@ -978,15 +1079,19 @@ export async function serveAcpOverChannel(
     .onRequest("session/new", async ({ params, client }) => {
       const sessionId = crypto.randomUUID();
       const sessionCwd = params.cwd || options.execCommand.cwd || process.cwd();
+      const initialTools: "client" | "sandbox" = options.execCommand.tools;
 
       // Validate local workspace cwd BEFORE listModels or DB writes so unsafe
       // paths ($HOME, /) never invoke runtime.listModels or leave dirty rows.
-      if (options.localMode && options.execCommand.tools === "client") {
-        validateLocalClientCwd(sessionCwd);
+      if (options.localMode && initialTools === "client") {
+        validateLocalClientCwd(sessionCwd, initialTools);
       }
 
-      const usableModels = await discoverModelsForCwd(sessionCwd);
-      const builtConfig = buildSessionConfigOptions({ usableModels });
+      const usableModels = await discoverModelsForCwd(sessionCwd, initialTools);
+      const builtConfig = buildSessionConfigOptions({
+        usableModels,
+        toolsConfig: buildToolsConfig(initialTools),
+      });
 
       createAcpSession(options.db, {
         id: sessionId,
@@ -996,12 +1101,14 @@ export async function serveAcpOverChannel(
         placement: options.execCommand.placement,
         model: builtConfig.selectedModel ?? null,
         effort: builtConfig.selectedEffort ?? null,
+        toolsLocation: initialTools,
       });
 
       try {
         await prepareManagedSession({
           sessionId,
           sessionCwd,
+          selectedTools: initialTools,
           client,
           usableModels,
           selectedModel: builtConfig.selectedModel,
@@ -1036,6 +1143,7 @@ export async function serveAcpOverChannel(
         usableModels: managed.usableModels,
         preferredModel: managed.selectedModel,
         preferredEffort: managed.selectedEffort,
+        toolsConfig: buildToolsConfig(managed.selectedTools),
       });
       const targetOption = currentBuilt.configOptions?.find(
         (opt) => opt.id === params.configId,
@@ -1052,6 +1160,117 @@ export async function serveAcpOverChannel(
         throw RequestError.invalidParams(
           `Invalid value "${String(params.value)}" for configId "${params.configId}".`,
         );
+      }
+
+      if (params.configId === WORKSPACE_TOOLS_CONFIG_ID) {
+        const nextTools = params.value as "client" | "sandbox";
+        if (nextTools !== managed.selectedTools) {
+          // Validate local workspace cwd BEFORE tearing down the active tools backend.
+          if (nextTools === "client" && options.localMode) {
+            validateLocalClientCwd(managed.cwd, "client");
+          }
+
+          // Cleanly dispose any existing OAR session and never reuse nativeSessionId
+          // across workspace boundary switches.
+          if (managed.oarSession) {
+            managed.unsubscribeEvents();
+            managed.unsubscribeRawEvents();
+            managed.unsubscribeEvents = () => {};
+            managed.unsubscribeRawEvents = () => {};
+            const oldOar = managed.oarSession;
+            managed.oarSession = null;
+            await oldOar.abort().catch(() => {});
+            await oldOar.dispose().catch(() => {});
+          }
+          managed.pendingResumeNativeSessionId = undefined;
+          managed.oarDirty = true;
+
+          // Cleanly tear down previous tools MCP server/bridge and inside MCP relay.
+          if (managed.clientMcpBridge) {
+            managed.clientMcpBridge.abortInFlight();
+            await managed.clientMcpBridge.close().catch(() => {});
+            managed.clientMcpBridge = undefined;
+          }
+          if (managed.sandboxMcpServer) {
+            await managed.sandboxMcpServer.close().catch(() => {});
+            managed.sandboxMcpServer = undefined;
+          }
+          if (managed.mcpRelay) {
+            await managed.mcpRelay.close().catch(() => {});
+            managed.mcpRelay = undefined;
+          }
+
+          if (!managed.sessionTempDir) {
+            managed.sessionTempDir = fs.mkdtempSync(
+              path.join(os.tmpdir(), "agent-remote-sess-"),
+            );
+            if (process.platform !== "win32") {
+              fs.chmodSync(managed.sessionTempDir, 0o700);
+            }
+          }
+
+          const nextBackend = await startToolsBackend({
+            sessionId: managed.sessionId,
+            sessionCwd: managed.cwd,
+            tools: nextTools,
+            sessionTempDir: managed.sessionTempDir,
+            authorizeToolCall: managed.authorizeToolCall,
+            existingClientStubDir: managed.clientStubDir,
+          });
+
+          let nextEffectiveInstallation: AvailableInstallation = admission.installation;
+          let nextExtraEnv: Record<string, string | null> | undefined;
+          let nextMcpRelay: HostUnixRelay | undefined;
+
+          if (options.execCommand.placement === "inside") {
+            if (
+              !managed.sessionTempDir ||
+              !managed.proxySocketPath ||
+              !managed.proxyToken ||
+              !managed.proxyProvider
+            ) {
+              throw new Error("Missing inside sandbox relay context for workspace switch.");
+            }
+            const insideCfg = await configureInsideToolsRelay({
+              sessionTempDir: managed.sessionTempDir,
+              workspaceRoot: nextBackend.workspaceRoot,
+              proxySocketPath: managed.proxySocketPath,
+              proxyToken: managed.proxyToken,
+              proxyProvider: managed.proxyProvider,
+              mcpPortForRelay: nextBackend.mcpPortForRelay,
+              mcpEndpoint: nextBackend.mcpEndpoint,
+            });
+            nextMcpRelay = insideCfg.mcpRelay;
+            nextEffectiveInstallation = insideCfg.effectiveInstallation;
+            nextExtraEnv = insideCfg.extraEnv;
+          }
+
+          managed.selectedTools = nextTools;
+          managed.workspaceRoot = nextBackend.workspaceRoot;
+          managed.clientStubDir = nextBackend.clientStubDir;
+          managed.clientMcpBridge = nextBackend.clientMcpBridge;
+          managed.sandboxMcpServer = nextBackend.sandboxMcpServer;
+          managed.mcpEndpoint = nextBackend.mcpEndpoint;
+          managed.mcpRelay = nextMcpRelay;
+          managed.effectiveInstallation = nextEffectiveInstallation;
+          managed.extraEnv = nextExtraEnv;
+          managed.oarDirty = true;
+
+          updateAcpSession(options.db, managed.sessionId, {
+            toolsLocation: nextTools,
+            nativeSessionId: null,
+          });
+        }
+
+        const updatedBuilt = buildSessionConfigOptions({
+          usableModels: managed.usableModels,
+          preferredModel: managed.selectedModel,
+          preferredEffort: managed.selectedEffort,
+          toolsConfig: buildToolsConfig(managed.selectedTools),
+        });
+        return {
+          configOptions: updatedBuilt.configOptions ?? [],
+        };
       }
 
       const nextModel =
@@ -1104,6 +1323,7 @@ export async function serveAcpOverChannel(
         usableModels: managed.usableModels,
         preferredModel: managed.selectedModel,
         preferredEffort: managed.selectedEffort,
+        toolsConfig: buildToolsConfig(managed.selectedTools),
       });
 
       return {
@@ -1230,24 +1450,31 @@ export async function serveAcpOverChannel(
             usableModels: managed.usableModels,
             preferredModel: managed.selectedModel,
             preferredEffort: managed.selectedEffort,
+            toolsConfig: buildToolsConfig(managed.selectedTools),
           }).configOptions
         : undefined;
 
       if (!managed) {
         const sessionCwd = params.cwd || row.cwd;
-        if (options.localMode && options.execCommand.tools === "client") {
-          validateLocalClientCwd(sessionCwd);
+        const restoredTools: "client" | "sandbox" =
+          row.toolsLocation === "sandbox" || row.toolsLocation === "client"
+            ? row.toolsLocation
+            : options.execCommand.tools;
+        if (options.localMode && restoredTools === "client") {
+          validateLocalClientCwd(sessionCwd, restoredTools);
         }
-        const usableModels = await discoverModelsForCwd(sessionCwd);
+        const usableModels = await discoverModelsForCwd(sessionCwd, restoredTools);
         const builtConfig = buildSessionConfigOptions({
           usableModels,
           preferredModel: row.model,
           preferredEffort: row.effort,
+          toolsConfig: buildToolsConfig(restoredTools),
         });
         const nextSeq = getNextSessionEventSeq(options.db, row.id);
         managed = await prepareManagedSession({
           sessionId: row.id,
           sessionCwd,
+          selectedTools: restoredTools,
           client,
           resumeNativeSessionId: row.nativeSessionId ?? undefined,
           usableModels,

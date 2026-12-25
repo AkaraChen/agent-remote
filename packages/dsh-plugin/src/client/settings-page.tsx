@@ -18,7 +18,6 @@ import {
   parseAgentRemoteShareUri,
 } from "../shared/share-uri.ts";
 import type {
-  AgentPlacement,
   AgentRemoteRpcApi,
   DshRemoteDeviceInfo,
   LocalServerConfig,
@@ -31,9 +30,9 @@ import type {
   RemoteTransportMode,
   SuggestLocalPortsInput,
   SuggestedLocalPorts,
-  ToolsLocation,
 } from "../shared/types.ts";
 import { getLocaleBundle, type LocaleBundle } from "./i18n.ts";
+import { emitSandboxFeatureEnabled } from "./sandbox-bus.ts";
 
 export interface AgentRemoteSettingsPageProps {
   api: AgentRemoteRpcApi;
@@ -336,11 +335,6 @@ function RemoteServerModal({
   const [password, setPassword] = React.useState("");
   const [identityPath, setIdentityPath] = React.useState(initial?.identityPath ?? "");
   const [fingerprint, setFingerprint] = React.useState(initial?.fingerprint ?? "");
-  const [tools, setTools] = React.useState<ToolsLocation>(initial?.tools ?? "client");
-  const [placement, setPlacement] = React.useState<AgentPlacement>(
-    initial?.placement ?? "outside",
-  );
-  const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const [pasteNotice, setPasteNotice] = React.useState<string | null>(null);
   const [p2pPasteValue, setP2pPasteValue] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
@@ -370,12 +364,6 @@ function RemoteServerModal({
       }
       if (parsed.fingerprint) {
         setFingerprint(parsed.fingerprint);
-      }
-      if (parsed.tools) {
-        setTools(parsed.tools);
-      }
-      if (parsed.placement) {
-        setPlacement(parsed.placement);
       }
       setPasteNotice(t.remote.modal.pasteApplied);
       setError(null);
@@ -476,8 +464,8 @@ function RemoteServerModal({
           ? { identityPath: identityPath.trim() }
           : {}),
         ...(fingerprint.trim() ? { fingerprint: fingerprint.trim() } : {}),
-        tools,
-        placement,
+        tools: "client",
+        placement: "inside",
       });
       onClose();
     } catch (err) {
@@ -818,61 +806,18 @@ function RemoteServerModal({
           </div>
         )}
 
-        <div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="remote-advanced-toggle"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-          >
-            {advancedOpen ? "▾" : "▸"} {t.remote.modal.advancedOptions}
-          </Button>
+        <div style={styles.field}>
+          <label style={styles.label} htmlFor="ar-remote-name">
+            {t.remote.modal.name}
+          </label>
+          <Input
+            id="ar-remote-name"
+            data-testid="remote-input-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="prod-gpu"
+          />
         </div>
-
-        {advancedOpen && (
-          <div style={styles.flatSubSection} data-testid="remote-advanced-panel">
-            <div style={styles.field}>
-              <label style={styles.label} htmlFor="ar-remote-name">
-                {t.remote.modal.name}
-              </label>
-              <Input
-                id="ar-remote-name"
-                data-testid="remote-input-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="prod-gpu"
-              />
-            </div>
-            <div style={styles.field}>
-              <span style={styles.label}>{t.remote.modal.tools}</span>
-              <SegmentedControl
-                id="ar-remote-tools"
-                label={t.remote.modal.tools}
-                value={tools}
-                options={[
-                  { value: "client", label: t.local.toolsClient },
-                  { value: "sandbox", label: t.local.toolsSandbox },
-                ]}
-                onChange={(next) => setTools(next)}
-              />
-            </div>
-            <div style={styles.field}>
-              <span style={styles.label}>{t.remote.modal.placement}</span>
-              <SegmentedControl
-                id="ar-remote-placement"
-                label={t.remote.modal.placement}
-                value={placement}
-                options={[
-                  { value: "outside", label: t.remote.modal.placementOutside },
-                  { value: "inside", label: t.remote.modal.placementInside },
-                ]}
-                onChange={(next) => setPlacement(next)}
-              />
-            </div>
-          </div>
-        )}
 
         {error && <div style={styles.errorBanner}>{error}</div>}
       </form>
@@ -1442,6 +1387,7 @@ export function AgentRemoteSettingsPage({
   const syncDrafts = React.useCallback((next: PluginStateSnapshot) => {
     setSnapshot(next);
     setBinaryPathDraft(next.settings.binaryPath ?? "");
+    emitSandboxFeatureEnabled(next.settings.sandboxFeatureEnabled !== false);
   }, []);
 
   React.useEffect(() => {
@@ -1881,6 +1827,26 @@ export function AgentRemoteSettingsPage({
               )}
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* 2. Global Session Sandbox feature toggle */}
+      <section style={styles.section} data-testid="sandbox-feature-section">
+        <div style={styles.rowBetween}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: "1 1 200px" }}>
+            <h2 style={styles.title}>{t.sandbox.featureSectionTitle}</h2>
+            <span style={styles.muted}>{t.sandbox.featureSectionDescription}</span>
+          </div>
+          <span data-testid="sandbox-feature-switch">
+            <Switch
+              checked={settings.sandboxFeatureEnabled !== false}
+              disabled={busy}
+              label={t.sandbox.featureSectionTitle}
+              onChange={(next) =>
+                void runAction(() => api.setSandboxFeatureEnabled(next))
+              }
+            />
+          </span>
         </div>
       </section>
 

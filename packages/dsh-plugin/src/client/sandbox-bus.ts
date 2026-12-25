@@ -1,8 +1,11 @@
 import type { SessionSandboxState } from "../shared/types.ts";
 
 type SandboxStateListener = (state: SessionSandboxState) => void;
+type SandboxFeatureListener = (enabled: boolean) => void;
 
 const listeners = new Set<SandboxStateListener>();
+const featureListeners = new Set<SandboxFeatureListener>();
+let currentFeatureEnabled = true;
 
 export function emitSessionSandboxState(state: SessionSandboxState): void {
   for (const fn of listeners) {
@@ -20,5 +23,33 @@ export function subscribeSessionSandboxState(
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+export function getSandboxFeatureEnabled(): boolean {
+  return currentFeatureEnabled;
+}
+
+export function emitSandboxFeatureEnabled(enabled: boolean): void {
+  const next = Boolean(enabled);
+  if (currentFeatureEnabled === next) {
+    return;
+  }
+  currentFeatureEnabled = next;
+  for (const fn of featureListeners) {
+    try {
+      fn(next);
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function subscribeSandboxFeatureEnabled(
+  listener: SandboxFeatureListener,
+): () => void {
+  featureListeners.add(listener);
+  return () => {
+    featureListeners.delete(listener);
   };
 }

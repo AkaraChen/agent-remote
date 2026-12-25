@@ -149,7 +149,7 @@ export function buildManagedAcpEntries(
         "--agent",
         agent.id,
         "--tools",
-        card.tools,
+        "client",
         "--placement",
         placement,
       ];

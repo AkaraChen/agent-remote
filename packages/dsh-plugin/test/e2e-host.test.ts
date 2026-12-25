@@ -268,7 +268,7 @@ describe("Real DSH package & Typert manifest contracts", () => {
       events: [],
       objects: [],
     });
-    expect(typertHost.TYPERT.invocations.length).toBe(16);
+    expect(typertHost.TYPERT.invocations.length).toBe(17);
 
     for (const inv of typertHost.TYPERT.invocations) {
       expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
@@ -1083,5 +1083,105 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     const skillPath = path.join(PKG_DIR, "docs/SKILL.md");
     expect(fs.existsSync(skillPath)).toBe(true);
     expect(fs.readFileSync(skillPath, "utf8").trim().length).toBeGreaterThan(0);
+  });
+
+  it("auto-prefers inside placement for remote agents supporting inside and always passes --tools client for session-level ACP switching", async () => {
+    const { buildManagedAcpEntries, resolveRemoteEffectivePlacement } = await import(
+      "../src/index.ts"
+    );
+
+    expect(
+      resolveRemoteEffectivePlacement(
+        { placement: "outside" },
+        { agentPlacement: ["outside", "inside"] },
+      ),
+    ).toBe("inside");
+    expect(
+      resolveRemoteEffectivePlacement(
+        { placement: "inside" },
+        { agentPlacement: ["outside"] },
+      ),
+    ).toBe("outside");
+
+    const entries = buildManagedAcpEntries({
+      binaryPath: "/usr/local/bin/agent-remote",
+      localConfig: {
+        enabled: false,
+        baseIp: "127.0.0.1",
+        sshPort: 2222,
+        webPort: 3000,
+        exposeLocalRuntime: false,
+        localTools: "client",
+        preferSandboxPlacement: true,
+      },
+      localState: {
+        status: "stopped",
+        pid: null,
+        webUrl: null,
+        sshAddress: null,
+        sshFingerprint: null,
+        initialAdminPassword: null,
+        error: null,
+        agents: [],
+        sandboxAvailable: true,
+      },
+      localDataDir: "/tmp/ar-local",
+      remoteCards: [
+        {
+          id: "gpu-box",
+          name: "GPU Box",
+          enabled: true,
+          host: "gpu.internal:2222",
+          username: "dev",
+          authMode: "password",
+          tools: "sandbox",
+          placement: "outside",
+          agents: [
+            {
+              id: "claude",
+              name: "Claude",
+              via: "executable",
+              version: "1.0.0",
+              agentPlacement: ["outside", "inside"],
+            },
+            {
+              id: "codex",
+              name: "Codex",
+              via: "executable",
+              version: "1.0.0",
+              agentPlacement: ["outside"],
+            },
+          ],
+        },
+      ],
+      getCardClientConfigPath: (id) => `/tmp/clients/${id}.json`,
+    });
+
+    expect(entries["ar-gpu-box-claude"]?.args).toEqual([
+      "connect",
+      "--host",
+      "gpu.internal:2222",
+      "--user",
+      "dev",
+      "--agent",
+      "claude",
+      "--tools",
+      "client",
+      "--placement",
+      "inside",
+    ]);
+    expect(entries["ar-gpu-box-codex"]?.args).toEqual([
+      "connect",
+      "--host",
+      "gpu.internal:2222",
+      "--user",
+      "dev",
+      "--agent",
+      "codex",
+      "--tools",
+      "client",
+      "--placement",
+      "outside",
+    ]);
   });
 });

@@ -13,6 +13,7 @@ export interface StoredAcpSessionRow {
   nativeSessionId: string | null;
   model: string | null;
   effort: string | null;
+  toolsLocation: string | null;
   status: string;
   createdAt: Date;
   updatedAt: Date;
@@ -30,6 +31,7 @@ export function createAcpSession(
     nativeSessionId?: string | null;
     model?: string | null;
     effort?: string | null;
+    toolsLocation?: string | null;
   },
 ): StoredAcpSessionRow {
   const now = new Date();
@@ -44,6 +46,7 @@ export function createAcpSession(
       nativeSessionId: input.nativeSessionId ?? null,
       model: input.model ?? null,
       effort: input.effort ?? null,
+      toolsLocation: input.toolsLocation ?? null,
       status: "active",
       createdAt: now,
       updatedAt: now,
@@ -60,6 +63,7 @@ export function createAcpSession(
     nativeSessionId: input.nativeSessionId ?? null,
     model: input.model ?? null,
     effort: input.effort ?? null,
+    toolsLocation: input.toolsLocation ?? null,
     status: "active",
     createdAt: now,
     updatedAt: now,
@@ -73,6 +77,7 @@ export function updateAcpSession(
     nativeSessionId?: string | null;
     model?: string | null;
     effort?: string | null;
+    toolsLocation?: string | null;
     title?: string | null;
     status?: string;
   },
@@ -82,6 +87,7 @@ export function updateAcpSession(
       ...(patch.nativeSessionId !== undefined ? { nativeSessionId: patch.nativeSessionId } : {}),
       ...(patch.model !== undefined ? { model: patch.model } : {}),
       ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+      ...(patch.toolsLocation !== undefined ? { toolsLocation: patch.toolsLocation } : {}),
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       updatedAt: new Date(),

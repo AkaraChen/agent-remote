@@ -23,6 +23,7 @@ import {
 } from "@botiverse/oar";
 import {
   DEFAULT_MODEL_CACHE_TTL_MS,
+  WORKSPACE_TOOLS_CONFIG_ID,
   buildSessionConfigOptions,
   clearModelCatalogCache,
   discoverRuntimeModels,
@@ -32,6 +33,8 @@ import {
   type AuthenticatedSshUser,
 } from "../src/acp/index.ts";
 import { acpSessions, openDatabase, user as userTable, type DatabaseContext } from "../src/db/index.ts";
+import { runEmbeddedMigrations } from "../src/db/migrate.ts";
+import { probeSandboxCapabilities } from "../src/sandbox/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -335,7 +338,16 @@ function createCatalogTestRuntime(params: {
   return defineRuntime(baseDef as Parameters<typeof defineRuntime>[0]);
 }
 
-async function connectAcpClient(runtime: Runtime, dbCtx: DatabaseContext, user: AuthenticatedSshUser, dataDir: string) {
+async function connectAcpClient(
+  runtime: Runtime,
+  dbCtx: DatabaseContext,
+  user: AuthenticatedSshUser,
+  dataDir: string,
+  extraOpts?: {
+    localMode?: { allowHome?: boolean };
+    tools?: "client" | "sandbox";
+  },
+) {
   const { serverChannel, clientReadable, clientWritable } = createInMemoryDuplexPair();
   const gateway = await serveAcpOverChannel({
     channel: serverChannel,
@@ -344,8 +356,9 @@ async function connectAcpClient(runtime: Runtime, dbCtx: DatabaseContext, user: 
     execCommand: {
       agentId: runtime.id,
       placement: "outside",
-      tools: "sandbox",
+      tools: extraOpts?.tools ?? "sandbox",
     },
+    ...(extraOpts?.localMode ? { localMode: extraOpts.localMode } : {}),
     dataDir,
     runtimes: [runtime],
   });
@@ -1007,6 +1020,147 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       await turnPromise;
     } finally {
       await connBusy.close();
+      dbCtx.close();
+    }
+  });
+
+  it("exposes workspace_tools configOption even when usableModels is empty, switches client <-> sandbox dynamically, and restores via session/load + migration 0004", async () => {
+    // 1. Unit check: buildSessionConfigOptions with empty models still returns workspace_tools when supported
+    const emptyWithTools = buildSessionConfigOptions({
+      usableModels: [],
+      toolsConfig: { supported: true, currentTools: "client" },
+    });
+    expect(emptyWithTools.configOptions).toHaveLength(1);
+    expect(emptyWithTools.configOptions![0]).toMatchObject({
+      type: "select",
+      id: WORKSPACE_TOOLS_CONFIG_ID,
+      name: "工作位置",
+      currentValue: "client",
+    });
+
+    const withModelsAndTools = buildSessionConfigOptions({
+      usableModels: sampleModels,
+      toolsConfig: { supported: true, currentTools: "sandbox" },
+    });
+    expect(withModelsAndTools.configOptions).toHaveLength(3);
+    expect(withModelsAndTools.configOptions![2]).toMatchObject({
+      id: WORKSPACE_TOOLS_CONFIG_ID,
+      currentValue: "sandbox",
+    });
+
+    // 2. Embedded migration 0004 is idempotent and adds tools_location column
+    const { dbCtx, user } = createTestDbAndUser();
+    expect(() => runEmbeddedMigrations(dbCtx.db)).not.toThrow();
+
+    if (!probeSandboxCapabilities().canEnforceNoneNetwork) {
+      dbCtx.close();
+      return;
+    }
+
+    const dataDir = createTempDir("acp-tools-switch-data-");
+    const workspaceDir = createTempDir("acp-tools-switch-ws-");
+    const recordedOpens: RecordedSessionOpen[] = [];
+    const runtime = createCatalogTestRuntime({
+      id: "catalog-tools-switch",
+      listModelsResult: { kind: "ok", models: sampleModels },
+      configureMode: "none",
+      recordedOpens,
+    });
+
+    const conn1 = await connectAcpClient(runtime, dbCtx, user, dataDir, {
+      localMode: {},
+      tools: "client",
+    });
+
+    let sessionId = "";
+    try {
+      const created = await conn1.clientConn.request("session/new", {
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+      sessionId = created.sessionId;
+      const toolsOpt = created.configOptions?.find(
+        (o) => o.id === WORKSPACE_TOOLS_CONFIG_ID,
+      );
+      expect(toolsOpt).toMatchObject({
+        type: "select",
+        id: WORKSPACE_TOOLS_CONFIG_ID,
+        name: "工作位置",
+        currentValue: "client",
+      });
+
+      // Turn 1 runs in client workspace
+      await conn1.clientConn.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "turn1-client" }],
+      });
+      expect(recordedOpens).toHaveLength(1);
+      expect(recordedOpens[0]!.options.cwd).toBe(workspaceDir);
+
+      // Switch workspace_tools -> sandbox
+      const switched = await conn1.clientConn.request("session/set_config_option", {
+        sessionId,
+        configId: WORKSPACE_TOOLS_CONFIG_ID,
+        value: "sandbox",
+      });
+      expect(
+        switched.configOptions.find((o) => o.id === WORKSPACE_TOOLS_CONFIG_ID),
+      ).toMatchObject({
+        currentValue: "sandbox",
+      });
+      // Old OAR session disposed on switch
+      expect(recordedOpens[0]!.disposed).toBe(true);
+
+      // Turn 2 runs in sandbox workspace without reusing old nativeSessionId
+      await conn1.clientConn.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "turn2-sandbox" }],
+      });
+      expect(recordedOpens).toHaveLength(2);
+      expect(recordedOpens[1]!.options.cwd).toBe(
+        path.resolve(dataDir, "local-workspaces", sessionId),
+      );
+      expect(recordedOpens[1]!.options.resume).toBeUndefined();
+
+      // DB row persisted toolsLocation = "sandbox"
+      const row = dbCtx.db.select().from(acpSessions).all().find((r) => r.id === sessionId);
+      expect(row?.toolsLocation).toBe("sandbox");
+    } finally {
+      await conn1.close();
+    }
+
+    // Reconnect and session/load -> restores toolsLocation = "sandbox"
+    const conn2 = await connectAcpClient(runtime, dbCtx, user, dataDir, {
+      localMode: {},
+      tools: "client",
+    });
+    try {
+      const loaded = await conn2.clientConn.request("session/load", {
+        sessionId,
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+      expect(
+        loaded.configOptions?.find((o) => o.id === WORKSPACE_TOOLS_CONFIG_ID),
+      ).toMatchObject({
+        currentValue: "sandbox",
+      });
+
+      // Switch back to client
+      const backToClient = await conn2.clientConn.request("session/set_config_option", {
+        sessionId,
+        configId: WORKSPACE_TOOLS_CONFIG_ID,
+        value: "client",
+      });
+      expect(
+        backToClient.configOptions.find((o) => o.id === WORKSPACE_TOOLS_CONFIG_ID),
+      ).toMatchObject({
+        currentValue: "client",
+      });
+      const rowAfter = dbCtx.db.select().from(acpSessions).all().find((r) => r.id === sessionId);
+      expect(rowAfter?.toolsLocation).toBe("client");
+    } finally {
+      await conn2.close();
       dbCtx.close();
     }
   });
