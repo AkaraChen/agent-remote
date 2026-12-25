@@ -413,15 +413,13 @@ function RemoteServerEditor({
       }
       if (parsed.name) {
         setName(parsed.name);
-      } else if (!name.trim() && !parsed.dshRemoteDeviceId) {
-        setName(parsed.host);
       }
       setFingerprint(parsed.fingerprint ?? "");
       setPasteNotice(t.remote.modal.pasteApplied);
       setError(null);
       return true;
     },
-    [editingRemote, name, t.remote.modal.pasteApplied, t.remote.modal.remoteLinkRequired],
+    [editingRemote, t.remote.modal.pasteApplied, t.remote.modal.remoteLinkRequired],
   );
 
   const handlePasteShareLink = async () => {
@@ -563,7 +561,7 @@ function RemoteServerEditor({
   );
 
   const nameField = (
-    <div style={styles.field}>
+    <div className="ar-connection-field">
       <label style={styles.label} htmlFor="ar-remote-name">
         {t.remote.modal.alias}
       </label>
@@ -572,7 +570,6 @@ function RemoteServerEditor({
         data-testid="remote-input-name"
         value={name}
         onChange={(e) => setName(e.target.value)}
-        placeholder="prod-gpu"
       />
     </div>
   );
@@ -676,7 +673,7 @@ function RemoteServerEditor({
             )}
 
             <div className="ar-host-alias">
-              <div style={styles.field}>
+              <div className="ar-connection-field">
                 <div style={styles.rowBetween}>
                   <label style={styles.label} htmlFor="ar-remote-dsh-device">
                     {editingRemote ? t.remote.modal.deviceHost : t.remote.modal.dshDevice}
@@ -728,7 +725,7 @@ function RemoteServerEditor({
           </div>
         ) : (
           <div className="ar-host-alias">
-            <div style={styles.field}>
+            <div className="ar-connection-field">
               <div style={styles.rowBetween}>
                 <label style={styles.label} htmlFor="ar-remote-host">
                   {t.remote.modal.host}
@@ -770,7 +767,7 @@ function RemoteServerEditor({
             </div>
 
             {nameField}
-            <div style={styles.field}>
+            <div className="ar-connection-field">
               <label style={styles.label} htmlFor="ar-remote-user">
                 {t.remote.modal.username}
               </label>
@@ -784,7 +781,7 @@ function RemoteServerEditor({
               />
             </div>
             {authMode === "password" ? (
-              <div style={styles.field}>
+              <div className="ar-connection-field">
                 <div style={styles.rowBetween}>
                   <label style={styles.label} htmlFor="ar-remote-password">
                     {t.remote.modal.password}
@@ -809,7 +806,7 @@ function RemoteServerEditor({
                 />
               </div>
             ) : (
-              <div style={styles.field}>
+              <div className="ar-connection-field">
                 <div style={styles.rowBetween}>
                   <label style={styles.label} htmlFor="ar-remote-identity">
                     {t.remote.modal.identityPath}
@@ -1940,7 +1937,15 @@ export function AgentRemoteSettingsPage({
           grid-template-columns: repeat(auto-fit, minmax(min(100%, max(220px, 45%)), 1fr));
           gap: 12px;
         }
-        .ar-host-alias > * { min-width: 0; align-self: end; }
+        .ar-connection-field {
+          display: grid;
+          grid-row: span 2;
+          grid-template-rows: subgrid;
+          row-gap: 4px;
+          min-width: 0;
+        }
+        .ar-connection-field > :first-child { align-self: center; }
+        .ar-connection-field > :last-child { min-width: 0; }
         .ar-host-alias input { box-sizing: border-box; width: 100%; min-width: 0; }
         .ar-settings-list .ar-inline-editor input { box-sizing: border-box; min-width: 0; max-width: 100%; }
         .ar-settings-features {
@@ -1975,6 +1980,13 @@ export function AgentRemoteSettingsPage({
           border: 0.5px solid var(--dsw-alias-border-l4);
           border-radius: var(--dsw-radius-md);
           background: var(--dsw-alias-bg-layer-1);
+          /* Match DSH ModelsSection .selectInput. */
+          appearance: none;
+          padding-right: 32px;
+          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2381858C' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+          background-repeat: no-repeat;
+          background-position: right 12px center;
+          background-size: 12px 12px;
           color: var(--dsw-alias-label-primary);
           font: inherit;
           font-size: 14px;
