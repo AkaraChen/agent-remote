@@ -1061,8 +1061,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         },
       };
 
+      const openedBundles: string[] = [];
       const applyCleanup = await loadedModule!.apply({
         get(name: string) {
+          if (name === "pluginNavigation") return { openBundle: (name: string) => openedBundles.push(name) };
           if (name === "remote.agentRemote") return remoteNamespaceService;
           if (name === "sidebarRight") {
             return {
@@ -1217,6 +1219,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       // Sharing and remote connections have separate, localized headings.
       const local = container!.querySelector('[data-testid="local-sharing-section"]')!;
       const remote = container!.querySelector('[data-testid="remote-servers-section"]')!;
+      const settingsLink = local.querySelector<HTMLButtonElement>('[data-testid="open-remote-settings"]')!;
+      settingsLink.click();
+      expect(openedBundles).toEqual(["ds-harness-remote"]);
+      expect(local.querySelector(".ar-inline-editor")).toBeNull();
       expect(local.querySelector("h2")?.textContent).toBe("本地共享");
       expect(remote.querySelector("h2")?.textContent).toBe("远程接入");
       expect(local.querySelector('[data-testid="add-remote-server-btn"]')).toBeNull();
@@ -1471,22 +1477,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         container!.querySelector('[data-testid="local-initial-password-box"]'),
       ).toBeNull();
 
-      const refreshLocalAgentsBtn = container!.querySelector(
-        '[data-testid="local-refresh-agents-btn"]',
-      ) as HTMLButtonElement;
-      expect(refreshLocalAgentsBtn).toBeTruthy();
-      await act(async () => {
-        refreshLocalAgentsBtn.click();
-      });
-      expect(calls).toContain("probeLocalAgents");
+      expect(sshRow.nextElementSibling?.querySelector("h3")).toBeNull();
+      expect(local.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeNull();
 
       await act(async () => {
         container!.querySelector<HTMLButtonElement>('[data-testid="local-remote-settings-btn"]')!.click();
       });
       expect(container!.querySelector('[data-testid="local-ip-select"]')).toBeNull();
       expect(sshRow.nextElementSibling).toBe(localRemoteRow);
+      expect(localRemoteRow.nextElementSibling?.querySelector("h3")).toBeNull();
       expect(localRemoteRow.nextElementSibling?.querySelector('[data-testid="dsh-remote-host-bar"]')).toBeTruthy();
-      expect(container!.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
       expect(container!.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="dsh-remote-allow-port-btn"]')).toBeNull();
 
@@ -1731,7 +1732,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="remote-device-id"]')?.textContent).toBe("dev-p2p-1");
 
       expect(container!.querySelector('[data-testid="remote-input-dsh-web-port"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share");
+      const remoteHelp = container!.querySelector('[data-testid="stream-auth-help"]')?.textContent;
+      expect(remoteHelp).toContain("Share Local Agents");
+      expect(remoteHelp).toContain("Third-party plugin access");
+      expect(remoteHelp).toContain("dsh-agent-share");
+      expect(remoteHelp).toContain("sshDevice");
 
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
@@ -1787,7 +1792,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await act(async () => { local.querySelector<HTMLButtonElement>('[data-testid="local-remote-settings-btn"]')!.click(); });
       expect(local.querySelector('[data-testid="dsh-remote-host-bar"]')).toBeTruthy();
       expect(local.querySelector("#ar-local-ssh-port")).toBeNull();
-      expect(local.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeTruthy();
+      expect(local.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
+
+      expect(local.querySelector('[data-testid^="member-copy-uri-"]')).toBeNull();
 
       // 9. Input Sandbox Pill (`conversation.input.left`) & Right Sidebar Sandbox Panel (`sidebar.right.pane.tab`)
       const SandboxPillSlot = activeSlots.get("conversation.input.left")!.component;

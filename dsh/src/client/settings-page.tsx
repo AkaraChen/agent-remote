@@ -13,7 +13,6 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import {
   buildDirectShareUri,
-  buildP2pShareUri,
   isAgentRemoteShareUri,
   parseAgentRemoteShareUri,
 } from "../shared/share-uri.ts";
@@ -44,6 +43,7 @@ import {
 } from "./sandbox-bus.ts";
 
 export interface AgentRemoteSettingsPageProps {
+  onOpenRemoteSettings?: () => void;
   api: AgentRemoteRpcApi;
   locale?: string;
 }
@@ -304,7 +304,8 @@ function GroupSummary({ title, children, nested = false }: {
   );
 }
 
-function InlineEditor({ title, actions, children, footer, onClose }: {
+function InlineEditor({ title, hideTitle, actions, children, footer, onClose }: {
+  hideTitle?: boolean;
   title: string;
   actions?: React.ReactNode;
   children: React.ReactNode;
@@ -334,10 +335,12 @@ function InlineEditor({ title, actions, children, footer, onClose }: {
   }, [onClose]);
   return (
     <section ref={panel} tabIndex={-1} aria-label={title} className="ar-inline-editor">
-      <div style={styles.rowBetween}>
-        <h3 style={styles.itemTitle}>{title}</h3>
-        {actions}
-      </div>
+      {(!hideTitle || actions) && (
+        <div style={styles.rowBetween}>
+          {!hideTitle && <h3 style={styles.itemTitle}>{title}</h3>}
+          {actions}
+        </div>
+      )}
       {children}
       {footer}
     </section>
@@ -949,11 +952,9 @@ function resolveShareTarget(
   networkInterfaces: NetworkInterfaceOption[],
   selection: string,
   baseIp: string,
-  deviceId?: string,
 ): string {
-  if (selection === "stream" && deviceId) return "stream";
   if (baseIp !== "0.0.0.0") return baseIp;
-  if (selection && selection !== "stream") return selection;
+  if (selection) return selection;
   const candidates = networkInterfaces.filter((i) => i.kind !== "any");
   return (
     candidates.find((i) => i.kind === "tailscale")?.address ??
@@ -973,7 +974,6 @@ function LocalServerEditor({
   onSuggestPorts,
   onClose,
   onSave,
-  onRefreshAgents,
 }: {
   mode: "edit" | "first-enable";
   snapshot: PluginStateSnapshot;
@@ -984,7 +984,6 @@ function LocalServerEditor({
   onSuggestPorts: (input: SuggestLocalPortsInput) => Promise<SuggestedLocalPorts>;
   onClose: () => void;
   onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
-  onRefreshAgents: () => Promise<boolean>;
 }) {
   const localCfg = snapshot.settings.localServer;
   const localServer = snapshot.localServer;
@@ -1109,6 +1108,7 @@ function LocalServerEditor({
 
   return (
     <InlineEditor
+      hideTitle={mode === "edit"}
       onClose={onClose}
       title={
         mode === "first-enable"
@@ -1151,9 +1151,27 @@ function LocalServerEditor({
         }}
       >
         <div style={styles.field}>
-          <label style={styles.label} htmlFor="ar-local-ip-select">
-            {t.local.baseIp}
-          </label>
+          <div style={styles.rowBetween}>
+            <label style={styles.label} htmlFor="ar-local-ip-select">
+              {t.local.baseIp}
+            </label>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="local-auto-ports-btn"
+              disabled={busy || scanningPorts || !IPV4_RE.test(trimmedBaseIp)}
+              onClick={() =>
+                void runSuggestPorts(
+                  trimmedBaseIp,
+                  parseStrictPort(sshPortDraft) ?? 2222,
+                  parseStrictPort(webPortDraft) ?? 3000,
+                )
+              }
+            >
+              {scanningPorts ? t.local.scanningPorts : t.local.autoAssignPorts}
+            </Button>
+          </div>
           <select
             id="ar-local-ip-select"
             data-testid="local-ip-select"
@@ -1234,38 +1252,18 @@ function LocalServerEditor({
           </div>
         </div>
 
-        <div style={styles.rowBetween}>
-          <div>
-            {validationError ? (
-              <span
-                style={styles.errorText}
-                data-testid="local-modal-validation-error"
-              >
-                {validationError}
-              </span>
-            ) : autoPortHint ? (
-              <span style={styles.muted} data-testid="local-ports-auto-hint">
-                {autoPortHint}
-              </span>
-            ) : null}
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="local-auto-ports-btn"
-            disabled={busy || scanningPorts || !IPV4_RE.test(trimmedBaseIp)}
-            onClick={() =>
-              void runSuggestPorts(
-                trimmedBaseIp,
-                parseStrictPort(sshPortDraft) ?? 2222,
-                parseStrictPort(webPortDraft) ?? 3000,
-              )
-            }
+        {validationError ? (
+          <span
+            style={styles.errorText}
+            data-testid="local-modal-validation-error"
           >
-            {scanningPorts ? t.local.scanningPorts : t.local.autoAssignPorts}
-          </Button>
-        </div>
+            {validationError}
+          </span>
+        ) : autoPortHint ? (
+          <span style={styles.muted} data-testid="local-ports-auto-hint">
+            {autoPortHint}
+          </span>
+        ) : null}
         {localCfg.enabled &&
           localServer.status === "running" &&
           localCfg.baseIp === "0.0.0.0" && (
@@ -1289,19 +1287,6 @@ function LocalServerEditor({
               </select>
             </div>
           )}
-
-        <div style={styles.flatDividerRow}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="local-refresh-agents-btn"
-            disabled={busy}
-            onClick={() => void onRefreshAgents()}
-          >
-            {t.local.refreshAgents}
-          </Button>
-        </div>
       </form>
     </InlineEditor>
   );
@@ -1491,6 +1476,7 @@ type RowKey = "local" | "runtime" | "sandbox" | `remote:${string}`;
 type RowAction = "probe" | "toggle" | "save" | "delete";
 
 export function AgentRemoteSettingsPage({
+  onOpenRemoteSettings,
   api,
   locale,
 }: AgentRemoteSettingsPageProps): React.ReactElement {
@@ -1711,8 +1697,7 @@ export function AgentRemoteSettingsPage({
 
   const networkInterfaces = resolveNetworkInterfaces(snapshot.networkInterfaces);
   const effectiveShareTarget = resolveShareTarget(
-    networkInterfaces, localCfg.enabled ? shareTarget : "stream", localCfg.baseIp,
-    localCfg.remoteEnabled && snapshot.dshRemoteHost.registered ? snapshot.dshRemoteHost.deviceId : undefined,
+    networkInterfaces, shareTarget, localCfg.baseIp,
   );
 
   const remoteEditor = editor?.kind === "remote" && (
@@ -1737,12 +1722,6 @@ export function AgentRemoteSettingsPage({
       ...(member.shareSecret ? { password: member.shareSecret } : {}),
       fingerprint: localServer.sshFingerprint,
     };
-    if (effectiveShareTarget === "stream" && snapshot.dshRemoteHost.deviceId) {
-      return buildP2pShareUri({
-        ...shared,
-        deviceId: snapshot.dshRemoteHost.deviceId,
-      });
-    }
     return buildDirectShareUri({
       ...shared,
       host: effectiveShareTarget,
@@ -1768,6 +1747,30 @@ export function AgentRemoteSettingsPage({
     <div className="ar-settings" style={styles.root} data-testid="agent-remote-settings">
       <style>{`
         .ar-settings { container-type: inline-size; }
+        .ar-sharing-row {
+          display: grid;
+          grid-template-columns: 13em minmax(0, 1fr) auto;
+          align-items: center;
+          gap: 4px 12px;
+        }
+        .ar-sharing-row + .ar-sharing-row, .ar-inline-editor + .ar-sharing-row {
+          border-top: 0.5px solid var(--dsw-alias-border-l2);
+          padding-top: 10px;
+        }
+        .ar-sharing-detail { overflow-wrap: anywhere; }
+        .ar-sharing-link {
+          background: none;
+          border: 0;
+          padding: 0;
+          cursor: pointer;
+          font: inherit;
+        }
+        .ar-sharing-link:hover { text-decoration: underline; }
+        @container (max-width: 520px) {
+          .ar-sharing-row { grid-template-columns: minmax(0, 1fr) auto; }
+          .ar-sharing-detail { grid-column: 1 / -1; }
+          .ar-sharing-actions { grid-area: 1 / 2; }
+        }
         .ar-inline-editor {
           display: flex;
           flex-direction: column;
@@ -1900,42 +1903,46 @@ export function AgentRemoteSettingsPage({
         <GroupSummary title={t.local.gatewayTitle} />
         <div className="ar-settings-list">
           <div data-testid="local-server-row" aria-busy={localBusy} style={styles.flatRow}>
-            <div data-testid="local-ssh-row" style={styles.rowBetween}>
-              <div style={{ ...styles.row, flex: "1 1 0", minWidth: 0 }}>
+            <div data-testid="local-ssh-row" className="ar-sharing-row">
+              <div style={styles.row}>
                 {t.remote.modal.transportDirect}
+                <StateDot state={localCfg.enabled ? getLocalStatusDot(localServer.status) : "idle"} />
+              </div>
+              <div className="ar-sharing-detail">
                 {localCfg.enabled && (
                   <span style={styles.monoAddress} data-testid="local-address-summary">
                     {localCfg.baseIp}:{localCfg.sshPort}
                   </span>
                 )}
-                <StateDot state={localCfg.enabled ? getLocalStatusDot(localServer.status) : "idle"} />
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="local-settings-btn"
-                disabled={localBusy}
-                aria-label={`${t.remote.edit} ${t.remote.modal.transportDirect}`}
-                aria-expanded={editor?.kind === "local"}
-                onClick={() => setEditor(editor?.kind === "local" ? null : { kind: "local", mode: "edit" })}
-              >
-                {t.remote.edit}
-              </Button>
-              <span data-testid="local-enabled-switch">
-                <Switch
-                  checked={localCfg.enabled}
+              <div className="ar-sharing-actions" style={styles.row}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-settings-btn"
                   disabled={localBusy}
-                  label={t.remote.modal.transportDirect}
-                  onChange={(next) => {
-                    if (next && !localCfg.configured) {
-                      setEditor({ kind: "local", mode: "first-enable" });
-                      return;
-                    }
-                    void runRowAction("local", "toggle", () => api.updateLocalServer({ enabled: next }));
-                  }}
-                />
-              </span>
+                  aria-label={`${t.remote.edit} ${t.remote.modal.transportDirect}`}
+                  aria-expanded={editor?.kind === "local"}
+                  onClick={() => setEditor(editor?.kind === "local" ? null : { kind: "local", mode: "edit" })}
+                >
+                  {t.remote.edit}
+                </Button>
+                <span data-testid="local-enabled-switch">
+                  <Switch
+                    checked={localCfg.enabled}
+                    disabled={localBusy}
+                    label={t.remote.modal.transportDirect}
+                    onChange={(next) => {
+                      if (next && !localCfg.configured) {
+                        setEditor({ kind: "local", mode: "first-enable" });
+                        return;
+                      }
+                      void runRowAction("local", "toggle", () => api.updateLocalServer({ enabled: next }));
+                    }}
+                  />
+                </span>
+              </div>
             </div>
             {editor?.kind === "local" && (
               <LocalServerEditor
@@ -1949,43 +1956,57 @@ export function AgentRemoteSettingsPage({
                 onSuggestPorts={(input) => api.suggestLocalPorts(input)}
                 onClose={() => setEditor(current => current === editor ? null : current)}
                 onSave={(patch) => runRowAction("local", "save", () => api.updateLocalServer(patch))}
-                onRefreshAgents={() => runRowAction("local", "probe", () => api.probeLocalAgents())}
               />
             )}
-            <div data-testid="local-remote-row" style={styles.rowBetween}>
-              <div style={{ ...styles.row, flex: "1 1 0", minWidth: 0 }}>
+            <div data-testid="local-remote-row" className="ar-sharing-row">
+              <div style={styles.row}>
                 {t.remote.modal.transportP2p}
-                {!snapshot.dshRemoteHost.registered && (
-                  <span style={styles.muted}>{t.local.remoteUnavailable}</span>
-                )}
                 <StateDot state={localCfg.remoteEnabled && snapshot.dshRemoteHost.registered
                   ? getLocalStatusDot(localServer.status) : "idle"} />
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="local-remote-settings-btn"
-                disabled={localBusy}
-                aria-label={`${t.remote.edit} ${t.remote.modal.transportP2p}`}
-                aria-expanded={editor?.kind === "local-remote"}
-                onClick={() => setEditor(editor?.kind === "local-remote" ? null : { kind: "local-remote" })}
-              >
-                {t.remote.edit}
-              </Button>
-              <span data-testid="local-remote-enabled-switch">
-                <Switch
-                  checked={Boolean(localCfg.remoteEnabled)}
-                  disabled={localBusy || (!localCfg.remoteEnabled && !snapshot.dshRemoteHost.registered)}
-                  label={t.remote.modal.transportP2p}
-                  onChange={(next) => {
-                    void runRowAction("local", "toggle", () => api.updateLocalServer({ remoteEnabled: next }));
-                  }}
-                />
-              </span>
+              <div className="ar-sharing-detail">
+                {onOpenRemoteSettings && snapshot.dshRemoteHost.installed ? (
+                  <button
+                    type="button"
+                    className="ar-sharing-link"
+                    style={styles.link}
+                    data-testid="open-remote-settings"
+                    onClick={onOpenRemoteSettings}
+                  >
+                    {t.local.openRemoteSettings}
+                  </button>
+                ) : (
+                  <span style={styles.muted}>{t.local.remoteUnavailable}</span>
+                )}
+              </div>
+              <div className="ar-sharing-actions" style={styles.row}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-remote-settings-btn"
+                  disabled={localBusy}
+                  aria-label={`${t.remote.edit} ${t.remote.modal.transportP2p}`}
+                  aria-expanded={editor?.kind === "local-remote"}
+                  onClick={() => setEditor(editor?.kind === "local-remote" ? null : { kind: "local-remote" })}
+                >
+                  {t.remote.edit}
+                </Button>
+                <span data-testid="local-remote-enabled-switch">
+                  <Switch
+                    checked={Boolean(localCfg.remoteEnabled)}
+                    disabled={localBusy || (!localCfg.remoteEnabled && !snapshot.dshRemoteHost.registered)}
+                    label={t.remote.modal.transportP2p}
+                    onChange={(next) => {
+                      void runRowAction("local", "toggle", () => api.updateLocalServer({ remoteEnabled: next }));
+                    }}
+                  />
+                </span>
+              </div>
             </div>
             {editor?.kind === "local-remote" && (
               <InlineEditor
+                hideTitle
                 title={t.remote.modal.transportP2p}
                 onClose={() => setEditor(null)}
                 footer={<Button type="button" variant="outline" size="sm" onClick={() => setEditor(null)}>{t.remote.modal.close}</Button>}
@@ -1997,36 +2018,11 @@ export function AgentRemoteSettingsPage({
                   </div>
                 )}
                 <div style={styles.section} data-testid="dsh-remote-host-bar">
-                  <div style={styles.rowBetween}>
-                    <span style={{ ...styles.muted, flex: "1 1 240px" }} data-testid="stream-host-instructions">
-                      {snapshot.dshRemoteHost.registered
-                        ? t.remote.modal.streamAuth
-                        : t.remote.modal.dshClientUnavailable}
-                    </span>
-                    {localCfg.remoteEnabled && localServer.status === "running" && snapshot.dshRemoteHost.registered &&
-                      snapshot.dshRemoteHost.deviceId && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          icon={<IconCopyOutlineRegular size={13} />}
-                          data-testid="copy-p2p-share-link-btn"
-                          onClick={() =>
-                            copyText(
-                              "p2p-share-uri",
-                              buildP2pShareUri({
-                                deviceId: snapshot.dshRemoteHost.deviceId!,
-                                fingerprint: localServer.sshFingerprint,
-                              }),
-                            )
-                          }
-                        >
-                          {copiedKey === "p2p-share-uri"
-                            ? t.local.shareLinkCopied
-                            : t.local.copyShareLink}
-                        </Button>
-                      )}
-                  </div>
+                  <span style={styles.muted} data-testid="stream-host-instructions">
+                    {snapshot.dshRemoteHost.registered
+                      ? t.remote.modal.localStreamAuth
+                      : t.remote.modal.dshClientUnavailable}
+                  </span>
                 </div>
               </InlineEditor>
             )}
@@ -2097,13 +2093,12 @@ export function AgentRemoteSettingsPage({
                           <StateDot state={member.banned ? "idle" : "done"} />
                         </div>
                         <div style={{ ...styles.row, marginInlineStart: "auto" }}>
-                          {member.isDevice ? null : member.shareSecret ? (
+                          {member.isDevice || !localCfg.enabled ? null : member.shareSecret ? (
                             <Button
                               type="button"
                               variant="ghost"
                               size="sm"
                               icon={<IconCopyOutlineRegular size={13} />}
-                              disabled={!localCfg.enabled && effectiveShareTarget !== "stream"}
                               data-testid={`member-copy-uri-${member.id}`}
                               onClick={() =>
                                 copyText(copyKey, computeMemberShareUri(member))

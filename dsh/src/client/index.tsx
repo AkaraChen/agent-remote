@@ -601,7 +601,11 @@ export async function apply(
       );
     }
 
+    const navigation = ctx.get?.("pluginNavigation") as { openBundle?(name: string): void } | undefined;
     return React.createElement(AgentRemoteSettingsPage, {
+      onOpenRemoteSettings: navigation?.openBundle
+        ? () => navigation.openBundle?.("ds-harness-remote")
+        : undefined,
       api,
       locale: activeLocale,
     });

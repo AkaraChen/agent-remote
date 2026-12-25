@@ -34,6 +34,7 @@
     "modalTitle": "SSH 直连设置",
     "enableModalTitle": "开启 SSH 直连",
     "enableConfirm": "开启",
+    "openRemoteSettings": "DS Harness Remote 插件设置",
     "remoteUnavailable": "暂不可用",
     "featuresTitle": "本机功能",
     "gatewayTitle": "本地共享",
@@ -56,9 +57,7 @@
     "validationPortsEqual": "SSH 端口与 Web 端口不能相同",
     "editPorts": "修改",
     "applyPorts": "保存",
-    "copyShareLink": "复制连接串",
     "shareTarget": "分享地址",
-    "shareLinkCopied": "已复制",
     "exposeLocalRuntime": "本机 Agent",
     "exposeRuntimeTitle": "本机子 Agent",
     "exposeRuntimeDescription": "允许 DSH 调用本机 Agent 执行子任务。",
@@ -69,7 +68,6 @@
     "initialPasswordLabel": "初始密码",
     "copyPassword": "复制",
     "noAgents": "未检测到本机 Agent",
-    "refreshAgents": "刷新",
     "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "已停止",
@@ -130,7 +128,8 @@
       "placementInside": "沙盒",
       "cancel": "取消",
       "save": "保存",
-      "streamAuth": "在共享端的「第三方插件授权」中允许 dsh-agent-share，受信设备即可免密连接。",
+      "localStreamAuth": "在本机的 DS Harness Remote 插件设置中，打开「第三方插件授权」，允许 dsh-agent-share 的 sshDevice 流。",
+      "streamAuth": "请在所选设备的「本地共享」中开启 DS Harness Remote，再到该设备的 DS Harness Remote 插件设置 → 第三方插件授权，允许 dsh-agent-share 的 sshDevice 流。",
       "migrate": "请更新两端的 Remote 和 agent-remote，授权 dsh-agent-share 后重新保存以移除旧端口。"
     }
   },

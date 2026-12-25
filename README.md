@@ -44,7 +44,7 @@ dsh plugin --profile web add dsh-agent-share
 dsh plugin --profile web add github:AkaraChen/agent-share
 ```
 
-> 本机共享、SSH 和 Remote 流无需额外依赖；如需在主会话模型选择器里直接使用远端 Agent，以及查看 `@zaimokuza/dsh-acp-adapter` 版本兼容性与本地 `.tgz` 安装方式，请见 [dsh-agent-share 插件文档](dsh/README.md)。
+> [DSH 插件使用指南](dsh/README.md)介绍连接方式和主会话所需的 ACP 适配器。[技术白皮书](docs/whitepaper/README.md)介绍模型推理、Agent 运行和任务执行如何分布在不同机器上。
 
 ## 快速开始
 
@@ -55,12 +55,12 @@ dsh plugin --profile web add github:AkaraChen/agent-share
    - **直连 / Tailscale**：首次开启会弹窗确认监听网卡（Tailscale 置顶、局域网/公网次之、`localhost` 置底）并自动扫描空闲端口。
    - **免公网穿透（推荐）**：若两端都装了支持 PluginStream 的 `ds-harness-remote`，网关只绑定 `127.0.0.1` 即可；在本机 Remote 设置的 **第三方插件授权** 中勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**，无需开放任何端口。
 3. 插件会校验本机运行时并探测已安装的 Agent。
-4. 从 **共享成员** 复制专属连接串，通过安全渠道发给对方。直连的成员连接串可能包含密码，请勿公开分享。
+4. SSH 直连时，从 **共享成员** 复制专属连接串，通过安全渠道发给对方。连接串可能包含密码，请勿公开分享。使用 DS Harness Remote 时，让对方选择已配对设备。
 
 ### 场景二：使用朋友分享给你的 Agent
 
 1. 打开 **设置 → 插件 → DSH Agent Share**，在 **远程接入** 区域点击 **添加连接**。
-2. 粘贴朋友发来的 `agent-remote://...` 连接串，DS Harness Remote 使用已授权设备身份免密连接，直连需要账号和密码（或 SSH 私钥）。保存并探测，核对 SSH 主机指纹即可。
+2. SSH 直连可粘贴朋友发来的 `agent-remote://...` 连接串，或填写账号和密码（或 SSH 私钥）。使用 DS Harness Remote 时，选择已配对并获授权的设备即可免密连接。保存并探测，核对 SSH 主机指纹即可。
 3. **可选**，如需在主会话中使用共享 Agent，请先安装[兼容的 ACP 适配器](dsh/README.md)。回到自己的本地项目新建会话，直接在右下角 **模型选择器** 中切换到朋友共享的 Agent、挑选模型并调节思考强度。
 4. 聊天时，文件读写和命令执行固定在当前 DSH 会话的本机工作区。
 
@@ -73,7 +73,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 - **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → DSH Agent Share** 中分别管理「本地共享」和「远程接入」，不用跳出 DSH。
 - **一键复制连接串，粘贴即连**：本机开启共享时自动识别 **Tailscale（置顶）/ 局域网 / 公网** 网卡并扫描空闲端口，点击 **复制连接串**（`agent-remote://...`）发给朋友，朋友粘贴即可接入。
 - **无公网 IP 也能共享（联动 `ds-harness-remote`）**：支持通过 `ds-harness-remote` 的 PluginStream 加密流穿透直连或中继，号主无需公网 IP、无需开放 Web 或 SSH 端口，在 Remote 设置里勾选精确授权即可。
-- **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，每次写文件和执行命令都在本地可控审批。
+- **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，文件修改和命令执行遵循当前 DSH 会话的权限设置。
 - **模型与思考强度完整透传**：通过标准 ACP 协议透传远端 Agent 的真实模型列表与 Thinking Effort 档位，切换如本地模型一样顺滑。
 - **会话分叉**。在当前会话末尾创建独立分支。支持原生分叉时优先使用原生历史，否则新会话标题带有 `[文本分叉]`。文本分叉首次续聊时会将最近最多 100 条、合计约 24,000 字符的用户和助手文本发给模型，额外占用上下文，不带入思考记录、工具调用、附件或审批状态。分叉不会复制工作区文件。
 - **按平台安装运行时**：npm 自动选择匹配的原生包，离线插件包内置对应平台的二进制。首次使用时自动校验 SHA-256。Git 源码安装仍可从 GitHub Releases 下载或指定本地路径。
@@ -91,14 +91,14 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 ## 工作方式
 
 ```text
-朋友的 DSH（代码留在朋友本机）
+朋友的 DSH（项目工作区和工具链）
   ↔ SSH 直连 / Tailscale / ds-harness-remote 加密流
 号主的 DSH（dsh-agent-share + agent-remote 单二进制）
   ↔ 号主本机已登录的 Claude Code / Codex / Antigravity / Grok / Kimi / Qwen / Pi …
 ```
 
 - **凭证不出号主本机**：订阅态与静态 API Key 永远留在号主设备上，朋友只能调用 Agent 能力，拿不到任何 Token、Cookie 或登录态。
-- **不想碰本地文件也能跑**：默认直接操作朋友本机仓库（写文件和执行命令先确认）；临时测试或跑陌生代码时，可随时切到隔离沙盒，借得放心、用得无感。
+- **工作区与数据**：共享 Agent 在当前 DSH 工作区读写文件和执行命令。源码片段和命令输出可能传给共享端及模型服务。会话沙盒仅用于 DSH 内置模型。
 
 ## 独立服务端与 Web 面板（可选）
 

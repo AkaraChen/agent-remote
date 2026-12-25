@@ -34,6 +34,7 @@
     "modalTitle": "Direct SSH settings",
     "enableModalTitle": "Enable direct SSH",
     "enableConfirm": "Enable",
+    "openRemoteSettings": "Open Remote settings",
     "remoteUnavailable": "Unavailable",
     "featuresTitle": "Local Features",
     "gatewayTitle": "Share Local Agents",
@@ -56,9 +57,7 @@
     "validationPortsEqual": "SSH port and Web port cannot be the same",
     "editPorts": "Edit",
     "applyPorts": "Save",
-    "copyShareLink": "Copy Share Link",
     "shareTarget": "Share Host",
-    "shareLinkCopied": "Copied",
     "exposeLocalRuntime": "Local Agents",
     "exposeRuntimeTitle": "Local subagents",
     "exposeRuntimeDescription": "Let DSH delegate tasks to local agents.",
@@ -69,7 +68,6 @@
     "initialPasswordLabel": "Initial password",
     "copyPassword": "Copy",
     "noAgents": "No local agents detected",
-    "refreshAgents": "Refresh",
     "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "Stopped",
@@ -130,7 +128,8 @@
       "placementInside": "Sandbox",
       "cancel": "Cancel",
       "save": "Save",
-      "streamAuth": "On the sharing device, allow dsh-agent-share under Third-party plugin permissions. Trusted devices can then connect without a password.",
+      "localStreamAuth": "On this device, open DS Harness Remote settings → Third-party plugin access and allow the sshDevice stream for dsh-agent-share.",
+      "streamAuth": "On the selected device, enable DS Harness Remote under Share Local Agents. Then open DS Harness Remote settings → Third-party plugin access on that device and allow the sshDevice stream for dsh-agent-share.",
       "migrate": "Update Remote and agent-remote on both devices, authorize dsh-agent-share, then save again to remove the old port."
     }
   },

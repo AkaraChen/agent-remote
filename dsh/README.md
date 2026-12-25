@@ -1,36 +1,32 @@
 # DSH Agent Share
 
-基于会话沙箱共享 DSH、Codex、Claude Code、Pi 等本地 Agent，也可通过 **SSH 直连** 或 **DS Harness Remote**（`ds-harness-remote`）连接并使用远程 Agent。
+共享本机的 Codex、Claude Code 等 Agent，或在自己的项目里使用远程 Agent。文件读写和命令执行都在当前 DSH 工作区完成。
 
-## 依赖
+[Agent Share 技术白皮书](https://github.com/AkaraChen/agent-share/blob/main/docs/whitepaper/README.md)
 
-- DeepSeek Harness 0.3.0-rc.1 或更高版本。
-- **通过 DS Harness Remote 连接**时，请在两端安装最新版 `ds-harness-remote` 并配对设备。SSH 直连无需安装。
-- **在主会话中选择共享 Agent** 时，需安装与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`。仅共享本机或连接服务器时可跳过。
-
-## 安装
-
-在 DSH 的 **插件管理** 中搜索并安装 `dsh-agent-share`。重启 DSH 后，打开 **设置 → 插件 → DSH Agent Share**。
+在 DSH **插件管理** 中安装 `dsh-agent-share`，重载后打开 **设置 → 插件 → DSH Agent Share**。
 
 ## 本地共享
 
-1. 在 **本地共享** 中分别开启 **SSH 直连** 或 **DS Harness Remote**，也可以同时开启。
-2. 点击对应行的 **编辑**，在该行下方查看或修改设置。
-   - **SSH 直连**：选择对方能访问的网卡，在 **共享成员** 中为对方添加账号。
-   - **DS Harness Remote**：在共享端的 **第三方插件授权** 中勾选 `dsh-agent-share · stream dsh-agent-share/sshDevice`。已授权设备可免密连接，无需开放端口。
-3. 通过安全渠道发送连接串。SSH 直连的成员专属连接串可能包含密码，请勿公开分享。
+- **SSH 直连**：打开开关，选择对方能访问的网卡。服务启动后，展开 **共享成员 → 添加成员**，选择允许使用的 Agent 并保存。点击 **复制连接串**，私下发给对方。
+- **DS Harness Remote**：两端安装 `ds-harness-remote` 并配对。开启共享后，点击 **DS Harness Remote 插件设置**，在 **第三方插件授权** 中允许 `dsh-agent-share` 的 `sshDevice` 流。
 
 ## 远程接入
 
-1. 在 **远程接入** 区域点击 **添加连接**。如果有 `agent-remote://` 连接串，可直接粘贴以自动填写连接信息。
-2. 选择或确认连接方式。
-   - **SSH 直连**：选择 **SSH 直连**，填写服务器地址、SSH 端口和用户名，使用密码或 SSH 私钥登录。
-   - **DS Harness Remote**：选择已配对并获授权的设备，无需填写账号和密码。
-3. 保存并启用连接后，插件会自动探测尚无 Agent 列表的主机。通过可信渠道与共享方核对 SSH 主机指纹。
-4. 安装 ACP 适配器后，启用主机会将它的 Agent 加入 **模型选择器**，关闭主机会移除对应条目。远程 Agent 列表变化时，点击 **探测** 刷新。
+点击 **添加连接**，选择连接方式。
 
-## 工作位置与权限
+- **SSH 直连**：粘贴 `agent-remote://` 连接串，或填写地址、用户名和密码。
+- **DS Harness Remote**：从 **已配对设备** 中选择共享端。
 
-本插件同步的 ACP 会话固定在当前 DSH 本机工作区读写文件、执行命令。历史远端沙盒会话请在 DSH 中新建会话继续，文件不会自动迁移。
+保存并启用连接，核对主机指纹。要在主会话中使用远程 Agent，请先按下方 **组件管理** 的提示安装 ACP 适配器，再到项目会话的模型选择器中选择 Agent。
 
-输入栏的权限选择器沿用 DSH 当前会话的权限预设和确认流程。使用支持权限策略的 ACP 适配器时，选择「完全权限」后，工作区的 Bash、Write、Edit 可直接执行。切回标准权限后，后续调用恢复审批。仅在信任共享 Agent 时开启，本机目录中的 Bash 将以本机用户身份执行。
+## 本机功能
+
+- **本机子 Agent**：允许 DSH 调用本机 Agent 执行子任务。
+- **会话沙盒**：在内置模型的对话输入框显示沙盒开关，限制文件和网络访问。
+
+## 组件管理
+
+查看 **运行时组件** 状态。需要 **ACP 适配器（可选）** 时，点击包名旁的复制图标，按显示的版本安装并重载 DSH。
+
+> 共享 Agent 的操作遵循当前会话权限。代码片段和命令输出可能传给共享端及模型服务。
