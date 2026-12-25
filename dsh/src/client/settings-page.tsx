@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   Button,
+  IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   IconLinkOutlineRegular,
   Input,
@@ -47,6 +48,7 @@ export interface AgentRemoteSettingsPageProps {
   locale?: string;
 }
 
+const ACP_ADAPTER_SPEC = `${ACP_ADAPTER_PACKAGE}@0.3.0-rc.5.2`;
 const CUSTOM_IP_VALUE = "__custom__";
 
 function execCommandCopy(text: string): boolean {
@@ -1452,7 +1454,6 @@ export function AgentRemoteSettingsPage({
   const [binaryPathDraft, setBinaryPathDraft] = React.useState("");
   const [shareTarget, setShareTarget] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  const [installingAcp, setInstallingAcp] = React.useState(false);
   const [probingId, setProbingId] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
@@ -1575,12 +1576,10 @@ export function AgentRemoteSettingsPage({
   }
 
   const { binary, localServer, settings, acpAdapterInstalled } = snapshot;
+  const packageCopied = copiedKey === "acp-package";
+  const copyPackageLabel = packageCopied ? t.banner.copied : t.banner.copyPackage;
   const localCfg = settings.localServer;
   const sharedMembers = snapshot.sharedMembers ?? [];
-  const acpInstallSpec =
-    snapshot.acpAdapterRecommendedSpec?.trim() || ACP_ADAPTER_PACKAGE;
-  const acpInstallCmd = `dsh plugin add ${acpInstallSpec}`;
-
   const isBinaryDownloading =
     binary.state === "checking" ||
     binary.state === "downloading" ||
@@ -2208,36 +2207,26 @@ export function AgentRemoteSettingsPage({
       )}
 
       {!acpAdapterInstalled && (
-        <details style={styles.flatSubSection} data-testid="optional-acp-adapter">
-          <summary style={{ ...styles.title, cursor: "pointer" }}>{t.banner.acpAdapterMissingTitle}</summary>
-          <p style={styles.muted}>{t.banner.acpAdapterMissingBody}</p>
-          <div style={styles.row}>
+        <section style={styles.flatSubSection} data-testid="optional-acp-adapter">
+          <h2 style={styles.title}>{t.banner.acpAdapterMissingTitle}</h2>
+          <span style={styles.muted}>{t.banner.acpAdapterMissingBody}</span>
+          <div style={{ ...styles.row, flexWrap: "nowrap", gap: "4px" }}>
+            <code style={{ ...styles.code, minWidth: 0, userSelect: "all" }} data-testid="acp-adapter-package">
+              {ACP_ADAPTER_SPEC}
+            </code>
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
-              data-testid="install-acp-adapter-btn"
-              disabled={busy || installingAcp}
-              onClick={() => {
-                setInstallingAcp(true);
-                void runAction(() => api.installAcpAdapter()).finally(() =>
-                  setInstallingAcp(false),
-                );
-              }}
-            >
-              {installingAcp ? t.banner.installing : t.banner.installAcpAdapter}
-            </Button>
-            <code style={styles.code} data-testid="acp-install-cmd">{acpInstallCmd}</code>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => copyText("acp-cmd", acpInstallCmd)}
-            >
-              {copiedKey === "acp-cmd" ? t.banner.copied : t.banner.copyCommand}
-            </Button>
+              style={{ flexShrink: 0, width: "28px", padding: 0 }}
+              data-testid="copy-acp-package"
+              aria-label={copyPackageLabel}
+              title={copyPackageLabel}
+              icon={packageCopied ? <IconCheckOutlineRegular size={16} /> : <IconCopyOutlineRegular size={16} />}
+              onClick={() => copyText("acp-package", ACP_ADAPTER_SPEC)}
+            />
           </div>
-        </details>
+        </section>
       )}
 
       {localModalMode !== null && (

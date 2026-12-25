@@ -7,11 +7,9 @@
     "title": "DSH Agent Share"
   },
   "banner": {
-    "acpAdapterMissingTitle": "在 DSH 主会话中使用共享 Agent（可选）",
-    "acpAdapterMissingBody": "共享不依赖适配器。要在主会话使用同步的 Agent，请先确认适配器与当前 DSH 版本兼容。",
-    "installAcpAdapter": "安装 ACP 适配器",
-    "installing": "安装中...",
-    "copyCommand": "复制命令",
+    "acpAdapterMissingTitle": "ACP 适配器（可选）",
+    "acpAdapterMissingBody": "在 DSH 主会话中使用远端 Agent 时需要安装。仅共享本机 Agent 无需安装。",
+    "copyPackage": "复制包名和版本号",
     "copied": "已复制",
     "copyFailedPrefix": "复制失败，请手动复制："
   },

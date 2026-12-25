@@ -1166,20 +1166,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
 
       const banner = container!.querySelector('[data-testid="optional-acp-adapter"]');
-      expect(banner?.tagName).toBe("DETAILS");
-      expect(banner?.hasAttribute("open")).toBe(false);
+      expect(banner?.textContent).toContain("@zaimokuza/dsh-acp-adapter@0.3.0-rc.5.2");
+      expect(banner?.textContent).not.toContain("dsh plugin add");
+      expect(banner?.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeNull();
+      expect(banner?.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
       expect(calls).not.toContain("installAcpAdapter");
-      (banner!.querySelector("summary") as HTMLElement).click();
-      expect(banner!.textContent).toContain("dsh plugin add @zaimokuza/dsh-acp-adapter");
-      const installAcpBtn = container!.querySelector(
-        '[data-testid="install-acp-adapter-btn"]',
-      ) as HTMLButtonElement;
-      expect(installAcpBtn).toBeTruthy();
-      await act(async () => {
-        installAcpBtn.click();
-      });
-      expect(calls).toContain("installAcpAdapter");
-      expect(container!.querySelector('[data-testid="optional-acp-adapter"]')).toBeNull();
 
       // Zero explanatory subtitle <p> elements inside settings cards
       expect(
@@ -2381,27 +2372,17 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(domWindow!.document.querySelectorAll("textarea")).toHaveLength(0);
       expect(copyShareBtn.textContent).toContain("已复制");
 
-      // 2. Click optional adapter "复制命令" -> synchronous execCommand("copy") with recommended spec & shows "已复制"
-      const bannerButtons = [
-        ...container!.querySelectorAll(
-          '[data-testid="optional-acp-adapter"] button',
-        ),
-      ] as HTMLButtonElement[];
-      const copyCmdBtn = bannerButtons.find((b) =>
-        b.textContent?.includes("复制命令"),
-      )!;
-      expect(copyCmdBtn).toBeTruthy();
+      // 2. Copy only the versioned package name, including in non-HTTPS contexts.
+      const copyPackage = container!.querySelector('[data-testid="copy-acp-package"]') as HTMLButtonElement;
+      expect(copyPackage.getAttribute("aria-label")).toBe("复制包名和版本号");
       await act(async () => {
         inClickHandler = true;
-        copyCmdBtn.click();
+        copyPackage.click();
         inClickHandler = false;
       });
-      expect(captures).toHaveLength(2);
-      expect(captures[1]!.value).toBe(
-        "dsh plugin add @zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
-      );
-      expect(captures[1]!.syncDuringClick).toBe(true);
-      expect(copyCmdBtn.textContent).toContain("已复制");
+      expect(captures[1]?.value).toBe("@zaimokuza/dsh-acp-adapter@0.3.0-rc.5.2");
+      expect(captures[1]?.syncDuringClick).toBe(true);
+      expect(copyPackage.getAttribute("aria-label")).toBe("已复制");
 
       // 3. When execCommand("copy") returns false -> button does NOT say "已复制" & error banner shows manual copy text
       execCommandResult = false;
@@ -3317,8 +3298,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(container!.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
     expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
     expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeTruthy();
-    expect(container!.querySelector('[data-testid="acp-install-cmd"]')?.textContent).toBe(
-      "dsh plugin add @zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
+    expect(container!.querySelector('[data-testid="acp-adapter-package"]')?.textContent).toBe(
+      "@zaimokuza/dsh-acp-adapter@0.3.0-rc.5.2",
     );
 
     const sandboxSwitch = container!.querySelector(

@@ -7,11 +7,9 @@
     "title": "DSH Agent Share"
   },
   "banner": {
-    "acpAdapterMissingTitle": "Use shared agents in DSH main sessions (optional)",
-    "acpAdapterMissingBody": "Sharing works without the adapter. To use synced agents in main sessions, check adapter compatibility with your DSH version before installing.",
-    "installAcpAdapter": "Install ACP adapter",
-    "installing": "Installing...",
-    "copyCommand": "Copy command",
+    "acpAdapterMissingTitle": "ACP adapter (optional)",
+    "acpAdapterMissingBody": "Install this adapter to use remote agents in DSH main sessions. Sharing local agents does not require it.",
+    "copyPackage": "Copy package name and version",
     "copied": "Copied",
     "copyFailedPrefix": "Copy failed, please copy manually: "
   },
