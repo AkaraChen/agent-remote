@@ -582,6 +582,8 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
         port: 0,
         dataDir,
         runtimes: [createEchoLargePayloadRuntime("p2p-test-agent")],
+        // The synthetic runtime needs no host keys. Avoid an on-demand Cargo build during SSH auth.
+        resolveHostApiKey: () => null,
       });
 
       const wsBridge = createBunWsSshBridge({ sshServer });
@@ -694,6 +696,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
           },
         },
         autoStart: true,
+        sandboxCapabilitiesOverride: { canEnforceNoneNetwork: false },
       });
 
       try {
@@ -735,7 +738,7 @@ describe("dsh-plugin ds-harness-remote P2P loopback.call E2E (mock Remote contra
           username: "alice",
           authMode: "password",
           password: "P2pSecretPassword123!",
-          tools: "sandbox",
+          tools: "client",
           placement: "outside",
         });
 
