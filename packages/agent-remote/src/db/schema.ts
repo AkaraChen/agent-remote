@@ -112,6 +112,7 @@ export const acpSessions = sqliteTable(
     nativeSessionId: text("native_session_id"),
     model: text("model"),
     effort: text("effort"),
+    toolsLocation: text("tools_location"),
     status: text("status").notNull().default("active"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),

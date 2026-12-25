@@ -145,13 +145,10 @@ export function sanitizeCardForStorage(card: RemoteServerCard): RemoteServerCard
 }
 
 export function resolveRemoteEffectivePlacement(
-  card: Pick<RemoteServerCard, "placement">,
+  _card: Pick<RemoteServerCard, "placement">,
   agent: Pick<ProbedAgentInfo, "agentPlacement">,
 ): AgentPlacement {
-  if (card.placement === "inside" && agent.agentPlacement.includes("inside")) {
-    return "inside";
-  }
-  return "outside";
+  return agent.agentPlacement.includes("inside") ? "inside" : "outside";
 }
 
 export async function resolveCredentialSecret(

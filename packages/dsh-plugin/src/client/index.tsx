@@ -24,6 +24,11 @@ import {
   getLocaleBundle,
 } from "./i18n.ts";
 import {
+  emitSandboxFeatureEnabled,
+  getSandboxFeatureEnabled,
+  subscribeSandboxFeatureEnabled,
+} from "./sandbox-bus.ts";
+import {
   SANDBOX_SIDEBAR_TAB_KIND,
   SandboxPill,
   type DshSidebarRightServiceLike,
@@ -104,6 +109,7 @@ export interface SlotViewProps extends Partial<AgentRemoteSettingsPageProps> {
   sessionId?: string;
   tab?: { kind?: string; sessionId?: string };
   kind?: string;
+  useProjection?: <T = unknown>(name: string) => T;
 }
 
 export const name = PLUGIN_ID;
@@ -170,6 +176,9 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
     },
     async installAcpAdapter(): Promise<PluginStateSnapshot> {
       return unwrapRemoteResult(await raw.installAcpAdapter());
+    },
+    async setSandboxFeatureEnabled(enabled: boolean): Promise<PluginStateSnapshot> {
+      return unwrapRemoteResult(await raw.setSandboxFeatureEnabled(enabled));
     },
     async getSessionSandbox(sessionId: string): Promise<SessionSandboxState> {
       return unwrapRemoteResult(await raw.getSessionSandbox(sessionId));
@@ -297,6 +306,15 @@ export async function apply(
 
   const SandboxPillSlot = (props: SlotViewProps) => {
     const activeLocale = useActiveLocale(ctx, props.locale);
+    const [featureEnabled, setFeatureEnabled] = React.useState<boolean>(() =>
+      getSandboxFeatureEnabled(),
+    );
+    const modelSelection = props.useProjection?.("modelSelection") as
+      | {
+          next?: { provider?: string } | null;
+          lastUsed?: { provider?: string } | null;
+        }
+      | undefined;
     const api = React.useMemo(
       () => props.api ?? resolveRemoteApi(ctx),
       [props.api],
@@ -305,7 +323,25 @@ export async function apply(
       ctx,
       "sidebarRight",
     );
-    if (!api) return null;
+
+    React.useEffect(() => {
+      setFeatureEnabled(getSandboxFeatureEnabled());
+      return subscribeSandboxFeatureEnabled((next) => setFeatureEnabled(next));
+    }, []);
+
+    if (!api || !featureEnabled) return null;
+
+    const effectiveProvider =
+      modelSelection?.next !== undefined
+        ? modelSelection.next?.provider
+        : modelSelection?.lastUsed?.provider;
+    if (
+      typeof effectiveProvider === "string" &&
+      effectiveProvider.startsWith("acp-")
+    ) {
+      return null;
+    }
+
     return React.createElement(SandboxPill, {
       api,
       sessionId: props.sessionId,
@@ -365,18 +401,71 @@ export async function apply(
     });
   };
 
+  let sidebarTabDisposer: (() => void) | null = null;
+  let sidebarTabTargetCtx: DshClientContext | null = null;
+
+  const syncSidebarTabRegistration = (enabled: boolean): void => {
+    if (enabled) {
+      if (!sidebarTabDisposer && sidebarTabTargetCtx) {
+        const dispose = registerSidebarTab(sidebarTabTargetCtx);
+        if (typeof dispose === "function") {
+          sidebarTabDisposer = dispose;
+        }
+      }
+    } else if (sidebarTabDisposer) {
+      const dispose = sidebarTabDisposer;
+      sidebarTabDisposer = null;
+      try {
+        dispose();
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const unsubFeatureTab = subscribeSandboxFeatureEnabled((enabled) => {
+    syncSidebarTabRegistration(enabled);
+  });
+  disposers.push(unsubFeatureTab);
+
   if (typeof ctx.inject === "function") {
-    const disposeInject = ctx.inject(["sidebarRightTabs"], (subCtx) =>
-      registerSidebarTab(subCtx),
-    );
+    const disposeInject = ctx.inject(["sidebarRightTabs"], (subCtx) => {
+      sidebarTabTargetCtx = subCtx;
+      if (getSandboxFeatureEnabled()) {
+        syncSidebarTabRegistration(true);
+      }
+      return () => {
+        syncSidebarTabRegistration(false);
+        if (sidebarTabTargetCtx === subCtx) {
+          sidebarTabTargetCtx = null;
+        }
+      };
+    });
     if (typeof disposeInject === "function") {
       disposers.push(disposeInject);
     }
   } else {
-    const disposeTab = registerSidebarTab(ctx);
-    if (typeof disposeTab === "function") {
-      disposers.push(disposeTab);
+    sidebarTabTargetCtx = ctx;
+    if (getSandboxFeatureEnabled()) {
+      syncSidebarTabRegistration(true);
     }
+    disposers.push(() => {
+      syncSidebarTabRegistration(false);
+      sidebarTabTargetCtx = null;
+    });
+  }
+
+  let cleanedUp = false;
+  const initialApi = resolveRemoteApi(ctx);
+  if (initialApi) {
+    void initialApi
+      .getState()
+      .then((snap) => {
+        if (!cleanedUp) {
+          emitSandboxFeatureEnabled(snap.settings.sandboxFeatureEnabled !== false);
+        }
+      })
+      .catch(() => {});
   }
 
   if (ctx.slots) {
@@ -421,7 +510,6 @@ export async function apply(
     }
   }
 
-  let cleanedUp = false;
   const cleanup = async () => {
     if (cleanedUp) return;
     cleanedUp = true;

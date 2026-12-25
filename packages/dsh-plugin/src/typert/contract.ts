@@ -195,6 +195,7 @@ export const PluginSettingsStateSchema = z.strictObject({
   binaryPath: z.string().optional(),
   binaryVersion: z.string().optional(),
   releaseBaseUrl: z.string().optional(),
+  sandboxFeatureEnabled: z.boolean().optional(),
   localServer: LocalServerConfigSchema,
   remoteServers: z.array(RemoteServerCardSchema),
 });
@@ -348,6 +349,11 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
     z.array(DshRemoteDeviceInfoSchema),
   ),
   defineDirectInvocation("installAcpAdapter", [], PluginStateSnapshotSchema),
+  defineDirectInvocation(
+    "setSandboxFeatureEnabled",
+    [{ name: "enabled", schema: z.boolean() }],
+    PluginStateSnapshotSchema,
+  ),
   defineDirectInvocation(
     "getSessionSandbox",
     [{ name: "sessionId", schema: z.string() }],

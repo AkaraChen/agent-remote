@@ -568,6 +568,7 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       expect(localRoundTrip.initialConfigOptions?.map((o) => o.id)).toEqual([
         "model",
         "reasoning_effort",
+        "workspace_tools",
       ]);
 
       // 2. Real SubagentProvider.start() end-to-end with ContentBlock[] prompt & output
@@ -711,7 +712,7 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         ],
       );
       expect(remoteRoundTrip.initialConfigOptions).toBeDefined();
-      expect(remoteRoundTrip.initialConfigOptions).toHaveLength(2);
+      expect(remoteRoundTrip.initialConfigOptions).toHaveLength(3);
       expect(remoteRoundTrip.initialConfigOptions![0]).toMatchObject({
         id: "model",
         category: "model",
@@ -721,6 +722,10 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         id: "reasoning_effort",
         category: "thought_level",
         currentValue: "high",
+      });
+      expect(remoteRoundTrip.initialConfigOptions![2]).toMatchObject({
+        id: "workspace_tools",
+        currentValue: "client",
       });
       expect(remoteRoundTrip.finalConfigOptions![0]).toMatchObject({
         id: "model",

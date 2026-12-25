@@ -13,6 +13,7 @@ import {
   type DshPluginContext,
   type DshToolDefinition,
   type SandboxCapabilitiesSummary,
+  type SandboxWorkerFactory,
 } from "../src/index.ts";
 
 const AGENT_REMOTE_CLI_ENTRY = path.resolve(
@@ -591,4 +592,79 @@ describe("SessionSandboxController (strict DSH contracts)", () => {
       await controller.dispose();
     }
   }, 30_000);
+
+  it("disabling global sandboxFeatureEnabled immediately stops active workers, restores native tools, and blocks /sandbox on", async () => {
+    const dshHome = createTempDir("dsh-sandbox-feature-");
+    const workspaceDir = createTempDir("dsh-sandbox-feature-ws-");
+    const mockAgent = createMockAgent("sess-global-off", workspaceDir);
+
+    let disposedWorkers = 0;
+    const workerFactory: SandboxWorkerFactory = () => ({
+      backend: "bubblewrap",
+      status: "running",
+      async call(tool: string) {
+        return { text: `ok:${tool}`, isError: false };
+      },
+      async dispose() {
+        disposedWorkers += 1;
+      },
+    });
+
+    const ctx: DshPluginContext = {
+      dshHome,
+      agents: {
+        list: () => [mockAgent.agent],
+        get: (id) => (id === "sess-global-off" ? mockAgent.agent : undefined),
+      },
+    };
+
+    const controller = new SessionSandboxController({
+      ctx,
+      dshHome,
+      ensureBinary: async () => "/fake/agent-remote",
+      getCapabilities: () => ({
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: false,
+      }),
+      workerFactory,
+      initialFeatureEnabled: true,
+    });
+    controller.init();
+
+    try {
+      // Enable session sandbox and trigger worker creation
+      await controller.setState("sess-global-off", { enabled: true });
+      expect(mockAgent.registeredTools.has("sandbox_bash")).toBe(true);
+      expect(mockAgent.activeRestrictions.length).toBe(1);
+      await mockAgent.registeredTools.get("sandbox_bash")!.execute({ command: "echo hi" });
+
+      // Turn global feature switch OFF
+      await controller.setFeatureEnabled(false);
+
+      expect(controller.isFeatureEnabled()).toBe(false);
+      expect(disposedWorkers).toBe(1);
+      expect(controller.getState("sess-global-off").enabled).toBe(false);
+      expect(mockAgent.registeredTools.size).toBe(0);
+      expect(mockAgent.activeRestrictions.length).toBe(0);
+
+      // `/sandbox on` is blocked when global feature is disabled
+      const cmdRes = await controller.handleSlashCommand({
+        agent: mockAgent.agent,
+        rawInput: "on",
+      });
+      expect(cmdRes.kind).toBe("error");
+      expect(cmdRes.text).toContain("disabled");
+
+      // Re-enabling allows `/sandbox on` again
+      await controller.setFeatureEnabled(true);
+      const reenableRes = await controller.handleSlashCommand({
+        agent: mockAgent.agent,
+        rawInput: "on",
+      });
+      expect(reenableRes.kind).toBe("success");
+      expect(controller.getState("sess-global-off").enabled).toBe(true);
+    } finally {
+      await controller.dispose();
+    }
+  });
 });

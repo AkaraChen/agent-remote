@@ -15,6 +15,7 @@ import type { AgentPlacement } from "../contracts/index.ts";
 
 export const MODEL_CONFIG_ID = "model";
 export const REASONING_EFFORT_CONFIG_ID = "reasoning_effort";
+export const WORKSPACE_TOOLS_CONFIG_ID = "workspace_tools";
 export const DEFAULT_MODEL_CACHE_TTL_MS = 300_000;
 const MAX_IN_MEMORY_CACHE_ENTRIES = 64;
 
@@ -379,9 +380,37 @@ export interface BuiltSessionConfigOptions {
   selectedEffort?: string;
 }
 
+export interface WorkspaceToolsConfigInput {
+  supported: boolean;
+  currentTools: "client" | "sandbox";
+}
+
+function buildWorkspaceToolsConfigOption(
+  currentTools: "client" | "sandbox",
+): SessionConfigOption {
+  return {
+    type: "select",
+    id: WORKSPACE_TOOLS_CONFIG_ID,
+    name: "工作位置",
+    currentValue: currentTools,
+    options: [
+      {
+        value: "client",
+        name: "本机目录",
+        description: "读写当前会话所在的本机工作区目录",
+      },
+      {
+        value: "sandbox",
+        name: "远端沙盒",
+        description: "在隔离沙盒目录中执行文件与命令",
+      },
+    ],
+  };
+}
+
 /**
- * Builds ACP v1 `configOptions` (`category: "model"` and `category: "thought_level"`)
- * from usable OAR `ModelEntry` items.
+ * Builds ACP v1 `configOptions` (`category: "model"`, `category: "thought_level"`,
+ * and optional `workspace_tools`) from usable OAR `ModelEntry` items.
  *
  * Keeps the runtime's canonical union of `effortLevels` in `reasoning_effort.options`
  * regardless of the currently selected model so DSH `ModelSelect` / `convergeConfig`
@@ -391,10 +420,15 @@ export function buildSessionConfigOptions(params: {
   usableModels: readonly ModelEntry[];
   preferredModel?: string | null;
   preferredEffort?: string | null;
+  toolsConfig?: WorkspaceToolsConfigInput;
 }): BuiltSessionConfigOptions {
-  const { usableModels, preferredModel, preferredEffort } = params;
+  const { usableModels, preferredModel, preferredEffort, toolsConfig } = params;
+  const toolsOption = toolsConfig?.supported
+    ? buildWorkspaceToolsConfigOption(toolsConfig.currentTools)
+    : undefined;
+
   if (usableModels.length === 0) {
-    return {};
+    return toolsOption ? { configOptions: [toolsOption] } : {};
   }
 
   const distinctProviders = new Set<string>();
@@ -428,7 +462,7 @@ export function buildSessionConfigOptions(params: {
   const unionEfforts = computeUnionEffortOptions(usableModels);
   if (unionEfforts.length === 0) {
     return {
-      configOptions: [modelOption],
+      configOptions: toolsOption ? [modelOption, toolsOption] : [modelOption],
       selectedModel,
     };
   }
@@ -455,7 +489,9 @@ export function buildSessionConfigOptions(params: {
   };
 
   return {
-    configOptions: [modelOption, effortOption],
+    configOptions: toolsOption
+      ? [modelOption, effortOption, toolsOption]
+      : [modelOption, effortOption],
     selectedModel,
     selectedEffort,
   };

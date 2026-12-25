@@ -599,6 +599,19 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       };
       return ok(structuredClone(state));
     },
+    async setSandboxFeatureEnabled(
+      enabled: boolean,
+    ): Promise<RemoteResult<PluginStateSnapshot>> {
+      calls.push(`setSandboxFeatureEnabled:${enabled}`);
+      state = {
+        ...state,
+        settings: {
+          ...state.settings,
+          sandboxFeatureEnabled: enabled,
+        },
+      };
+      return ok(structuredClone(state));
+    },
     async getSessionSandbox(
       sessionId: string,
     ): Promise<RemoteResult<SessionSandboxState>> {
@@ -920,7 +933,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-plugin-agent-remote");
-            expect(descriptor.descriptors.length).toBe(16);
+            expect(descriptor.descriptors.length).toBe(17);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -1534,7 +1547,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeTruthy();
       expect(container!.querySelector("#ar-remote-auth-password")).toBeNull();
 
       // Inline auth mode toggle switches between password and SSH key in-place
@@ -1552,23 +1565,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeTruthy();
 
-      // Expand advanced options -> reveals flat (no grey card/border) optional Name + tools + placement
-      const advToggle = container!.querySelector(
-        '[data-testid="remote-advanced-toggle"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        advToggle.click();
-      });
-      const advPanel = container!.querySelector(
-        '[data-testid="remote-advanced-panel"]',
-      ) as HTMLElement;
-      expect(advPanel).toBeTruthy();
-      expect(advPanel.style.borderTop).toContain("--dsw-alias-border-l2");
-      expect(advPanel.style.borderBottom).toBe("");
-      expect(advPanel.style.borderLeft).toBe("");
-      expect(advPanel.style.borderRight).toBe("");
-      expect(advPanel.style.background).toBe("");
-      expect(advPanel.style.borderRadius).toBe("");
+      // Stage 18: remote modal removes tools/placement/advanced toggle and shows optional Name directly
+      expect(container!.querySelector('[data-testid="remote-advanced-toggle"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeNull();
+      expect(container!.querySelector("#ar-remote-tools")).toBeNull();
+      expect(container!.querySelector("#ar-remote-placement")).toBeNull();
       expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeTruthy();
 
       // Switch to P2P transport via SegmentedControl
@@ -1684,7 +1685,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(pill.querySelector('[data-dsh-primitive="StateDot"]')).toBeNull();
       expect(pill.textContent?.trim()).toBe("Sandbox");
 
-      // Open pull-up menu when !canPublicOnly: ONLY "open-sandbox-panel" (no disabled toggle-network, no raw error stack)
+      // Open pull-up menu when !canPublicOnly: shows purpose + status labels, open-sandbox-panel, turn-off-sandbox (no disabled toggle-network, no raw error stack)
       const menuTrigger = container!.querySelector(
         '[data-testid="sandbox-pill-menu-trigger"]',
       ) as HTMLButtonElement;
@@ -1696,10 +1697,16 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(menuTrigger.getAttribute("aria-expanded")).toBe("true");
       const menuContent = container!.querySelector('[data-testid="mock-menu-content"]')!;
+      const menuLabels = [...menuContent.querySelectorAll('[data-menu-label="true"]')].map(
+        (el) => el.textContent ?? "",
+      );
+      expect(menuLabels.length).toBe(2);
+      expect(menuLabels[0]).toContain("~/.ssh");
+      expect(menuLabels[1]).toContain("Bubblewrap");
       const menuItemIds = [...menuContent.querySelectorAll('[role="menuitem"]')].map((el) =>
         el.getAttribute("data-menu-id"),
       );
-      expect(menuItemIds).toEqual(["open-sandbox-panel"]);
+      expect(menuItemIds).toEqual(["open-sandbox-panel", "turn-off-sandbox"]);
       expect(menuContent.textContent).not.toContain("slirp4netns");
 
       const openPanelItem = container!.querySelector(
@@ -1712,16 +1719,21 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         { kind: "agent-remote-sandbox", target: { paneId: "right-pane-1" } },
       ]);
 
-      // Right sidebar panel: flat layout, no Bubblewrap tag, no workspace, no protection summary, no !canPublicOnly notice, no network row
+      // Right sidebar panel: flat layout with purpose description + workspace & static Offline policy (never exposes raw slirp4netns error stack)
       const sidebarPanel = container!.querySelector('[data-testid="sandbox-sidebar-panel"]')!;
       expect(sidebarPanel).toBeTruthy();
-      expect(sidebarPanel.textContent).not.toContain("Bubblewrap");
       expect(sidebarPanel.textContent).not.toContain("slirp4netns");
-      expect(container!.querySelector('[data-testid="sandbox-backend-tag"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="sandbox-protection-summary"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="sandbox-workspace-path"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="sandbox-public-only-hint"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="sandbox-network-row"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="sandbox-purpose-text"]')?.textContent).toContain(
+        "~/.ssh",
+      );
+      expect(container!.querySelector('[data-testid="sandbox-basic-facts"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="sandbox-workspace-path"]')?.textContent).toBe(
+        "/workspace/demo",
+      );
+      expect(container!.querySelector('[data-testid="sandbox-network-static"]')?.textContent).toBe(
+        "Offline",
+      );
+      expect(container!.querySelector('[data-testid="sandbox-network-switch"]')).toBeNull();
       expect(sidebarPanel.querySelector('[data-dsh-primitive="Tag"]')).toBeNull();
 
       const auditItem = container!.querySelector(
@@ -1959,6 +1971,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       async installAcpAdapter() {
         return this.getState();
       },
+      async setSandboxFeatureEnabled() {
+        return this.getState();
+      },
       async getSessionSandbox() {
         return structuredClone(sandboxState);
       },
@@ -2065,7 +2080,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     const menuItemIds = [
       ...container!.querySelectorAll('[data-testid="mock-menu-content"] [role="menuitem"]'),
     ].map((el) => el.getAttribute("data-menu-id"));
-    expect(menuItemIds).toEqual(["toggle-network", "open-sandbox-panel"]);
+    expect(menuItemIds).toEqual([
+      "toggle-network",
+      "open-sandbox-panel",
+      "turn-off-sandbox",
+    ]);
 
     // Sidebar renders Allow network switch when enabled && canPublicOnly
     const netSwitch = container!.querySelector(
@@ -2242,6 +2261,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           ];
         },
         async installAcpAdapter() {
+          return this.getState();
+        },
+        async setSandboxFeatureEnabled() {
           return this.getState();
         },
         async getSessionSandbox() {
@@ -2482,6 +2504,228 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         writable: true,
         value: origExecCommand,
       });
+    }
+  });
+
+  it("hot-hides SandboxPill & unregisters sidebarRightTabs when global Session Sandbox switch is turned off, and auto-hides SandboxPill for acp-* providers", async () => {
+    const clientMod = await import("../src/client/index.tsx");
+    const sandboxBus = await import("../src/client/sandbox-bus.ts");
+    const { DEFAULT_LOCAL_SERVER_CONFIG } = await import("../src/shared/types.ts");
+
+    // Ensure clean starting state
+    sandboxBus.emitSandboxFeatureEnabled(true);
+
+    let featureEnabled = true;
+    let sandboxState: SessionSandboxState = {
+      sessionId: "sess-stage18",
+      enabled: true,
+      networkMode: "none",
+      effectiveNetworkMode: "none",
+      workspacePath: "/home/dev/projects/my-app",
+      workerStatus: "running",
+      workerError: null,
+      backend: "bubblewrap",
+      canEnforceNoneNetwork: true,
+      canEnforcePublicOnlyNetwork: false,
+      publicOnlyUnavailableReason: null,
+      auditEvents: [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { namespace } = createMockTypertRemoteNamespace({
+      hostname: "stage18-box",
+      settings: {
+        sandboxFeatureEnabled: true,
+        localServer: { ...DEFAULT_LOCAL_SERVER_CONFIG },
+        remoteServers: [],
+      },
+      binary: {
+        state: "ready",
+        binaryPath: "/opt/agent-remote",
+        version: "0.1.0",
+        source: "cache",
+        downloadedBytes: 100,
+        totalBytes: 100,
+        percent: 100,
+        error: null,
+      },
+      localServer: {
+        status: "stopped",
+        pid: null,
+        webUrl: null,
+        sshAddress: null,
+        sshFingerprint: null,
+        initialAdminPassword: null,
+        error: null,
+        agents: [],
+        sandboxAvailable: true,
+      },
+      acpAdapterInstalled: true,
+      syncedEntryIds: [],
+      dshRemoteHost: { installed: false, loopbackPortAllowed: false },
+      dshRemoteClient: { available: false },
+      networkInterfaces: [],
+      sandboxCapabilities: {
+        canEnforceNoneNetwork: true,
+        canEnforcePublicOnlyNetwork: false,
+      },
+    });
+
+    const origSetFeature = namespace.setSandboxFeatureEnabled;
+    namespace.setSandboxFeatureEnabled = async (enabled: boolean) => {
+      featureEnabled = enabled;
+      if (!enabled) {
+        sandboxState = { ...sandboxState, enabled: false };
+      }
+      return origSetFeature(enabled);
+    };
+    namespace.getSessionSandbox = async () => ({
+      ok: true,
+      value: structuredClone(sandboxState),
+    });
+    namespace.setSessionSandbox = async (_id, patch) => {
+      sandboxState = {
+        ...sandboxState,
+        enabled: patch.enabled ?? sandboxState.enabled,
+      };
+      return { ok: true, value: structuredClone(sandboxState) };
+    };
+
+    const registeredTabs = new Map<string, Record<string, unknown>>();
+    const activeSlots = new Map<
+      string,
+      React.ComponentType<Record<string, unknown>>
+    >();
+
+    const ctx: Record<string, unknown> = {
+      locale: { getLocale: () => ({ active: "zh" }) },
+      remote: {
+        $mount: async () => () => {},
+        agentRemote: namespace,
+      },
+      sidebarRightTabs: {
+        register(tab: Record<string, unknown>) {
+          const id = String(tab.id);
+          registeredTabs.set(id, tab);
+          return () => {
+            registeredTabs.delete(id);
+          };
+        },
+      },
+      slots: {
+        inject(_name: string, factory: () => (() => void) | void) {
+          return factory();
+        },
+        register(
+          options: { name: string },
+          comp: React.ComponentType<Record<string, unknown>>,
+        ) {
+          activeSlots.set(options.name, comp);
+          return () => {
+            activeSlots.delete(options.name);
+          };
+        },
+      },
+    };
+
+    const cleanup = await clientMod.apply(ctx as unknown as Parameters<typeof clientMod.apply>[0]);
+    try {
+      expect(registeredTabs.has(clientMod.SANDBOX_TAB_DEFINITION_ID)).toBe(true);
+
+      const SettingsSlot = activeSlots.get("plugins.bundle.config")!;
+      const PillSlot = activeSlots.get("conversation.input.left")!;
+
+      let currentSelection: {
+        next?: { provider?: string } | null;
+        lastUsed?: { provider?: string } | null;
+      } = { next: { provider: "deepseek" } };
+
+      const useProjection = (name: string) =>
+        name === "modelSelection" ? currentSelection : undefined;
+
+      function Harness() {
+        return React.createElement(
+          "div",
+          null,
+          React.createElement(SettingsSlot, { locale: "zh" }),
+          React.createElement(PillSlot, {
+            sessionId: "sess-stage18",
+            locale: "zh",
+            useProjection,
+          }),
+        );
+      }
+
+      const { createRoot } = await import("react-dom/client");
+      root = createRoot(container!);
+      await act(async () => {
+        root!.render(React.createElement(Harness));
+      });
+
+      // Initially visible for non-acp provider, settings shows Session Sandbox switch ON
+      expect(container!.querySelector('[data-testid="sandbox-feature-section"]')).toBeTruthy();
+      const featureSwitch = container!.querySelector(
+        '[data-testid="sandbox-feature-switch"] button[role="switch"]',
+      ) as HTMLButtonElement;
+      expect(featureSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeTruthy();
+
+      // Clicking turn-off-sandbox in menu turns off current session sandbox
+      const menuTrigger = container!.querySelector(
+        '[data-testid="sandbox-pill-menu-trigger"]',
+      ) as HTMLButtonElement;
+      await act(async () => {
+        menuTrigger.click();
+      });
+      const turnOffItem = container!.querySelector(
+        '[data-menu-id="turn-off-sandbox"]',
+      ) as HTMLButtonElement;
+      expect(turnOffItem).toBeTruthy();
+      await act(async () => {
+        turnOffItem.click();
+      });
+      expect(sandboxState.enabled).toBe(false);
+
+      // Toggle global Session Sandbox switch OFF -> pill immediately disappears & sidebar tab unregistered
+      await act(async () => {
+        featureSwitch.click();
+      });
+      expect(featureEnabled).toBe(false);
+      expect(featureSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+      expect(registeredTabs.has(clientMod.SANDBOX_TAB_DEFINITION_ID)).toBe(false);
+
+      // Toggle global switch back ON -> pill & sidebar tab immediately restored
+      await act(async () => {
+        featureSwitch.click();
+      });
+      expect(featureEnabled).toBe(true);
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeTruthy();
+      expect(registeredTabs.has(clientMod.SANDBOX_TAB_DEFINITION_ID)).toBe(true);
+
+      // Switch active provider to acp-* via next -> SandboxPill automatically returns null
+      currentSelection = { next: { provider: "acp-ar-gpu-claude" } };
+      await act(async () => {
+        root!.render(React.createElement(Harness));
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      // Switch active provider to acp-* via lastUsed (next undefined) -> still hidden
+      currentSelection = { lastUsed: { provider: "acp-codex" } };
+      await act(async () => {
+        root!.render(React.createElement(Harness));
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeNull();
+
+      // Switch back to native provider -> SandboxPill reappears
+      currentSelection = { next: { provider: "anthropic" } };
+      await act(async () => {
+        root!.render(React.createElement(Harness));
+      });
+      expect(container!.querySelector('[data-testid="sandbox-pill"]')).toBeTruthy();
+    } finally {
+      sandboxBus.emitSandboxFeatureEnabled(true);
+      await cleanup();
     }
   });
 });
