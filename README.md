@@ -11,25 +11,6 @@
 
 Agent 继续在你的电脑上运行。朋友在自己的项目里[接入共享的 Agent](#快速开始)，用原生菜单切换模型和思考强度。
 
-## 主要特性
-
-- **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → Agent Share** 一个平铺列表里统一管理「本机共享」和「远端服务器」，不用跳出 DSH。
-- **一键复制连接串，粘贴即连**：本机开启共享时自动识别 **Tailscale（置顶）/ 局域网 / 公网** 网卡并扫描空闲端口，点击 **复制连接串**（`agent-remote://...`）发给朋友，朋友粘贴即可接入。
-- **无公网 IP 也能共享（联动 `ds-harness-remote`）**：支持通过 `ds-harness-remote` 的 PluginStream 加密流穿透直连或中继，号主无需公网 IP、无需开放 Web 或 SSH 端口，在 Remote 设置里勾选精确授权即可。
-- **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，每次写文件和执行命令都在本地可控审批；需要时也可以在会话输入框里随时切到远端沙盒。
-- **模型与思考强度完整透传**：通过标准 ACP 协议透传远端 Agent 的真实模型列表与 Thinking Effort 档位，切换如本地模型一样顺滑。
-- **零配置自动下载单二进制**：DSH 插件本身零运行时依赖，首次启用会自动从 GitHub Releases 下载并校验 SHA-256 对应的单二进制运行时，内置 `/agent-remote` 技能方便排查与管理。
-- **放心借出的底层保障**：订阅登录态与静态 API Key 永远留在号主本机，默认屏蔽隐私目录与内网访问，无需操心凭证外泄。
-
-## 支持的接入方式
-
-| 方式 | 形态 | 状态 | 说明 |
-| --- | --- | --- | --- |
-| DeepSeek Harness 插件 | `dsh-agent-share` | 推荐 | Web / Desktop 原生设置、本机共享、连接串分享与内置会话沙盒 |
-| DSH Remote 联动 | PluginStream 加密流 | 已支持 | 配合 [`ds-harness-remote`](https://github.com/liguobao/ds-harness-remote) 免公网 IP、免开端口穿透直连或中继 |
-| 独立网关 & Web 面板 | 单文件 `agent-remote serve` | 已支持 | 适合在固定主机或开发机上长期给多位朋友开号、按人授权 |
-| 终端 / 第三方客户端 | [`acpc`](https://github.com/AkaraChen/acpc) / Lody | 已支持 | Web 面板一键生成安装、注册与续传命令 |
-
 ## 安装
 
 ### 让你的 DeepSeek Harness 自己看环境帮你装（推荐）
@@ -83,6 +64,25 @@ dsh plugin --profile web add dsh-agent-share
 ### 顺手能力：内置会话沙盒
 
 当你用 DSH **内置模型**（如 DeepSeek、Anthropic、OpenAI 或自定义 OpenAI 兼容模型）对话时，输入框左下角会提供一个极简的 **沙盒** 按钮（仅在内置模型对话出现，不会干扰远端 Agent 会话）。临时跑实验脚本时点一下就能把文件读写与命令限制在当前工作区；不需要的话，在 **设置 → 插件 → Agent Share** 关掉 **会话沙盒** 总开关即可彻底隐藏。
+
+## 主要特性
+
+- **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → Agent Share** 一个平铺列表里统一管理「本机共享」和「远端服务器」，不用跳出 DSH。
+- **一键复制连接串，粘贴即连**：本机开启共享时自动识别 **Tailscale（置顶）/ 局域网 / 公网** 网卡并扫描空闲端口，点击 **复制连接串**（`agent-remote://...`）发给朋友，朋友粘贴即可接入。
+- **无公网 IP 也能共享（联动 `ds-harness-remote`）**：支持通过 `ds-harness-remote` 的 PluginStream 加密流穿透直连或中继，号主无需公网 IP、无需开放 Web 或 SSH 端口，在 Remote 设置里勾选精确授权即可。
+- **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，每次写文件和执行命令都在本地可控审批；需要时也可以在会话输入框里随时切到远端沙盒。
+- **模型与思考强度完整透传**：通过标准 ACP 协议透传远端 Agent 的真实模型列表与 Thinking Effort 档位，切换如本地模型一样顺滑。
+- **零配置自动下载单二进制**：DSH 插件本身零运行时依赖，首次启用会自动从 GitHub Releases 下载并校验 SHA-256 对应的单二进制运行时，内置 `/agent-remote` 技能方便排查与管理。
+- **放心借出的底层保障**：订阅登录态与静态 API Key 永远留在号主本机，默认屏蔽隐私目录与内网访问，无需操心凭证外泄。
+
+## 支持的接入方式
+
+| 方式 | 形态 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| DeepSeek Harness 插件 | `dsh-agent-share` | 推荐 | Web / Desktop 原生设置、本机共享、连接串分享与内置会话沙盒 |
+| DSH Remote 联动 | PluginStream 加密流 | 已支持 | 配合 [`ds-harness-remote`](https://github.com/liguobao/ds-harness-remote) 免公网 IP、免开端口穿透直连或中继 |
+| 独立网关 & Web 面板 | 单文件 `agent-remote serve` | 已支持 | 适合在固定主机或开发机上长期给多位朋友开号、按人授权 |
+| 终端 / 第三方客户端 | [`acpc`](https://github.com/AkaraChen/acpc) / Lody | 已支持 | Web 面板一键生成安装、注册与续传命令 |
 
 ## 工作方式
 
