@@ -15,6 +15,7 @@ export interface SandboxExecConfig {
   workingDirectory?: string;
   sessionTempDir: string;
   networkMode: SandboxNetworkMode;
+  proxyUrl?: string;
   extraEnv?: Record<string, string>;
   extraReadonlyPaths?: string[];
   extraDeniedPaths?: string[];
@@ -94,6 +95,7 @@ export async function runHiddenSandboxExec(argv: readonly string[]): Promise<num
     workingDirectory: config.workingDirectory ?? config.workspaceRoot,
     sessionTempDir: config.sessionTempDir,
     networkMode: config.networkMode ?? "none",
+    proxyUrl: config.proxyUrl,
     timeoutMs: config.timeoutMs,
     extraEnv,
     extraReadonlyPaths: Array.from(extraReadonly),

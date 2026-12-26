@@ -4,7 +4,8 @@ import type { Duplex } from "node:stream";
 import type { AuthorizeToolCallFn } from "../tools/index.ts";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
-const DESTRUCTIVE_TOOLS = new Set(["Write", "Edit", "Bash"]);
+export const ACP_GATED_TOOLS = ["Write", "Edit", "Bash"] as const;
+const DESTRUCTIVE_TOOLS = new Set<string>(ACP_GATED_TOOLS);
 
 export function isDestructiveWorkspaceTool(toolName: string): boolean {
   return DESTRUCTIVE_TOOLS.has(toolName);

@@ -11,9 +11,10 @@ import {
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionNotification,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 import {
   defineRuntime,
+  UnsupportedOptionError,
   type Event as OarEvent,
   type McpServer,
   type RawEvent,
@@ -99,6 +100,8 @@ async function callHttpMcpTool(
  */
 function createDeterministicTestRuntime(params: {
   id?: string;
+  forkMode?: string;
+  onPrompt?: (input: string) => void;
   onSessionCreated?: (info: {
     sessionId: string;
     options: SessionOptions;
@@ -109,12 +112,14 @@ function createDeterministicTestRuntime(params: {
 
   return defineRuntime({
     id,
+    ...(params.forkMode === "text" ? { refusedSessionOptions: { fork: "unsupported" } } : {}),
     installation: async () => ({
       kind: "available" as const,
       via: "bundled" as const,
     }),
     session: async (_installation, options: SessionOptions): Promise<OarSession> => {
-      const sessionId = options.resume || `native_${crypto.randomUUID()}`;
+      if (options.fork && params.forkMode === "late") throw new UnsupportedOptionError("fork", "not advertised");
+      const sessionId = (!options.fork && options.resume) || `native_${crypto.randomUUID()}`;
       const state = { aborted: false, disposed: false };
       params.onSessionCreated?.({ sessionId, options, state });
 
@@ -238,6 +243,7 @@ function createDeterministicTestRuntime(params: {
           state.disposed = true;
         },
         prompt: async (input: string, promptOpts?: { inputId?: string }) => {
+          params.onPrompt?.(input);
           const reqSeq = seq++;
           const resSeq = seq++;
           const requestId = `prompt_${reqSeq}`;
@@ -744,7 +750,8 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     }
   });
 
-  it("runs Agent=outside × Tool=client over reverse SSH tunnel with Read, rejected Write, and allowed Write/Bash via ACP requestPermission", async () => {
+  it.each(["e2e-test", "@zaimokuza/dsh-acp-adapter"])("routes reverse SSH workspace permissions for %s", async (clientName) => {
+    const dsh = clientName !== "e2e-test";
     const fixture = await setupServerFixture();
     const clientWorkspace = createTempDir("agent-remote-client-ws-");
     fs.writeFileSync(path.join(clientWorkspace, "hello.txt"), "hello from client machine\n", "utf8");
@@ -785,11 +792,12 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     try {
       const init = await conn.agent.request("initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "e2e-test", version: "1.0.0" },
+        clientInfo: { name: clientName, version: "1.0.0" },
       });
       expect(init.protocolVersion).toBe(PROTOCOL_VERSION);
       expect(init.agentCapabilities?.loadSession).toBe(true);
       expect(init.agentCapabilities?.sessionCapabilities?.list).toBeDefined();
+      expect(init.agentCapabilities?.sessionCapabilities?.fork).toBeDefined();
 
       const remoteFakeCwd = "/nonexistent/client/macos/Users/alice/my-repo";
       const { sessionId } = await conn.agent.request("session/new", {
@@ -840,7 +848,7 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
 
       // 3. Write with allow_always: file IS created on client workspace
       updates.length = 0;
-      nextDecision = "allow_always";
+      nextDecision = dsh ? "allow_once" : "allow_always";
       const allowWriteRes = await conn.agent.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "WRITE:allowed.txt:created via reverse tunnel" }],
@@ -851,13 +859,13 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         "created via reverse tunnel",
       );
 
-      // 4. Second Write should skip permission prompt thanks to allow_always memory
+      // 4. Only standalone clients can cache a session grant
       const secondWriteRes = await conn.agent.request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: "WRITE:allowed2.txt:second write" }],
       });
       expect(secondWriteRes.stopReason).toBe("end_turn");
-      expect(permissionRequests.length).toBe(2);
+      expect(permissionRequests.length).toBe(dsh ? 3 : 2);
       expect(fs.readFileSync(path.join(clientWorkspace, "allowed2.txt"), "utf8")).toBe(
         "second write",
       );
@@ -870,8 +878,13 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         prompt: [{ type: "text", text: "BASH:cat allowed.txt" }],
       });
       expect(bashRes.stopReason).toBe("end_turn");
-      expect(permissionRequests.length).toBe(3);
-      expect(permissionRequests[2]?.toolCall.name).toBe("Bash");
+      expect(permissionRequests.length).toBe(dsh ? 4 : 3);
+      expect(permissionRequests.at(-1)?.toolCall.name).toBe("Bash");
+      for (const req of permissionRequests) {
+        expect(req.options.map(o => o.kind)).toEqual(dsh
+          ? ["allow_once", "reject_once"]
+          : ["allow_once", "allow_always", "reject_once"]);
+      }
       const bashText = updates
         .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
         .map((u) => (u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text" ? u.update.content.text : ""))
@@ -1105,12 +1118,17 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     }
   });
 
-  it("persists session/list & session/load replay, enforces cross-user isolation, and cleans up fail-fast on disconnect", async () => {
+  it.each(["native", "text", "late"])("persists fork history and enforces isolation (%s)", async (forkMode) => {
+    const textFork = forkMode !== "native";
+    const inputs: string[] = [];
     const createdStates: Array<{ aborted: boolean; disposed: boolean }> = [];
+    const opens: Array<{ sessionId: string; options: SessionOptions }> = [];
     let cleanupCount = 0;
 
     const runtime = createDeterministicTestRuntime({
-      onSessionCreated: ({ state }) => {
+      forkMode, onPrompt: input => inputs.push(input),
+      onSessionCreated: ({ state, sessionId, options }) => {
+        opens.push({ sessionId, options });
         createdStates.push(state);
       },
     });
@@ -1162,6 +1180,11 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         prompt: [{ type: "text", text: "Remember this conversation" }],
       });
 
+      // Disconnect before the first child prompt to exercise the persisted history cutoff.
+      const pendingFork = forkMode === "text" ? await c1.agent.request("session/fork", {
+        sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+      }) : undefined;
+
       // Disconnect abruptly and verify fail-fast cleanup
       c1.close();
       await aliceConn1.close();
@@ -1200,9 +1223,11 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
       try {
         await c2.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
         const listRes = await c2.agent.request("session/list", { cwd: clientWorkspace });
-        expect(listRes.sessions.length).toBe(1);
-        expect(listRes.sessions[0]?.sessionId).toBe(aliceSessionId);
-        expect(listRes.sessions[0]?.title).toContain("Remember this conversation");
+        expect(listRes.sessions.length).toBe(pendingFork ? 2 : 1);
+        expect(listRes.sessions.find(row => row.sessionId === aliceSessionId)?.title).toContain("Remember this conversation");
+        if (pendingFork) {
+          expect(listRes.sessions.find(row => row.sessionId === pendingFork.sessionId)?.title).toStartWith("[文本分叉]");
+        }
 
         await c2.agent.request("session/load", {
           sessionId: aliceSessionId,
@@ -1216,6 +1241,54 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         if (replayed[1]?.update.sessionUpdate === "agent_message_chunk" && replayed[1].update.content.type === "text") {
           expect(replayed[1].update.content.text).toBe("ECHO:Remember this conversation");
         }
+
+        let invalidCursorErr: unknown = null;
+        try {
+          await c2.agent.request("session/fork", {
+            sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [], cursorId: "unknown",
+          });
+        } catch (err) {
+          invalidCursorErr = err;
+        }
+        expect(invalidCursorErr).toBeTruthy();
+        const fork = pendingFork ?? await c2.agent.request("session/fork", {
+          sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+        });
+        expect(fork.sessionId).not.toBe(aliceSessionId);
+        if (textFork) {
+          expect(fork._meta?.["agent-share/forkMode"]).toBe("text");
+          expect(opens).toHaveLength(1);
+        } else {
+          expect(opens[1]?.options.resume).toBe(opens[0]?.sessionId);
+          expect(opens[1]?.options.fork).toEqual({});
+        }
+        const original = replayed.map((event) => event.update);
+        replayed.length = 0;
+        await c2.agent.request("session/load", {
+          sessionId: fork.sessionId, cwd: clientWorkspace, mcpServers: [],
+        });
+        expect(replayed.map((event) => event.update)).toEqual(original);
+        await c2.agent.request("session/prompt", {
+          sessionId: fork.sessionId, prompt: [{ type: "text", text: "child only" }],
+        });
+        expect(opens[1]?.sessionId).not.toBe(opens[0]?.sessionId);
+        if (textFork) {
+          expect(opens[1]?.options.resume).toBeUndefined();
+          expect(opens[1]?.options.fork).toBeUndefined();
+          expect(inputs[1]).toContain("ECHO:Remember this conversation");
+          expect(inputs[1]).toEndWith("child only");
+          await c2.agent.request("session/prompt", {
+            sessionId: fork.sessionId, prompt: [{ type: "text", text: "next" }],
+          });
+          expect(inputs[2]).toBe("next");
+        } else {
+          expect(inputs[1]).toBe("child only");
+        }
+        replayed.length = 0;
+        await c2.agent.request("session/load", {
+          sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+        });
+        expect(replayed.map((event) => event.update)).toEqual(original);
       } finally {
         c2.close();
         await aliceConn2.close();
@@ -1244,13 +1317,26 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         await cOther.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION });
         const otherList = await cOther.agent.request("session/list", {});
         expect(otherList.sessions).toEqual([]);
-        await expect(
-          cOther.agent.request("session/load", {
+        let otherForkErr: unknown = null;
+        try {
+          await cOther.agent.request("session/fork", {
+            sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+          });
+        } catch (err) {
+          otherForkErr = err;
+        }
+        expect(otherForkErr).toBeTruthy();
+        let otherLoadErr: unknown = null;
+        try {
+          await cOther.agent.request("session/load", {
             sessionId: aliceSessionId,
             cwd: clientWorkspace,
             mcpServers: [],
-          }),
-        ).rejects.toThrow();
+          });
+        } catch (err) {
+          otherLoadErr = err;
+        }
+        expect(otherLoadErr).toBeTruthy();
       } finally {
         cOther.close();
         await aliceOtherAgent.close();
@@ -1281,13 +1367,26 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
         const bobList = await cBob.agent.request("session/list", {});
         expect(bobList.sessions).toEqual([]);
 
-        await expect(
-          cBob.agent.request("session/load", {
+        let bobForkErr: unknown = null;
+        try {
+          await cBob.agent.request("session/fork", {
+            sessionId: aliceSessionId, cwd: clientWorkspace, mcpServers: [],
+          });
+        } catch (err) {
+          bobForkErr = err;
+        }
+        expect(bobForkErr).toBeTruthy();
+        let bobLoadErr: unknown = null;
+        try {
+          await cBob.agent.request("session/load", {
             sessionId: aliceSessionId,
             cwd: clientWorkspace,
             mcpServers: [],
-          }),
-        ).rejects.toThrow();
+          });
+        } catch (err) {
+          bobLoadErr = err;
+        }
+        expect(bobLoadErr).toBeTruthy();
       } finally {
         cBob.close();
         await bobConn.close();

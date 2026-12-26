@@ -18,6 +18,7 @@ import {
   type NetworkPolicy,
   type PlatformSupport,
 } from "@microsoft/mxc-sdk/v1";
+import type { SandboxExecConfig } from "../engine/sandbox-exec-runner.ts";
 import type { AgentPlacement } from "../contracts/index.ts";
 import { startAntiLanProxy, type AntiLanProxyServer } from "../network/anti-lan-proxy.ts";
 import { getForbiddenEgressCidrs } from "../network/ip-guard.ts";
@@ -704,11 +705,14 @@ export async function runInSandbox(options: SandboxExecutionOptions): Promise<Ex
           : path.resolve(options.workspaceRoot),
         sessionTempDir: path.resolve(sessionTempDir),
         networkMode,
+        // The child rebuilds the policy. Forward the resolved URL, including
+        // the macOS proxy owned by this process until the command exits.
+        proxyUrl,
         timeoutMs: options.timeoutMs,
         extraEnv: options.extraEnv,
         extraReadonlyPaths: options.extraReadonlyPaths ? [...options.extraReadonlyPaths] : undefined,
         extraDeniedPaths: options.extraDeniedPaths ? [...options.extraDeniedPaths] : undefined,
-      }),
+      } satisfies SandboxExecConfig),
       { mode: 0o600 },
     );
 

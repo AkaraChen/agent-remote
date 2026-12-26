@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 describe("Stage 19 Path 1: Sandbox default off, no silent download on init(), async download on settings toggle, and composer guidance", () => {
-  it("defaults sandboxFeatureEnabled=false, skips silent download on init() even with exposeLocalRuntime=true, blocks /sandbox on & setSessionSandbox when !binaryReady, and downloads asynchronously on setSandboxFeatureEnabled(true)", async () => {
+  it("defaults sandboxFeatureEnabled=false and exposeLocalRuntime=false, skips silent download on init(), blocks /sandbox on & setSessionSandbox when !binaryReady, and downloads asynchronously on setSandboxFeatureEnabled(true)", async () => {
     const dshHome = createTempDir("dsh-stage19-p1-");
     const fetchCalls: string[] = [];
     const commands = new Map<
@@ -113,10 +113,10 @@ describe("Stage 19 Path 1: Sandbox default off, no silent download on init(), as
     try {
       const initSnap = await plugin.init();
 
-      // 1. Defaults: sandboxFeatureEnabled=false, exposeLocalRuntime=true, ZERO network downloads on init()
+      // 1. Defaults: sandboxFeatureEnabled=false, exposeLocalRuntime=false, ZERO network downloads on init()
       expect(initSnap.settings.sandboxFeatureEnabled).toBe(false);
-      expect(DEFAULT_LOCAL_SERVER_CONFIG.exposeLocalRuntime).toBe(true);
-      expect(initSnap.settings.localServer.exposeLocalRuntime).toBe(true);
+      expect(DEFAULT_LOCAL_SERVER_CONFIG.exposeLocalRuntime).toBe(false);
+      expect(initSnap.settings.localServer.exposeLocalRuntime).toBe(false);
       expect(initSnap.binary.state).toBe("idle");
       expect(fetchCalls).toEqual([]);
 

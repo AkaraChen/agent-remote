@@ -137,11 +137,42 @@ it("only uses legacy settings when both the adapter and namespace API exist", as
     set(_key: string, value: unknown) { writes.push(value); },
   };
   const plugins = { has: () => true };
-  await new AcpAdapterSynchronizer({ settings }).sync({});
+  const providers: string[] = [];
+  const withoutAdapter = new AcpAdapterSynchronizer({
+    settings,
+    subagents: { registerProvider(provider) { providers.push(provider.name); return () => {}; } },
+  });
+  const result = await withoutAdapter.sync({
+    "ar-local-demo": { name: "Demo", command: "agent-remote", args: ["local"], env: {} },
+  });
+  expect(result.acpAdapterInstalled).toBe(false);
+  expect(providers).toEqual(["ar-local-demo"]);
+  withoutAdapter.dispose();
   await new AcpAdapterSynchronizer({ plugins, settings: { set: settings.set } }).sync({});
   expect(writes).toHaveLength(0);
   await new AcpAdapterSynchronizer({ plugins, settings }).sync({});
   expect(writes).toEqual([{ agents: { manual: { command: "keep" } } }]);
+});
+
+it("keeps probe results on the correct device when another row is removed", async () => {
+  const { RemoteServersManager } = await import("../src/host/remote-servers.ts");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const path = join(tmpdir(), "agent-share-probe-" + randomBytes(8).toString("hex"));
+  const gate = Promise.withResolvers<string>();
+  const manager = new RemoteServersManager({
+    dshHome: path,
+    initialCards: [{ ...card, id: "before" }, card, { ...card, id: "after" }],
+    ensureBinary: () => gate.promise,
+    resolveCardHost: () => "127.0.0.1:1",
+  });
+  const probe = manager.probeCard(card.id);
+  await manager.deleteCard("before");
+  gate.resolve(join(path, "missing"));
+  await expect(probe).rejects.toThrow("Local agent-remote");
+  expect(manager.listCards().map(c => c.id)).toEqual([card.id, "after"]);
+  expect(manager.getCard(card.id)?.lastError).toContain("ENOENT");
+  expect(manager.getCard("after")?.lastError).toBeFalsy();
 });
 
 it("reports a missing local device CLI before requesting a bridge key", async () => {
@@ -161,4 +192,133 @@ it("reports a missing local device CLI before requesting a bridge key", async ()
   expect(manager.getCard(card.id)?.lastError).toContain(missing);
   expect(manager.getCard(card.id)?.lastError).toContain("ENOENT");
   expect(bridgeKey).not.toHaveBeenCalled();
+});
+
+it("clears local and remote ACP entries on disable even during an edit", async () => {
+  const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
+  const manual = { manual: { command: "keep" }, "ar-custom": { command: "other" } };
+  let config: Record<string, unknown> = { agents: manual, other: true };
+  const sync = new AcpAdapterSynchronizer({
+    configEditor: {
+      entries: () => [{ id: "dsh-acp-adapter", options: {} }],
+      async edit<T>(_entry: unknown, update: (current: T) => T) {
+        await Promise.resolve();
+        config = update(config as T) as Record<string, unknown>;
+      },
+    },
+  });
+  const entries = {
+    "ar-local-pi": { name: "Pi", command: "/bin/agent-remote", args: ["local"], env: {} },
+    "ar-haru-codex": { name: "Codex", command: "agent-remote", args: ["connect"], env: {} },
+  };
+  const writing = sync.sync(entries);
+  const stopping = sync.dispose();
+  await writing;
+  await stopping;
+  await sync.sync(entries);
+  expect(config).toEqual({ agents: manual, other: true });
+  expect(sync.getSyncedEntryIds()).toEqual([]);
+});
+
+it("syncs local entries when explicitly enabled and cleans up removed entries including local-prefixed remote IDs", async () => {
+  const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
+  const local = { name: "Pi", command: "/bin/agent-remote", args: ["local"], env: {} };
+  const remote = { ...local, args: ["connect"] };
+  const manual = { command: "codex" };
+  let agents: Record<string, unknown> = { "ar-local-pi": local, codex: manual };
+  const sync = new AcpAdapterSynchronizer({
+    plugins: { has: () => true },
+    settings: {
+      get<T>() { return { agents } as T; },
+      set(_key, value) { agents = (value as { agents: typeof agents }).agents; },
+    },
+  });
+  const other = { ...remote, name: "Pi (laptop)" };
+  // When exposeLocalRuntime=true, ar-local-* is included in entries and synced
+  await sync.sync({ "ar-local-pi": local, "ar-local-office-pi": remote, "ar-laptop-pi": other });
+  expect(agents).toEqual({ codex: manual, "ar-local-pi": local, "ar-local-office-pi": remote, "ar-laptop-pi": other });
+  // When exposeLocalRuntime=false (default), ar-local-* is omitted from entries and removed on sync
+  await sync.sync({ "ar-local-office-pi": remote });
+  expect(agents).toEqual({ codex: manual, "ar-local-office-pi": remote });
+  await sync.dispose();
+  expect(agents).toEqual({ codex: manual });
+});
+
+it("delegates subagent tool approval to the DSH parent turn and fails closed", async () => {
+  const { requestSubagentApproval } = await import("../src/host/acp-sync.ts");
+  const parent = { session: { header: { cwd: "/tmp" } } };
+  const params = {
+    toolCall: { name: "Bash", title: "Allow Bash?", rawInput: { command: "pwd" } },
+    options: [{ kind: "allow_once", optionId: "yes" }, { kind: "reject_once", optionId: "no" }],
+  };
+  const controller = new AbortController();
+  let decision = "allowed-once";
+  const request = mock(async (_input: unknown) => decision);
+  const ctx = { get: (name: string) => name === "approval" ? { request } : undefined };
+  const ask = () => requestSubagentApproval(ctx, parent, params, controller.signal);
+  expect(await ask()).toEqual({ outcome: "selected", optionId: "yes" });
+  expect(request.mock.calls[0]?.[0]).toMatchObject({ agent: parent, commandLine: "pwd", toolName: "Bash" });
+  decision = "rejected";
+  expect(await ask()).toEqual({ outcome: "selected", optionId: "no" });
+  decision = "unavailable";
+  expect(await ask()).toEqual({ outcome: "cancelled" });
+  expect(await requestSubagentApproval({}, parent, params, controller.signal)).toEqual({ outcome: "cancelled" });
+  controller.abort();
+  expect(await ask()).toEqual({ outcome: "cancelled" });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("follows the live Full Access preset only for managed workspace calls", async () => {
+  const { AcpAdapterSynchronizer, requestSubagentApproval } = await import("../src/host/acp-sync.ts");
+  let rule!: (...args: unknown[]) => unknown;
+  const off = mock(() => {});
+  const session = { header: { cwd: "/tmp" } };
+  let preset = "danger-full-access";
+  let provider = "acp-ar-office-codex";
+  const agent = { session, model: { current: () => ({ provider }) } };
+  const approval = mock(async () => "rejected");
+  const ctx = {
+    on(event: string, fn: typeof rule) {
+      expect(event).toBe("dsh-acp/binary-permission-policy");
+      rule = fn;
+      return off;
+    },
+    get(key: string) {
+      if (key === "permissionPresets") return { current: (s: unknown) => s === session ? preset : "custom" };
+      if (key === "approval") return { request: approval };
+    },
+  };
+  const sync = new AcpAdapterSynchronizer(ctx);
+  await sync.sync({ "ar-office-codex": { name: "Codex", command: "agent-remote", args: ["connect"], env: {} } });
+  const params = {
+    toolCall: { toolCallId: "perm_123", name: "Bash" },
+    options: ["allow_once", "reject_once"].map(kind => ({ kind, optionId: kind })),
+  };
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const ask = () => rule({ agent, params, signal }, async () => "next");
+  const child = () => requestSubagentApproval(ctx, agent, params, signal);
+  for (const name of ["Write", "Edit", "Bash"]) {
+    params.toolCall.name = name;
+    expect(await ask()).toBe("allow-once");
+    expect(await child()).toEqual({ outcome: "selected", optionId: "allow_once" });
+  }
+  expect(approval).not.toHaveBeenCalled();
+  for (preset of ["auto", "workspace-write", "custom"]) {
+    expect(await ask()).toBe("next");
+    expect(await child()).toEqual({ outcome: "selected", optionId: "reject_once" });
+  }
+  preset = "danger-full-access";
+  provider = "acp-ar-other-codex";
+  expect(await ask()).toBe("next");
+  provider = "acp-ar-office-codex";
+  params.toolCall.toolCallId = "native";
+  expect(await ask()).toBe("next");
+  params.toolCall.toolCallId = "perm_123";
+  expect(await ask()).toBe("allow-once");
+  controller.abort();
+  expect(await ask()).toBe("cancelled");
+  expect(await child()).toEqual({ outcome: "cancelled" });
+  await sync.dispose();
+  expect(off).toHaveBeenCalledTimes(1);
 });

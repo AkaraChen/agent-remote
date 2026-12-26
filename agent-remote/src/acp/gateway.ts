@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Readable, Writable, type Duplex } from "node:stream";
+import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import {
   agent as createAcpAgentApp,
   ndJsonStream,
@@ -13,12 +14,13 @@ import {
   type ContentBlock,
   type PermissionOption,
   type SessionConfigSelectOptions,
-  type SessionUpdate,
   type StopReason,
   type ToolKind,
-} from "@agentclientprotocol/sdk";
+} from "@agentclientprotocol/sdk/unstable";
 import {
   defaultRuntimes,
+  installedSessionCapabilities,
+  UnsupportedOptionError,
   type AvailableInstallation,
   type ModelEntry,
   type Runtime,
@@ -72,8 +74,10 @@ import {
   discoverRuntimeModels,
   resolveEffectiveOarModelAndEffort,
 } from "./model-catalog.ts";
+import { forkHistory, withForkHistory } from "./fork-history.ts";
 import {
   appendAcpSessionEvent,
+  copyAcpSessionEvents,
   createAcpSession,
   getAcpSessionEvents,
   getNextSessionEventSeq,
@@ -192,12 +196,13 @@ function toolKindForName(toolName: string): ToolKind {
   return "other";
 }
 
-function buildDefaultPermissionOptions(): PermissionOption[] {
-  return [
+function buildDefaultPermissionOptions(dsh: boolean): PermissionOption[] {
+  const options: PermissionOption[] = [
     { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
     { optionId: "allow_always", name: "Allow for this session", kind: "allow_always" },
     { optionId: "reject_once", name: "Reject", kind: "reject_once" },
   ];
+  return dsh ? options.filter(option => option.kind !== "allow_always") : options;
 }
 
 function deriveSessionTitle(promptText: string): string {
@@ -298,6 +303,7 @@ export async function serveAcpOverChannel(
 
   const managedSessions = new Map<string, ActiveManagedSession>();
   let connectionClosed = false;
+  let isDshClient = false;
 
   const canUseClientTools =
     Boolean(options.localMode) ||
@@ -307,9 +313,17 @@ export async function serveAcpOverChannel(
   const canUseSandboxTools = probeSandboxCapabilities().canEnforceNoneNetwork;
   const supportsWorkspaceToolsSwitch = canUseClientTools && canUseSandboxTools;
   const buildToolsConfig = (currentTools: "client" | "sandbox") => ({
-    supported: supportsWorkspaceToolsSwitch,
+    supported: !isDshClient && supportsWorkspaceToolsSwitch,
     currentTools,
   });
+
+  function requireDshWorkspace(tools: string | null | undefined) {
+    if (isDshClient && (tools ?? options.execCommand.tools) !== "client") {
+      throw RequestError.invalidParams(
+        "DSH uses the local workspace. Start a new local workspace session to continue.",
+      );
+    }
+  }
 
   const revokeToken = (token: string) => {
     if (options.proxyTokenStore) {
@@ -429,7 +443,7 @@ export async function serveAcpOverChannel(
       if (req.readOnly || !isDestructiveWorkspaceTool(req.toolName)) {
         return { allowed: true };
       }
-      if (allowedAlwaysTools.has(req.toolName)) {
+      if (!isDshClient && allowedAlwaysTools.has(req.toolName)) {
         return { allowed: true };
       }
       if (req.signal.aborted || connectionClosed) {
@@ -447,7 +461,7 @@ export async function serveAcpOverChannel(
           status: "pending",
           rawInput: req.input,
         },
-        options: buildDefaultPermissionOptions(),
+        options: buildDefaultPermissionOptions(isDshClient),
       });
 
       if (response.outcome.outcome === "cancelled") {
@@ -455,7 +469,7 @@ export async function serveAcpOverChannel(
       }
 
       const selected = response.outcome.optionId;
-      if (selected === "allow_always") {
+      if (!isDshClient && selected === "allow_always") {
         allowedAlwaysTools.add(req.toolName);
         return { allowed: true };
       }
@@ -507,7 +521,7 @@ export async function serveAcpOverChannel(
                         ? opt.kind
                         : "allow_once",
                   }))
-                : buildDefaultPermissionOptions();
+                : buildDefaultPermissionOptions(isDshClient);
 
             const res = await client.request("session/request_permission", {
               sessionId: managed.sessionId,
@@ -532,7 +546,7 @@ export async function serveAcpOverChannel(
                   kind: "option",
                   optionId: matched.optionId,
                 });
-              } else if (chosen === "allow_once" || chosen === "allow_always") {
+              } else if (!prompt.options.length && (chosen === "allow_once" || (!isDshClient && chosen === "allow_always"))) {
                 await oarSession.answerApproval?.(record.id, { kind: "allow_once" });
               } else {
                 await oarSession.answerApproval?.(record.id, {
@@ -1057,8 +1071,15 @@ export async function serveAcpOverChannel(
     }
   };
 
+  const supportsNativeFork = !installedSessionCapabilities(
+    admission.runtime, admission.installation,
+  ).refusedSessionOptions?.fork;
+
   const acpApp = createAcpAgentApp({ name: "agent-remote" })
-    .onRequest("initialize", async () => {
+    .onRequest("initialize", async ({ params }) => {
+      // A binary choice lets the DSH adapter forward each decision to native approval.
+      const name = params.clientInfo?.name;
+      isDshClient = name === "@zaimokuza/dsh-acp-adapter" || name === "dsh-agent-share";
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: {
@@ -1068,6 +1089,7 @@ export async function serveAcpOverChannel(
           },
           sessionCapabilities: {
             list: {},
+            fork: {},
           },
         },
         agentInfo: {
@@ -1079,6 +1101,7 @@ export async function serveAcpOverChannel(
     .onRequest("session/new", async ({ params, client }) => {
       const sessionId = crypto.randomUUID();
       const sessionCwd = params.cwd || options.execCommand.cwd || process.cwd();
+      requireDshWorkspace(options.execCommand.tools);
       const initialTools: "client" | "sandbox" = options.execCommand.tools;
 
       // Validate local workspace cwd BEFORE listModels or DB writes so unsafe
@@ -1124,6 +1147,103 @@ export async function serveAcpOverChannel(
       } catch (err) {
         updateAcpSession(options.db, sessionId, { status: "error" });
         throw err;
+      }
+    })
+    .onRequest("session/fork", async ({ params, client }) => {
+      // DSH can also request a historical Codex message via metadata.
+      const jetbrains = params._meta?.jetbrains as { air?: { fork?: unknown } } | undefined;
+      if (params.cursorId != null || jetbrains?.air?.fork != null) {
+        throw RequestError.invalidParams("Only whole-session forks are available.");
+      }
+      const source = getUserAcpSession(options.db, {
+        sessionId: params.sessionId,
+        userId: options.user.id,
+        agentId: options.execCommand.agentId,
+      });
+      if (!source) throw RequestError.resourceNotFound(params.sessionId);
+      requireDshWorkspace(source.toolsLocation);
+      const nativeId = source.nativeSessionId;
+      const nativeFork = supportsNativeFork && source.pendingForkSeq === null;
+      if ((nativeFork && !nativeId) || managedSessions.get(source.id)?.activeTurnAbort) {
+        throw RequestError.invalidParams("Fork requires an idle session with saved native context.");
+      }
+      const sessionCwd = params.cwd || source.cwd;
+      const selectedTools = source.toolsLocation === "client" || source.toolsLocation === "sandbox"
+        ? source.toolsLocation : options.execCommand.tools;
+      if (options.localMode && selectedTools === "client") {
+        validateLocalClientCwd(sessionCwd, selectedTools);
+      }
+      const initialNextSeq = getNextSessionEventSeq(options.db, source.id);
+      const usableModels = await discoverModelsForCwd(sessionCwd, selectedTools);
+      const config = buildSessionConfigOptions({
+        usableModels, preferredModel: source.model, preferredEffort: source.effort,
+        toolsConfig: buildToolsConfig(selectedTools),
+      });
+      const sessionId = crypto.randomUUID();
+      const managed = await prepareManagedSession({
+        sessionId, sessionCwd, selectedTools, client, usableModels,
+        selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
+        hasCompletedTurn: true, initialNextSeq,
+      });
+      try {
+        let child: OarSession | undefined;
+        if (nativeFork && nativeId) {
+          // Never retry a failed fork as a resume: it would bind the parent to the child.
+          const effective = resolveEffectiveOarModelAndEffort({
+            usableModels, selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
+          });
+          try {
+            child = await admission.runtime.session(managed.effectiveInstallation, {
+              ...buildOarSessionOptions({
+                cwd: managed.workspaceRoot, runtime: admission.runtime,
+                installation: managed.effectiveInstallation, mcpEndpoint: managed.mcpEndpoint,
+                tokenFileDir: managed.sessionTempDir, env: managed.extraEnv,
+                model: effective.model, effort: effective.effort, resumeNativeSessionId: nativeId,
+              }),
+              fork: {},
+            });
+          } catch (error) {
+            // Some ACP agents advertise capabilities only after the subprocess starts.
+            if (!(error instanceof UnsupportedOptionError && error.option === "fork")) throw error;
+          }
+        }
+        if (managed.disposed || connectionClosed) {
+          await child?.dispose();
+          throw RequestError.invalidParams("Connection closed during fork.");
+        }
+        if (child) {
+          if (!child.id || child.id === nativeId) {
+            await child.dispose();
+            throw RequestError.invalidParams("Runtime did not create an independent session.");
+          }
+          managed.oarSession = child;
+          managed.oarDirty = false;
+          attachOarSessionListeners(managed, child, client);
+        } else {
+          // Text forks open lazily like session/new. The stored cutoff survives
+          // reconnects and excludes the child's own prompts on retries.
+          if (!forkHistory(getAcpSessionEvents(options.db, source.id))) {
+            throw RequestError.invalidParams("A text fork requires a saved assistant response.");
+          }
+          managed.hasCompletedTurn = false;
+        }
+        options.db.transaction((tx) => {
+          if (getNextSessionEventSeq(tx, source.id) !== initialNextSeq) {
+            throw RequestError.invalidParams("Source changed during fork.");
+          }
+          createAcpSession(tx, {
+            id: sessionId, userId: source.userId, agentId: source.agentId,
+            cwd: sessionCwd, placement: options.execCommand.placement,
+            model: config.selectedModel, effort: config.selectedEffort, toolsLocation: selectedTools,
+            nativeSessionId: child?.id, pendingForkSeq: child ? null : initialNextSeq,
+            title: child ? source.title : "[文本分叉] " + (source.title ?? "").replace(/^\[文本分叉\] /, ""),
+          });
+          copyAcpSessionEvents(tx, source.id, sessionId);
+        });
+        return { sessionId, configOptions: config.configOptions, _meta: { "agent-share/forkMode": child ? "native" : "text" } };
+      } catch (error) {
+        await disposeManagedSession(managed);
+        throw error;
       }
     })
     .onRequest("session/set_config_option", async ({ params }) => {
@@ -1346,10 +1466,19 @@ export async function serveAcpOverChannel(
         );
       }
 
+      if (managed.activeTurnAbort) throw RequestError.invalidParams("Session already has an active turn.");
       const promptText = extractPromptText(params.prompt);
       if (!promptText) {
         throw RequestError.invalidParams("Prompt must contain at least one text block.");
       }
+
+      const row = getUserAcpSession(options.db, {
+        sessionId: managed.sessionId, userId: options.user.id, agentId: options.execCommand.agentId,
+      });
+      if (!row) throw RequestError.resourceNotFound(managed.sessionId);
+      const history = row.pendingForkSeq === null ? undefined
+        : forkHistory(getAcpSessionEvents(options.db, row.id, row.pendingForkSeq));
+      if (row.pendingForkSeq !== null && !history) throw RequestError.invalidParams("Fork history is unavailable.");
 
       // Persist user message chunk in acpSessionEvents (not re-sent as agent output,
       // only stored for session/load history replay).
@@ -1373,7 +1502,7 @@ export async function serveAcpOverChannel(
 
       try {
         const liveOarSession = await ensureLiveOarSession(managed, client);
-        const run = await promptAndWait(liveOarSession, promptText, {
+        const run = await promptAndWait(liveOarSession, history ? withForkHistory(history, promptText) : promptText, {
           signal: turnAbort.signal,
         });
 
@@ -1387,6 +1516,7 @@ export async function serveAcpOverChannel(
         });
         updateAcpSession(options.db, managed.sessionId, {
           nativeSessionId: liveOarSession.id,
+          ...(history && run.kind === "ended" && run.outcome.kind === "completed" ? { pendingForkSeq: null } : {}),
           ...(!existingRow?.title ? { title: deriveSessionTitle(promptText) } : {}),
         });
 
@@ -1436,6 +1566,7 @@ export async function serveAcpOverChannel(
         throw RequestError.resourceNotFound(params.sessionId);
       }
 
+      requireDshWorkspace(row.toolsLocation);
       const historyUpdates = getAcpSessionEvents(options.db, row.id);
       for (const update of historyUpdates) {
         await client.notify("session/update", {
@@ -1480,7 +1611,7 @@ export async function serveAcpOverChannel(
           usableModels,
           selectedModel: builtConfig.selectedModel,
           selectedEffort: builtConfig.selectedEffort,
-          hasCompletedTurn: historyUpdates.length > 0,
+          hasCompletedTurn: row.pendingForkSeq === null && historyUpdates.length > 0,
           initialNextSeq: nextSeq,
         });
         configOptions = builtConfig.configOptions;

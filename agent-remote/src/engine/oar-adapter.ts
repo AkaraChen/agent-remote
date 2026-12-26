@@ -12,6 +12,7 @@ import {
 } from "@botiverse/oar";
 import { toolResultText } from "@botiverse/oar/observe";
 import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
+import { ACP_GATED_TOOLS } from "./mcp-bridge.ts";
 
 export const CONFLICTING_BUILTIN_TOOLS = [
   "Read",
@@ -136,7 +137,12 @@ export function buildOarSessionOptions(params: {
       tokenFileDir: params.tokenFileDir,
     });
     if (serverCfg) {
-      mcpServers = [serverCfg];
+      // The OAR patch suppresses Codex's duplicate MCP confirmation only for
+      // tools already gated by session/request_permission at our endpoint.
+      const server = params.runtime.id === "codex"
+        ? { ...serverCfg, acpApprovedTools: ACP_GATED_TOOLS }
+        : serverCfg;
+      mcpServers = [server];
     }
   }
 

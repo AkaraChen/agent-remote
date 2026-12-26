@@ -1,10 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#111827"/>
-  <rect x="12" y="14" width="40" height="24" rx="5" stroke="#38BDF8" stroke-width="3"/>
-  <path d="M20 24L25 28L20 32" stroke="#F8FAFC" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M29 32H37" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>
-  <circle cx="22" cy="48" r="4" fill="#34D399"/>
-  <circle cx="42" cy="48" r="4" fill="#38BDF8"/>
-  <path d="M26 48H38" stroke="#94A3B8" stroke-width="2.5" stroke-linecap="round"/>
-  <path d="M32 38V48" stroke="#94A3B8" stroke-width="2.5" stroke-linecap="round"/>
+  <title>Agent Share</title>
+  <defs>
+    <linearGradient id="terminal" x1="7" y1="10" x2="47" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#63C8FF"/>
+      <stop offset="1" stop-color="#526BFA"/>
+    </linearGradient>
+    <linearGradient id="share" x1="28" y1="54" x2="54" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#39AEEA"/>
+      <stop offset="1" stop-color="#3AE0B1"/>
+    </linearGradient>
+  </defs>
+  <path d="M18 47H12a6 6 0 0 1-6-6V16a6 6 0 0 1 6-6h32a6 6 0 0 1 6 6v4"
+        stroke="url(#terminal)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M16 20l7 7-7 7M29 33h6" stroke="#66ABFF" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M23 55Q24 36 43 34V26Q43 24 45 25.5L60 38Q61.5 39.5 60 41L45 53Q43 54.5 43 52V44Q31 44 24 55.5Q23 57 23 55Z" fill="url(#share)"/>
 </svg>

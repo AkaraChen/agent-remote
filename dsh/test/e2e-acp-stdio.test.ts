@@ -333,7 +333,7 @@ async function runRawEntryAcpRoundTrip(
   try {
     const initRes = await client.request("initialize", {
       protocolVersion: 1,
-      clientInfo: { name: "dsh-plugin-e2e", version: "0.1.0" },
+      clientInfo: { name: "@zaimokuza/dsh-acp-adapter", version: "0.1.0" },
       clientCapabilities: {},
     });
     expect(initRes.protocolVersion).toBe(1);
@@ -556,7 +556,7 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       expect(entry.catalogId).toBe("claude-acp");
       expect("runtime" in entry).toBe(false);
 
-      // 1. Direct stdio ACP v1 using RAW synced entry
+      // 1. Direct stdio ACP v1 using the local provider entry
       const localRoundTrip = await runRawEntryAcpRoundTrip(
         entry,
         workspaceDir,
@@ -568,7 +568,6 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
       expect(localRoundTrip.initialConfigOptions?.map((o) => o.id)).toEqual([
         "model",
         "reasoning_effort",
-        "workspace_tools",
       ]);
 
       // 2. Real SubagentProvider.start() end-to-end with ContentBlock[] prompt & output
@@ -685,7 +684,11 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         placement: "outside",
       });
 
-      await plugin.rpc.probeRemoteServer("ssh-box");
+      // Saving an enabled connection must publish the discovered profiles.
+      expect(acpEntry.options.config?.agents).toHaveProperty("ar-ssh-box-claude");
+      await plugin.rpc.toggleRemoteServer("ssh-box", false);
+      expect(acpEntry.options.config?.agents).not.toHaveProperty("ar-ssh-box-claude");
+      await plugin.rpc.toggleRemoteServer("ssh-box", true);
 
       // Pull RAW entry straight from synced dsh-acp-adapter config
       const syncedAcp = acpEntry.options.config as {
@@ -711,7 +714,7 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         ],
       );
       expect(remoteRoundTrip.initialConfigOptions).toBeDefined();
-      expect(remoteRoundTrip.initialConfigOptions).toHaveLength(3);
+      expect(remoteRoundTrip.initialConfigOptions).toHaveLength(2);
       expect(remoteRoundTrip.initialConfigOptions![0]).toMatchObject({
         id: "model",
         category: "model",
@@ -722,10 +725,7 @@ describe("Synced ACP entry & SubagentProvider stdio E2E", () => {
         category: "thought_level",
         currentValue: "high",
       });
-      expect(remoteRoundTrip.initialConfigOptions![2]).toMatchObject({
-        id: "workspace_tools",
-        currentValue: "client",
-      });
+      expect(remoteRoundTrip.finalConfigOptions?.map((o) => o.id)).toEqual(["model", "reasoning_effort"]);
       expect(remoteRoundTrip.finalConfigOptions![0]).toMatchObject({
         id: "model",
         currentValue: "opus",

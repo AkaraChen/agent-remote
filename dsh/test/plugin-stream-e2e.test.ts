@@ -1,9 +1,12 @@
+import { isPortAvailableOnIp } from "../src/host/port-scanner.ts";
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn as spawnChild } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import { createHash } from "node:crypto";
+import { MemberDevices } from "../src/host/member-devices.ts";
 import { mockRemote } from "./stream-fixture.ts";
 
 import { fetchRemoteAgents } from "../../agent-remote/src/client/ssh-client.ts";
@@ -260,10 +263,16 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         }),
       ).rejects.toThrow();
       const remote = mockRemote("dev-lab-gpu");
+      const file = path.join(dshHome, "member-devices.json");
+      const labels = new MemberDevices(file);
+      remote.host.hostStatus = () => ({
+        deviceId: "dev-lab-gpu",
+        connectedClients: [{ deviceId: "peer", name: "Office Mac", platform: "darwin" }],
+      });
       provider = new AgentShareStreamHost({ get: () => remote.host }, () => ({
         port: sshServer!.devicePort!,
         key,
-      }));
+      }), labels);
       const acpEntry: CordisEntryLike = {
         id: "dsh-acp-adapter",
         options: {
@@ -357,6 +366,20 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
 
         expect(migrated.settings.remoteServers[0]?.dshRemoteWebPort).toBeUndefined();
         expect(migrated.settings.remoteServers[0]?.fingerprint).toBe(sshServer.hostKeyFingerprint);
+        expect(migrated.settings.remoteServers[0]?.agents.map(a => a.id)).toContain("p2p-test-agent");
+        const member = {
+          id: "dsh-" + createHash("sha256").update("peer").digest("hex"),
+          isDevice: true, username: "DSH legacy", banned: false, disabledAgents: [], shareSecret: null,
+        };
+        expect(new MemberDevices(file).describe(member)).toMatchObject({
+          deviceName: "Office Mac", devicePlatform: "darwin", username: "DSH legacy",
+        });
+        expect(labels.describe({ ...member, isDevice: false }).deviceName).toBeUndefined();
+        labels.forget(member.id);
+        expect(new MemberDevices(file).describe(member).deviceName).toBeUndefined();
+        provider.status([member]);
+        expect(labels.describe(member).deviceName).toBe("Office Mac");
+        remote.host.hostStatus = () => ({ deviceId: "dev-lab-gpu" });
         const probedSnap = await controller.rpc.probeRemoteServer("lab-p2p");
         const p2pCard = probedSnap.settings.remoteServers.find((c) => c.id === "lab-p2p");
         expect(p2pCard?.authMode).toBe("device");
@@ -489,6 +512,11 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
         await controller.rpc.toggleRemoteServer("lab-p2p", false);
         expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
 
+        expect(acpEntry.options.config?.agents).not.toHaveProperty("ar-lab-p2p-p2p-test-agent");
+        await controller.rpc.toggleRemoteServer("lab-p2p", true);
+        expect(acpEntry.options.config?.agents).toHaveProperty("ar-lab-p2p-p2p-test-agent");
+        await controller.rpc.toggleRemoteServer("lab-p2p", false);
+
         // Probing a disabled P2P card temporarily opens the bridge and closes it cleanly in finally
         await controller.rpc.probeRemoteServer("lab-p2p");
         expect(controller.p2pBridgeManager.getBridgeAddress("lab-p2p")).toBeUndefined();
@@ -505,3 +533,45 @@ describe("Agent Share PluginStream (mock Remote, real SSH)", () => {
     }
   }, 90_000);
 });
+
+it("switches SSH and Remote independently without restarting live streams", async () => {
+  const home = createTempDir("dsh-independent-sharing-");
+  const remote = mockRemote("local-host");
+  const ctx: DshPluginContext = {
+    dshHomePath: () => home,
+    get: (name) => name === "dsHarnessRemote" ? remote.host : undefined,
+  };
+  const plugin = await createAgentRemotePlugin(ctx, {
+    dshHome: home,
+    initialConfig: { binaryPath: process.env.TEST_AGENT_REMOTE_BIN || createAgentRemoteCliShim(home) },
+    autoStart: false,
+    sandboxCapabilitiesOverride: { canEnforceNoneNetwork: false },
+  });
+  try {
+    const { rpc } = plugin;
+    const baseIp = "127.0.0.1";
+    const { sshPort, webPort } = await rpc.suggestLocalPorts({ baseIp });
+    const open = () => remote.client.openPluginStream(ctx, "local-host", "dsh-agent-share",
+      "dsh-agent-share/sshDevice", new AbortController().signal);
+    const onlyRemote = await rpc.updateLocalServer({ baseIp, sshPort, webPort, remoteEnabled: true });
+    expect(onlyRemote.localServer.sshAddress).toBeNull();
+    expect(await isPortAvailableOnIp(sshPort, baseIp)).toBe(true);
+    const stream = await open();
+    expect(new TextDecoder().decode(await stream.read() ?? undefined)).toContain("SSH-");
+    const both = await rpc.updateLocalServer({ enabled: true });
+    expect(both.localServer.pid).toBe(onlyRemote.localServer.pid);
+    expect(await isPortAvailableOnIp(sshPort, baseIp)).toBe(false);
+    await rpc.updateLocalServer({ enabled: false });
+    expect(await isPortAvailableOnIp(sshPort, baseIp)).toBe(true);
+    expect(stream.signal.aborted).toBe(false);
+    await rpc.updateLocalServer({ enabled: true });
+    await rpc.updateLocalServer({ remoteEnabled: false });
+    expect(stream.signal.aborted).toBe(true);
+    expect((await open()).signal.aborted).toBe(true);
+    expect(await isPortAvailableOnIp(sshPort, baseIp)).toBe(false);
+    expect((await rpc.updateLocalServer({ enabled: false })).localServer.status).toBe("stopped");
+    expect(await isPortAvailableOnIp(sshPort, baseIp)).toBe(true);
+  } finally {
+    await plugin.dispose();
+  }
+}, 30000);

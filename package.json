@@ -22,5 +22,8 @@
   },
   "overrides": {
     "@types/node": "^22.0.0"
+  },
+  "patchedDependencies": {
+    "@botiverse/oar@0.156.0": "patches/@botiverse%2Foar@0.156.0.patch"
   }
 }

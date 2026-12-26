@@ -1,22 +1,26 @@
 {
   "meta": {
     "title": "Agent Share",
-    "description": "Connect to remote agents or share local agents with other devices."
+    "description": "Share local agents, connect to remote agents, and isolate file access and commands in a session sandbox."
   },
   "nav": {
     "title": "Agent Share"
   },
   "banner": {
-    "acpAdapterMissingTitle": "@zaimokuza/dsh-acp-adapter is not installed",
-    "acpAdapterMissingBody": "Sharing works without the adapter. To use synced agents in main sessions, check adapter compatibility with your DSH version before installing.",
-    "installAcpAdapter": "Install Now",
+    "acpAdapterMissingTitle": "ACP adapter (optional)",
+    "acpAdapterMissingBody": "Install this adapter to use remote agents in DSH main sessions. Sharing local agents does not require it.",
+    "installAcpAdapter": "Install",
     "installing": "Installing...",
-    "copyCommand": "Copy command",
+    "copyPackage": "Copy package name and version",
     "copied": "Copied",
     "copyFailedPrefix": "Copy failed, please copy manually: "
   },
+  "components": {
+    "title": "Components",
+    "installed": "Installed"
+  },
   "binary": {
-    "title": "Binary Runtime",
+    "title": "Agent runtime",
     "status": {
       "idle": "Not checked",
       "checking": "Checking",
@@ -25,22 +29,17 @@
       "ready": "Ready",
       "error": "Error"
     },
-    "customPathLabel": "Custom binary path (optional)",
-    "customPathPlaceholder": "/path/to/agent-remote",
-    "resolvedPathLabel": "Active path",
-    "savePath": "Save",
     "recheck": "Recheck",
-    "retry": "Retry",
-    "expand": "Expand",
-    "collapse": "Collapse"
+    "retry": "Retry"
   },
   "local": {
-    "badge": "Local",
-    "settings": "Settings",
-    "modalTitle": "Local Server Settings",
-    "enableModalTitle": "Enable Local Server",
+    "modalTitle": "Direct SSH settings",
+    "enableModalTitle": "Enable direct SSH",
     "enableConfirm": "Enable",
-    "gatewayTitle": "Share This Device",
+    "openRemoteSettings": "Open Remote settings",
+    "remoteUnavailable": "Unavailable",
+    "featuresTitle": "Local Features",
+    "gatewayTitle": "Share Local Agents",
     "runtimeTitle": "Local Agents",
     "enabled": "Share this device",
     "baseIp": "Bind Interface / IP",
@@ -60,12 +59,10 @@
     "validationPortsEqual": "SSH port and Web port cannot be the same",
     "editPorts": "Edit",
     "applyPorts": "Save",
-    "copyShareLink": "Copy Share Link",
     "shareTarget": "Share Host",
-    "shareLinkCopied": "Copied",
     "exposeLocalRuntime": "Local Agents",
-    "exposeRuntimeTitle": "Use Local Agents in DSH",
-    "exposeRuntimeDescription": "Sync locally installed agents (Claude Code, Codex, etc.) into the DSH chat picker",
+    "exposeRuntimeTitle": "Use local agents in DSH",
+    "exposeRuntimeDescription": "Sync locally installed agents into this DSH instance",
     "downloadComponent": "Download Component",
     "toolsClient": "Local",
     "toolsSandbox": "Remote sandbox",
@@ -74,7 +71,8 @@
     "copyPassword": "Copy",
     "noAgents": "No local agents detected",
     "refreshAgents": "Refresh",
-    "dshRemoteTitle": "DSH Remote",
+    "refreshingAgents": "Refreshing...",
+    "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "Stopped",
       "starting": "Starting",
@@ -83,34 +81,39 @@
     }
   },
   "remote": {
-    "title": "Servers",
-    "add": "Add Server",
+    "title": "Remote Agents",
+    "add": "Add Connection",
     "edit": "Edit",
     "delete": "Delete",
     "probe": "Probe",
     "probing": "Probing...",
-    "empty": "No servers",
+    "empty": "Connect to remote agents via SSH or DS Harness Remote.",
     "fingerprintMismatch": "SSH host key fingerprint changed!",
     "trustNewFingerprint": "Trust New Fingerprint",
     "modal": {
-      "addTitle": "Add Remote Server",
-      "editTitle": "Edit Remote Server",
+      "addTitle": "Add Connection",
+      "editTitle": "Edit Connection",
       "close": "Close",
       "pasteShareLink": "Paste Link",
       "pasteApplied": "Auto-filled from share link",
       "pasteInvalid": "No valid agent-remote:// share link found",
       "pastePermissionDenied": "Clipboard read permission denied. Press Ctrl+V / ⌘V in the input to paste the share link.",
       "p2pPastePlaceholder": "Press Ctrl+V / ⌘V to paste agent-remote:// share link",
+      "deviceHost": "Host name",
+      "alias": "Alias (optional)",
+      "connectionDetails": "Connection details",
+      "deviceIdLabel": "Device ID",
+      "remoteLinkRequired": "Paste a DS Harness Remote connection link.",
       "fingerprintPreset": "Preset host fingerprint",
       "transport": "Connection",
-      "transportDirect": "Direct",
-      "transportP2p": "DSH Remote",
+      "transportDirect": "Direct SSH",
+      "transportP2p": "DS Harness Remote",
       "dshDevice": "Paired Device",
       "dshDevicePlaceholder": "Select a paired device",
       "refreshDevices": "Refresh",
       "loadingDevices": "Loading...",
       "noDevices": "No paired devices found",
-      "dshClientUnavailable": "Install or upgrade ds-harness-remote on both devices for PluginStream.",
+      "dshClientUnavailable": "Install the latest ds-harness-remote on both devices.",
       "deviceOnline": "online",
       "deviceOffline": "offline",
       "name": "Name (optional)",
@@ -129,8 +132,9 @@
       "placementInside": "Sandbox",
       "cancel": "Cancel",
       "save": "Save",
-      "streamAuth": "On the Host, authorize dsh-agent-share · stream dsh-agent-share/sshDevice in Remote’s local third-party plugin settings. Trusted devices can then use shared agents without a password or a port grant.",
-      "migrate": "Legacy port link. Upgrade both Remote installations, authorize stream dsh-agent-share/sshDevice and save again to remove the old port."
+      "localStreamAuth": "On this device, open DS Harness Remote settings → Third-party plugin access and allow the sshDevice stream for dsh-agent-share.",
+      "streamAuth": "On the selected device, enable DS Harness Remote under Share Local Agents. Then open DS Harness Remote settings → Third-party plugin access on that device and allow the sshDevice stream for dsh-agent-share.",
+      "migrate": "Update Remote and agent-remote on both devices, authorize dsh-agent-share, then save again to remove the old port."
     }
   },
   "sandbox": {
@@ -145,7 +149,7 @@
     "workspaceLabel": "Workspace",
     "networkPolicyLabel": "Network policy",
     "featureSectionTitle": "Session Sandbox",
-    "featureSectionDescription": "Provides a local workspace sandbox in the chat composer (restricts files, hides host keys, blocks LAN).",
+    "featureSectionDescription": "Show a sandbox toggle in the composer to limit file and network access.",
     "panelTitle": "Sandbox",
     "guideTitle": "Sandbox",
     "guideDescription": "Isolate file and command execution",
@@ -153,7 +157,7 @@
     "clearActivity": "Clear",
     "activityEmpty": "No activity yet",
     "noSession": "Open a session to use sandbox.",
-    "binaryNotReadyHint": "Please go to Settings → Agent Share to download the sandbox component first."
+    "binaryNotReadyHint": "Please go to Settings -> Agent Share to download the sandbox component first."
   },
   "members": {
     "title": "Shared Members",

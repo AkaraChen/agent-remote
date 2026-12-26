@@ -91,9 +91,15 @@ export interface BinaryStatus {
   error: string | null;
 }
 
+export function sharingEnabled(config: LocalServerConfig) {
+  return config.enabled || config.remoteEnabled === true;
+}
+
 export interface LocalServerConfig {
+  /** Controls the direct SSH listener only. */
   enabled: boolean;
   configured?: boolean;
+  remoteEnabled?: boolean;
   baseIp: string;
   sshPort: number;
   webPort: number;
@@ -105,10 +111,11 @@ export interface LocalServerConfig {
 export const DEFAULT_LOCAL_SERVER_CONFIG: LocalServerConfig = {
   enabled: false,
   configured: false,
+  remoteEnabled: false,
   baseIp: "127.0.0.1",
   sshPort: 2222,
   webPort: 3000,
-  exposeLocalRuntime: true,
+  exposeLocalRuntime: false,
   localTools: "client",
   preferSandboxPlacement: true,
 };
@@ -222,6 +229,8 @@ export interface SharedMemberInfo {
   id: string;
   username: string;
   isDevice?: boolean;
+  deviceName?: string;
+  devicePlatform?: string;
   banned: boolean;
   disabledAgents: string[];
   shareSecret: string | null;
@@ -562,6 +571,7 @@ export interface DshSkillsService {
 }
 
 export interface DshPluginContext {
+  plugin?(plugin: unknown): unknown;
   inject?(keys: string[], callback: () => () => void): unknown;
   settings?: DshSettingsService;
   configEditor?: DshConfigEditorService;

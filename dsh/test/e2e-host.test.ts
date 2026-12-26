@@ -271,6 +271,11 @@ describe("Real DSH package & Typert manifest contracts", () => {
     expect(typertHost.TYPERT.invocations.length).toBe(19);
 
     for (const inv of typertHost.TYPERT.invocations) {
+      if (inv.method === "updateLocalServer") {
+        const patch = inv.parameters[0].codec.create();
+        expect(patch.parse({ remoteEnabled: true })).toEqual({ remoteEnabled: true });
+        expect(patch.parse({ remoteEnabled: false })).toEqual({ remoteEnabled: false });
+      }
       expect(inv.id).toBe(`${PLUGIN_ID}#${TYPERT_NAMESPACE}/${inv.method}`);
       expect(inv.service).toBe(TYPERT_NAMESPACE);
       expect(inv.namespace).toBe(TYPERT_NAMESPACE);
@@ -401,7 +406,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       const healthRes = await fetch(`${snap.localServer.webUrl}/api/health`);
       expect(healthRes.status).toBe(200);
 
-      // Verify ar-local-* hot-sync via ctx.configEditor.edit
+      // With exposeLocalRuntime=true, local runtimes sync to dsh-acp-adapter while preserving user config.
       const acpConfig = acpEntry!.options.config as {
         defaultAgent?: string;
         agents: Record<string, AcpAdapterAgentEntry & { runtime?: unknown; catalogId?: unknown }>;
@@ -409,16 +414,15 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       expect(acpConfig.defaultAgent).toBe("user-custom-agent");
       expect(acpConfig.agents["user-custom-agent"]).toBeDefined();
 
-      const localEntryKeys = Object.keys(acpConfig.agents).filter((k) =>
-        k.startsWith("ar-local-"),
-      );
+      const localEntryKeys = Object.keys(plugin.acpSync.getEntries());
       expect(localEntryKeys.length).toBe(snap.localServer.agents.length);
+      expect(Object.keys(acpConfig.agents).sort()).toEqual(["user-custom-agent", ...localEntryKeys].sort());
       for (const key of localEntryKeys) {
         expect(ACP_AGENT_ID_PATTERN.test(key)).toBe(true);
-        const entry = acpConfig.agents[key]!;
+        const entry = plugin.acpSync.getEntries()[key]!;
         expect(entry.command).toBe(COMPILED_BIN);
         expect(entry.args[0]).toBe("local");
-        expect(entry.runtime).toBeUndefined();
+        expect("runtime" in entry).toBe(false);
         const agentIdx = entry.args.indexOf("--agent");
         const agentId = agentIdx >= 0 ? entry.args[agentIdx + 1] ?? "" : "";
         expect(entry.catalogId).toBe(resolveAcpCatalogId(agentId));
@@ -444,6 +448,8 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     }
 
     // Verify server exited cleanly, subagent providers unregistered, and ctx.agentRemote removed
+    const remaining = acpEntry!.options.config as { agents: Record<string, unknown> };
+    expect(Object.keys(remaining.agents)).toEqual(["user-custom-agent"]);
     expect(subagentProviders.size).toBe(0);
     expect(ctx.agentRemote).toBeUndefined();
     expect(registeredTypertManifests).toHaveLength(0);
@@ -653,11 +659,11 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       const adminPassword1 = (await remoteServer1.getAdminPassword())!;
       expect(adminPassword1).toBeTruthy();
 
-      // 1. Add remote server card with password
+      // 1. Save disabled, then enable without a separate probe.
       const savedSnap = await plugin.rpc.saveRemoteServer({
         id: "prod-box",
         name: "Prod Box",
-        enabled: true,
+        enabled: false,
         host: `127.0.0.1:${sshPort}`,
         username: "admin",
         authMode: "password",
@@ -708,8 +714,8 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         await reloaded.dispose();
       }
 
-      // 2. First probe -> TOFU locks fingerprint & populates agents
-      const probedSnap = await plugin.rpc.probeRemoteServer("prod-box");
+      // Enabling a never-probed host performs TOFU and discovers agents.
+      const probedSnap = await plugin.rpc.toggleRemoteServer("prod-box", true);
       const cardAfterProbe = probedSnap.settings.remoteServers[0]!;
       expect(cardAfterProbe.fingerprint).toBe(srv1State.sshFingerprint ?? undefined);
       expect(cardAfterProbe.fingerprintMismatch).toBeNull();
@@ -957,8 +963,6 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       ).agents;
 
       expect(syncedAgents["ar-local-claude"]?.catalogId).toBe("claude-acp");
-      expect(syncedAgents["ar-local-antigravity"]?.catalogId).toBe("antigravity-acp");
-      expect(syncedAgents["ar-local-custom-agent"]?.catalogId).toBeUndefined();
       expect(syncedAgents["ar-srv1-grok"]?.catalogId).toBe("grok-build");
       expect(syncedAgents["ar-srv1-codex"]?.catalogId).toBe("codex-acp");
       expect(syncedAgents["ar-srv1-pi"]?.catalogId).toBe("pi-acp");
@@ -1088,7 +1092,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
     expect(fs.readFileSync(skillPath, "utf8").trim().length).toBeGreaterThan(0);
   });
 
-  it("auto-prefers inside placement for remote agents supporting inside and always passes --tools client for session-level ACP switching", async () => {
+  it("auto-prefers inside placement for remote agents supporting inside and always passes --tools client for DSH workspaces", async () => {
     const { buildManagedAcpEntries, resolveRemoteEffectivePlacement } = await import(
       "../src/index.ts"
     );

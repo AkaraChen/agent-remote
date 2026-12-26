@@ -1,6 +1,8 @@
+import { installNativePermission, type PermissionEntry } from "./native-permission.tsx";
 import * as React from "react";
 import { IconShieldOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import {
+  ACP_ADAPTER_PACKAGE,
   PLUGIN_ID,
   TYPERT_NAMESPACE,
   type AgentRemoteRpcApi,
@@ -140,6 +142,9 @@ export interface DshSidebarRightTabsServiceLike {
 }
 
 export interface DshClientSlotsService {
+  entries?(name: string): readonly PermissionEntry[];
+  entriesOfSlot?(name: string): readonly PermissionEntry[];
+  subscribe?(name: string, listener: () => void): () => void;
   inject(
     slotName: string,
     factory: () => (() => void) | void,
@@ -174,9 +179,51 @@ button:is([data-acp-agent-menu-trigger], [data-acp-expanded-setting]):is(:disabl
 button:is([data-acp-agent-menu-trigger], [data-acp-expanded-setting]):is(:disabled, [aria-disabled="true"], [aria-busy="true"]) * {
   color: var(--dsw-alias-label-dimmed) !important;
 }
+[data-agent-share-command-hint] {
+  display: none !important;
+}
 `.trim();
 
-const styleRefCounts = new WeakMap<Document, number>();
+const commandHints = new Set([
+  "Agent 连接并公布命令后，可在这里查看。",
+  "Commands appear here when the connected Agent advertises them.",
+]);
+
+// DSH portals menus directly into body. The adapter's commands-pending key
+// isn't rendered, so match only its exact label in the workspace menu footer.
+function watchWorkspaceMenu(doc: Document) {
+  const Observer = doc.defaultView?.MutationObserver;
+  if (!Observer || !doc.body) return;
+  const marked = new Set<Element>();
+  const reset = () => {
+    observer.disconnect();
+    for (const el of marked) el.removeAttribute("data-agent-share-command-hint");
+    marked.clear();
+  };
+  const observer = new Observer(sync);
+  function sync() {
+    reset();
+    observer.observe(doc.body, { childList: true });
+    for (const menu of doc.body.children) {
+      if (menu.getAttribute("role") !== "menu") continue;
+      const settings = menu.querySelectorAll(`[data-plugin="${ACP_ADAPTER_PACKAGE}"]`);
+      if (![...settings].some(row => row.firstElementChild?.textContent === "工作位置")) continue;
+      observer.observe(menu, { childList: true, characterData: true, subtree: true });
+      const footer = menu.querySelector(':scope > [role="presentation"] + [role="presentation"]');
+      if (!footer) continue;
+      for (const row of footer.children) {
+        if (row.getAttribute("role") !== "presentation" || !commandHints.has(row.textContent ?? "")) continue;
+        const target = footer.childElementCount === 1 ? footer : row;
+        target.setAttribute("data-agent-share-command-hint", "");
+        marked.add(target);
+      }
+    }
+  }
+  sync();
+  return reset;
+}
+
+const styleMounts = new WeakMap<Document, { count: number; stop?: () => void }>();
 
 export function mountAcpTriggerBusyStyle(
   doc: Document | null | undefined,
@@ -184,8 +231,9 @@ export function mountAcpTriggerBusyStyle(
   if (!doc?.head || typeof doc.createElement !== "function") {
     return undefined;
   }
-  const prevCount = styleRefCounts.get(doc) ?? 0;
-  styleRefCounts.set(doc, prevCount + 1);
+  const mount = styleMounts.get(doc) ?? { count: 0, stop: watchWorkspaceMenu(doc) };
+  mount.count++;
+  styleMounts.set(doc, mount);
   if (!doc.getElementById(ACP_TRIGGER_BUSY_STYLE_ID)) {
     const styleEl = doc.createElement("style");
     styleEl.id = ACP_TRIGGER_BUSY_STYLE_ID;
@@ -196,12 +244,10 @@ export function mountAcpTriggerBusyStyle(
   return () => {
     if (released) return;
     released = true;
-    const count = (styleRefCounts.get(doc) ?? 1) - 1;
-    if (count <= 0) {
-      styleRefCounts.delete(doc);
+    if (--mount.count === 0) {
+      mount.stop?.();
+      styleMounts.delete(doc);
       doc.getElementById(ACP_TRIGGER_BUSY_STYLE_ID)?.remove();
-    } else {
-      styleRefCounts.set(doc, count);
     }
   };
 }
@@ -555,7 +601,11 @@ export async function apply(
       );
     }
 
+    const navigation = ctx.get?.("pluginNavigation") as { openBundle?(name: string): void } | undefined;
     return React.createElement(AgentRemoteSettingsPage, {
+      onOpenRemoteSettings: navigation?.openBundle
+        ? () => navigation.openBundle?.("ds-harness-remote")
+        : undefined,
       api,
       locale: activeLocale,
     });
@@ -817,6 +867,13 @@ export async function apply(
   }
 
   if (ctx.slots) {
+    const disposePermission = installNativePermission(
+      ctx.slots,
+      async () => (await resolveRemoteApi(ctx)?.getState())?.syncedEntryIds ?? [],
+      sessionId => modelDirectoriesSvc?.directoryFor?.(sessionId),
+    );
+    if (disposePermission) disposers.push(disposePermission);
+
     const disposeBundleConfig = ctx.slots.inject("plugins.bundle.config", () =>
       ctx.slots!.register(
         {

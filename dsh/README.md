@@ -1,47 +1,32 @@
-# dsh-agent-share
+# DSH Agent Share
 
-在 DeepSeek Harness 中共享本机 Agent、连接远端 Agent，并通过 `@zaimokuza/dsh-acp-adapter` 使用它们。独立网关和 Web 客户端的说明见 [Agent Share](https://github.com/AkaraChen/agent-share)。
+共享本机的 Codex、Claude Code 等 Agent，或在自己的项目里使用远程 Agent。文件读写和命令执行都在当前 DSH 工作区完成。
 
-## 安装
+[Agent Share 技术白皮书](https://github.com/AkaraChen/agent-share/blob/main/docs/whitepaper/README.md)
 
-使用 DSH 0.3.0-rc.1 或更高版本，以及 Node.js 24.22.3+（24.x）或 26.13.1+。桌面端将以下命令中的 `web` 换成 `desktop`。从以下来源任选一种安装，不要与旧插件 `dsh-plugin-agent-remote` 同时加载。旧插件使用不同的设置命名空间，升级前请记录服务器配置和指纹。
+在 DSH **插件管理** 中安装 `dsh-agent-share`，重载后打开 **设置 → 插件 → Agent Share**。
 
-```sh
-# 从 npm 安装
-dsh plugin --profile web add dsh-agent-share
+## 本地共享
 
-# 或在本地仓库构建后挂载 dsh/ 目录
-bun run --cwd dsh build
-dsh plugin --profile web add "link:$PWD/dsh"
+- **SSH 直连**：打开开关，选择对方能访问的网卡。服务启动后，展开 **共享成员 → 添加成员**，选择允许使用的 Agent 并保存。点击 **复制连接串**，私下发给对方。
+- **DS Harness Remote**：两端安装 `ds-harness-remote` 并配对。开启共享后，点击 **DS Harness Remote 插件设置**，在 **第三方插件授权** 中允许 `dsh-agent-share` 的 `sshDevice` 流。
 
-# 或解压 GitHub Actions 的 dsh-agent-share 工件后，在 tgz 所在目录
-dsh plugin --profile web add ./dsh-agent-share-*.tgz
-```
+## 远程接入
 
-本机共享、SSH 和 Remote 流无需 ACP adapter。要在主会话中使用同步的 Agent，请另行选择与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`。目前 npm 的 `0.2.2-rc.5.7` 声明仅兼容 DSH `0.2.2-rc.5`，请勿在 DSH 0.3 上强制安装该版本。
+点击 **添加连接**，选择连接方式。
 
-重启对应的 DSH 配置，在设置中打开 **Agent Share**。首次使用时插件会下载并校验对应平台的 agent-remote，也可指定本地二进制路径。
+- **SSH 直连**：粘贴 `agent-remote://` 连接串，或填写地址、用户名和密码。
+- **DS Harness Remote**：从 **已配对设备** 中选择共享端。
 
-## 连接远端服务器
+保存并启用连接，核对主机指纹。要在主会话中使用远程 Agent，请先按下方 **组件管理** 的提示安装 ACP 适配器，再到项目会话的模型选择器中选择 Agent。
 
-- **SSH 直连**。填写 Host、SSH 端口、账号及密码或私钥。直连和本机共享均可独立使用，无需安装 Remote。
-- **DSH Remote**。两端都需要带有 PluginStream 的 `ds-harness-remote`。该接口目前在 [Remote 源码](https://github.com/liguobao/ds-harness-remote) 中，安装前请确认所用版本包含 `registerPluginStream` 和 `openPluginStream`。
+## 本机功能
 
-### 通过 Remote 共享
+- **本机子 Agent**：允许 DSH 调用本机 Agent 执行子任务。
+- **会话沙盒**：在内置模型的对话输入框显示沙盒开关，限制文件和网络访问。
 
-1. 在提供端启用「共享本机」。仅通过 Remote 使用时，可将网关绑定到 `127.0.0.1`。
-2. 在提供端本机的 Remote 设置中打开「第三方插件授权」，仅勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**。授权后，已配对的受信设备可免密使用共享 Agent（以独立普通用户接入，可在「共享成员」中停用或限制 Agent），无需放行 Web 或 SSH 端口。撤销授权会断开已有流。
-3. 在使用端添加远端服务器，选择「DSH Remote」及目标设备，无需输入账号、密码或私钥。通过可信渠道核对 SSH 指纹。指纹变化时请先核实原因。
-4. 也可以在提供端的本机设置弹窗中点击复制 Remote 链接（`agent-remote://p2p/<本机Host设备ID>?fp=...`，不含密码和端口）。使用端粘贴链接后请确认目标设备。
+## 组件管理
 
-Remote 负责选择直连或中继。消费端为每张卡提供仅监听 `127.0.0.1` 的临时 SSH 桥，提供端仅连接本插件启动的 SSH 网关。接口缺失、目标不可用或授权失败时，连接关闭，不切换设备或改走 SSH 直连。原有独立 SSH 和 WebSocket 服务仍可单独使用。
+查看 **运行时组件** 状态。需要 **ACP 适配器（可选）** 时，点击包名旁的复制图标，按显示的版本安装并重载 DSH。
 
-### 从旧版端口连接迁移
-
-旧卡保留设备 ID 和 SSH 指纹，重新保存前不会启动隧道。升级两端 Remote 和 `agent-remote` 并完成 `sshDevice` 精确流授权后，编辑卡片、核对目标和指纹并保存。旧版含端口链接可在设置中粘贴，保存时移除端口。若之前仅为 Agent Share 开放过 Remote Web 端口，请在本机 Remote 设置中撤销该端口授权。
-
-## 开发与打包
-
-在仓库根目录运行 `bun install --frozen-lockfile` 和 `bun run --cwd dsh build`。`dsh/dist` 不纳入 Git 版本控制，发包时由 `prepack` 自动构建。完整测试需要先用 Rust 和 Bun 执行 `bun run compile`，再运行 `bun run --cwd dsh test`。PluginStream 集成测试使用模拟 Remote 和真实 Agent Share SSH 网关，不覆盖跨设备网络。
-
-在 `dsh/` 下运行 `npm pack` 可本地生成插件压缩包。GitHub Actions 在校验打包产物后，于推送 `v*` 标签或手动触发 `workflow_dispatch`（勾选 `publish_npm`）时通过 npm Trusted Publishing（OIDC）自动发布到 npm 并附带 provenance。
+> 共享 Agent 的操作遵循当前会话权限。代码片段和命令输出可能传给共享端及模型服务。

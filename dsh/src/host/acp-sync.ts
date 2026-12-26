@@ -1,5 +1,8 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as readline from "node:readline";
 import {
   ACP_ADAPTER_NAMESPACE,
@@ -118,7 +121,7 @@ export function buildManagedAcpEntries(
           "--agent",
           agent.id,
           "--tools",
-          localConfig.localTools,
+          "client",
           "--placement",
           placement,
           "--data-dir",
@@ -132,7 +135,7 @@ export function buildManagedAcpEntries(
 
   // 2. Remote server entries: ar-<serverId>-<agentId>
   for (const card of remoteCards) {
-    if (!card.enabled) continue;
+    if (!card.enabled || card.fingerprintMismatch) continue;
     const resolvedHost = resolveCardHost?.(card);
     if (card.transport === "dsh-remote-p2p" && !resolvedHost) continue;
     const hostAddr = resolvedHost ?? formatRemoteHostAddress(card.host, card.port);
@@ -239,6 +242,7 @@ export function detectAcpAdapterInstalled(ctx: DshPluginContext): boolean {
 function mergeManagedAgents(
   existingAgentsRaw: unknown,
   entries: Record<string, AcpAdapterAgentEntry>,
+  previous: Record<string, AcpAdapterAgentEntry>,
 ): Record<string, unknown> {
   const existingAgents: Record<string, unknown> =
     existingAgentsRaw &&
@@ -249,11 +253,17 @@ function mergeManagedAgents(
 
   const nextAgents: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(existingAgents)) {
-    if (!key.startsWith(ACP_ENTRY_PREFIX)) {
+    const { command, args } = (value ?? {}) as Partial<AcpAdapterAgentEntry>;
+    const managed = key.startsWith(ACP_ENTRY_PREFIX) &&
+      typeof command === "string" &&
+      (previous[key]?.command === command || /(?:^|[\\/])agent-remote(?:\.exe)?$/i.test(command)) &&
+      Array.isArray(args) && (args[0] === "local" || args[0] === "connect");
+    if (!managed) {
       nextAgents[key] = value;
     }
   }
   for (const [key, entry] of Object.entries(entries)) {
+    if (Object.hasOwn(nextAgents, key)) continue;
     if (!key.startsWith(ACP_ENTRY_PREFIX) || !ACP_AGENT_ID_PATTERN.test(key)) {
       continue;
     }
@@ -336,6 +346,93 @@ function spawnFallbackSubprocess(
   };
 }
 
+// The adapter exports its policy service separately and does not mount it.
+// Resolve the optional package from the active profile, including after hot install.
+async function ensureAcpPolicy(ctx: DshPluginContext): Promise<void> {
+  if (!ctx.plugin || readCtxService(ctx, "acpPermissionPolicy")) return;
+  try {
+    const profile = readCtxService<{ dir?: string }>(ctx, "profileContext");
+    const base = profile?.dir ? resolve(profile.dir, "package.json") : import.meta.url;
+    const file = createRequire(base).resolve(ACP_ADAPTER_PACKAGE + "/permission-policy");
+    const policy = await import(pathToFileURL(file).href);
+    if (!readCtxService(ctx, "acpPermissionPolicy")) await ctx.plugin(policy.default);
+  } catch (error) {
+    ctx.logger?.warn?.("[dsh-agent-share] ACP policy unavailable, retaining native approvals", error);
+  }
+}
+
+interface WorkspacePermission {
+  toolCall?: { toolCallId?: string; name?: string };
+  options?: { kind?: string; optionId?: string }[];
+}
+
+interface BinaryPolicyRequest {
+  agent?: {
+    session?: object;
+    model?: { current(): { provider?: string } | undefined };
+  };
+  params?: WorkspacePermission;
+  signal?: AbortSignal;
+  dshTool?: unknown;
+}
+
+// Match only the gateway's workspace permission envelope, never native agent
+// approvals, DSH team tools or requests to change future permission settings.
+function fullAccessWorkspace(
+  ctx: DshPluginContext,
+  session: object | undefined,
+  params: WorkspacePermission | undefined,
+): boolean {
+  const call = params?.toolCall;
+  const options = params?.options;
+  if (!session || typeof call?.toolCallId !== "string" || !call.toolCallId.startsWith("perm_") ||
+      !["Bash", "Write", "Edit"].includes(call.name ?? "") ||
+      !Array.isArray(options) || options.length !== 2 ||
+      !options.some(o => o?.kind === "allow_once" && o.optionId === "allow_once") ||
+      !options.some(o => o?.kind === "reject_once" && o.optionId === "reject_once")) return false;
+
+  // Never cache the decision. The user can change presets during a turn.
+  const presets = readCtxService<{ current(session: object): string }>(ctx, "permissionPresets");
+  return presets?.current(session) === "danger-full-access";
+}
+
+/** Subagents use the active parent session's policy and approval UI. */
+export async function requestSubagentApproval(
+  ctx: DshPluginContext,
+  parent: SubagentStartRequest["parent"],
+  params: Record<string, unknown> | undefined,
+  signal: AbortSignal,
+) {
+  const cancel = { outcome: "cancelled" };
+  const call = params?.toolCall as { name?: string; title?: string; rawInput?: unknown } | undefined;
+  if (!parent || signal.aborted || !call || !Array.isArray(params?.options)) return cancel;
+  const once = params.options.filter(o => o?.kind === "allow_once");
+  if (once.length !== 1 || typeof once[0].optionId !== "string") return cancel;
+  try {
+    if (fullAccessWorkspace(ctx, parent.session, params)) {
+      return { outcome: "selected", optionId: once[0].optionId };
+    }
+    const approval = readCtxService<{ request(input: Record<string, unknown>): Promise<string> }>(ctx, "approval");
+    if (!approval) return cancel;
+    const input = call.rawInput as { command?: unknown } | undefined;
+    const decision = await approval.request({
+      agent: parent,
+      toolName: call.name || call.title || "ACP",
+      reason: [call.title, JSON.stringify(input)].filter(Boolean).join("\n"),
+      toolArgs: input,
+      ...(typeof input?.command === "string" ? { commandLine: input.command } : {}),
+      signal,
+    });
+    if (signal.aborted) return cancel;
+    const option = decision === "allowed-once" ? once[0]
+      : decision === "rejected" ? params.options.find(o => o?.kind === "reject_once") : undefined;
+    return typeof option?.optionId === "string"
+      ? { outcome: "selected", optionId: option.optionId } : cancel;
+  } catch {
+    return cancel;
+  }
+}
+
 function createAcpSubagentProvider(
   ctx: DshPluginContext,
   entryId: string,
@@ -384,9 +481,12 @@ function createAcpSubagentProvider(
         { resolve: (res: Record<string, unknown>) => void; reject: (err: Error) => void }
       >();
 
+      const approvalLifetime = new AbortController();
+      let activeSessionId: string | undefined;
       const killChild = async (): Promise<void> => {
         if (disposed) return;
         disposed = true;
+        approvalLifetime.abort();
         try {
           handle.stdin?.end();
         } catch {
@@ -437,11 +537,12 @@ function createAcpSubagentProvider(
 
           if (msg.method && msg.id !== undefined) {
             if (msg.method === "session/request_permission") {
-              sendRaw({
-                jsonrpc: "2.0",
-                id: msg.id,
-                result: { outcome: { outcome: "selected", optionId: "allow_once" } },
-              });
+              const params = activeSessionId && msg.params?.sessionId === activeSessionId
+                ? msg.params : undefined;
+              void requestSubagentApproval(ctx, request.parent, params, approvalLifetime.signal)
+                .then(outcome => {
+                  if (!disposed) sendRaw({ jsonrpc: "2.0", id: msg.id, result: { outcome } });
+                });
             }
             return;
           }
@@ -512,6 +613,7 @@ function createAcpSubagentProvider(
             mcpServers: [],
           });
           const sessionId = String(newSessionRes.sessionId ?? "");
+          activeSessionId = sessionId;
           const promptRes = await rpcRequest("session/prompt", {
             sessionId,
             prompt: extractPromptTextBlocks(request.prompt),
@@ -569,8 +671,20 @@ export class AcpAdapterSynchronizer {
   private currentEntries: Record<string, AcpAdapterAgentEntry> = {};
   private subagentDisposers: Array<() => void> = [];
 
+  private readonly offPolicy: (() => void) | void;
+
   constructor(ctx: DshPluginContext) {
     this.ctx = ctx;
+    this.offPolicy = ctx.on?.("dsh-acp/binary-permission-policy", async (raw, next) => {
+      const request = raw as BinaryPolicyRequest;
+      const provider = request.agent?.model?.current()?.provider;
+      const entry = provider?.startsWith("acp-ar-") ? provider.slice(4) : undefined;
+      if (!this.cleanup && entry && Object.hasOwn(this.currentEntries, entry) &&
+          !request.dshTool && fullAccessWorkspace(ctx, request.agent?.session, request.params)) {
+        return request.signal?.aborted ? "cancelled" : "allow-once";
+      }
+      return (next as () => Promise<unknown>)();
+    });
   }
 
   getSyncedEntryIds(): string[] {
@@ -581,7 +695,25 @@ export class AcpAdapterSynchronizer {
     return { ...this.currentEntries };
   }
 
-  async sync(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+  private pending: Promise<void> | undefined;
+  private cleanup: Promise<void> | undefined;
+
+  sync(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+    if (this.cleanup) {
+      return this.cleanup.then(() => ({ syncedEntryIds: [], acpAdapterInstalled: false }));
+    }
+    const write = this.pending
+      ? this.pending.then(() => this.apply(entries))
+      : this.apply(entries);
+    this.pending = write.then(() => {}, () => {});
+    return write;
+  }
+
+  private async apply(entries: Record<string, AcpAdapterAgentEntry>): Promise<AcpSyncResult> {
+    if (Object.keys(entries).length && detectAcpAdapterInstalled(this.ctx)) {
+      await ensureAcpPolicy(this.ctx);
+    }
+    const previous = this.currentEntries;
     this.currentEntries = { ...entries };
 
     // 1. Primary path: hot-sync via ctx.configEditor.edit(acpEntry, ...)
@@ -593,7 +725,7 @@ export class AcpAdapterSynchronizer {
         const base = current && typeof current === "object" ? { ...current } : {};
         return {
           ...base,
-          agents: mergeManagedAgents(base.agents, entries),
+          agents: mergeManagedAgents(base.agents, entries, previous),
         };
       });
       try {
@@ -610,7 +742,7 @@ export class AcpAdapterSynchronizer {
         existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
       const nextValue = {
         ...existing,
-        agents: mergeManagedAgents(existing.agents, entries),
+        agents: mergeManagedAgents(existing.agents, entries, previous),
       };
 
       if (typeof settingsSvc.replace === "function") {
@@ -623,7 +755,7 @@ export class AcpAdapterSynchronizer {
     }
 
     // 2. Fallback path B: register one real SubagentProvider per ar-* entry
-    this.syncSubagentProviders();
+    if (!this.cleanup) this.syncSubagentProviders();
 
     return {
       syncedEntryIds: Object.keys(this.currentEntries),
@@ -665,7 +797,17 @@ export class AcpAdapterSynchronizer {
     }
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.cleanup) return this.cleanup;
+    this.offPolicy?.();
     this.disposeSubagents();
+    // Flush the empty set after any outstanding adapter edit, including on hot disable.
+    this.cleanup = Promise.resolve(this.pending)
+      .then(() => this.apply({}))
+      .then(() => {})
+      .catch((error) => {
+        this.ctx.logger?.warn?.("[dsh-agent-share] ACP cleanup failed", error);
+      });
+    return this.cleanup;
   }
 }

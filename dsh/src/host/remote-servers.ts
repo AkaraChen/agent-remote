@@ -400,6 +400,7 @@ export class RemoteServersManager {
           ? existing.dshRemoteDeviceId !== dshRemoteDeviceId
           : existing.host !== host || existing.port !== input.port));
 
+    const resetCatalog = hostChanged || existing?.username !== username;
     const card: RemoteServerCard = sanitizeCardForStorage({
       id,
       name: input.name.trim() || host,
@@ -422,8 +423,8 @@ export class RemoteServersManager {
           : {}),
       tools: input.tools,
       placement: input.placement,
-      agents: existing?.agents ?? [],
-      lastProbedAt: existing?.lastProbedAt,
+      agents: resetCatalog ? [] : existing?.agents ?? [],
+      lastProbedAt: resetCatalog ? undefined : existing?.lastProbedAt,
       lastError: hostChanged ? null : existing?.lastError,
       fingerprintMismatch: hostChanged ? null : existing?.fingerprintMismatch,
     });
@@ -470,11 +471,16 @@ export class RemoteServersManager {
     id: string,
     options: { trustNewFingerprint?: boolean } = {},
   ): Promise<RemoteServerCard> {
-    const idx = this.cards.findIndex((c) => c.id === id);
-    if (idx === -1) {
-      throw new Error(`Remote server "${id}" not found`);
-    }
-    const card = this.cards[idx]!;
+    const card = this.cards.find(c => c.id === id);
+    if (!card) throw new Error(`Remote server "${id}" not found`);
+    // A different row may be deleted during the probe. Resolve the original
+    // object again at write time and discard results for replaced connections.
+    const commit = (updated: RemoteServerCard) => {
+      const index = this.cards.indexOf(card);
+      if (index < 0) return false;
+      this.cards[index] = updated;
+      return true;
+    };
     const binaryPath = await this.ensureBinary();
     const clientConfigPath = this.getCardClientConfigPath(card.id);
 
@@ -506,7 +512,7 @@ export class RemoteServersManager {
         } catch (err) {
           const reason = (err instanceof Error ? err.message : String(err)).slice(0, 300);
           const message = `Local agent-remote device authentication check failed (${binaryPath}): ${reason}. Check the configured path or update the binary.`;
-          this.cards[idx] = sanitizeCardForStorage({ ...card, lastError: message });
+          commit(sanitizeCardForStorage({ ...card, lastError: message }));
           await this.onChange?.(this.listCards());
           throw new Error(message);
         }
@@ -526,7 +532,7 @@ export class RemoteServersManager {
         const pw = await resolveCredentialSecret(this.credentials, credKey);
         if (!pw) {
           const msg = `Missing stored password credential (${credKey}) for remote server "${card.name}"`;
-          this.cards[idx] = sanitizeCardForStorage({ ...card, lastError: msg });
+          commit(sanitizeCardForStorage({ ...card, lastError: msg }));
           await this.onChange?.(this.listCards());
           throw new Error(msg);
         }
@@ -561,23 +567,23 @@ export class RemoteServersManager {
           lastError: null,
           fingerprintMismatch: null,
         });
-        this.cards[idx] = updated;
+        if (!commit(updated)) throw new Error("Connection changed during probe.");
         await this.materializeCardClientConfig(updated);
         await this.onChange?.(this.listCards());
         return updated;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const mismatch = parseFingerprintMismatch(message);
-        this.cards[idx] = sanitizeCardForStorage({
+        commit(sanitizeCardForStorage({
           ...card,
           lastError: message,
           fingerprintMismatch: mismatch,
-        });
+        }));
         await this.onChange?.(this.listCards());
         throw err;
       }
     } finally {
-      await this.onProbeFinished?.(this.cards[idx] ?? card);
+      await this.onProbeFinished?.(this.getCard(id) ?? card);
       if (card.authMode === "device" && !this.getCard(id)?.enabled) {
         this.removeCardClientConfig(id);
       }
