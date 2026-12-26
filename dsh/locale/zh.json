@@ -6,6 +6,12 @@
   "nav": {
     "title": "Agent Share"
   },
+  "tabs": {
+    "label": "Agent Share 设置标签页",
+    "sharing": "本地共享",
+    "remote": "远程接入",
+    "general": "本机设置"
+  },
   "banner": {
     "acpAdapterMissingTitle": "ACP 适配器（可选）",
     "acpAdapterMissingBody": "如需在 DSH 主会话中选择远程 Agent，请安装此适配器。",
@@ -20,7 +26,7 @@
     "installed": "已安装"
   },
   "binary": {
-    "title": "运行时组件",
+    "title": "Agent 运行时",
     "status": {
       "idle": "未检查",
       "checking": "检查中",
@@ -90,6 +96,7 @@
     "empty": "通过 SSH 或 DS Harness Remote 连接远程 Agent。",
     "fingerprintMismatch": "SSH 主机密钥指纹已变更！",
     "trustNewFingerprint": "信任新指纹",
+    "goToGeneral": "前往本机设置",
     "modal": {
       "addTitle": "添加连接",
       "editTitle": "编辑连接",
