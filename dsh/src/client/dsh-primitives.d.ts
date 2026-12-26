@@ -61,6 +61,23 @@ declare module "@deepseek-ai/dsh-client-ui-primitives/client" {
     className?: string | undefined;
   }): JSX.Element;
 
+  export interface SegmentedTab<Value extends string> {
+    value: Value;
+    label: ReactNode;
+    id?: string;
+    disabled?: boolean;
+    title?: string;
+  }
+
+  export function SegmentedTabs<Value extends string>(props: {
+    items: readonly [SegmentedTab<Value>, ...SegmentedTab<Value>[]];
+    value: Value;
+    onChange: (next: Value) => void;
+    label: string;
+    className?: string | undefined;
+    size?: "sm" | "md";
+  }): JSX.Element;
+
   export type TagTone =
     | "outline"
     | "solid"

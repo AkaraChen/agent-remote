@@ -6,6 +6,12 @@
   "nav": {
     "title": "Agent Share"
   },
+  "tabs": {
+    "label": "Agent Share settings tabs",
+    "sharing": "Local Sharing",
+    "remote": "Remote Agents",
+    "general": "Local & Components"
+  },
   "banner": {
     "acpAdapterMissingTitle": "ACP adapter (optional)",
     "acpAdapterMissingBody": "Install this adapter to use remote agents in DSH main sessions. Sharing local agents does not require it.",
@@ -90,6 +96,7 @@
     "empty": "Connect to remote agents via SSH or DS Harness Remote.",
     "fingerprintMismatch": "SSH host key fingerprint changed!",
     "trustNewFingerprint": "Trust New Fingerprint",
+    "goToGeneral": "Open Local & Components",
     "modal": {
       "addTitle": "Add Connection",
       "editTitle": "Edit Connection",
