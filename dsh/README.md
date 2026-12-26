@@ -4,7 +4,7 @@
 
 [Agent Share 技术白皮书](https://github.com/AkaraChen/agent-share/blob/main/docs/whitepaper/README.md)
 
-在 DSH **插件管理** 中安装 `dsh-agent-share`，重载后打开 **设置 → 插件 → DSH Agent Share**。
+在 DSH **插件管理** 中安装 `dsh-agent-share`，重载后打开 **设置 → 插件 → Agent Share**。
 
 ## 本地共享
 

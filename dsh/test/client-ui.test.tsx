@@ -1194,9 +1194,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
 
       const banner = container!.querySelector('[data-testid="optional-acp-adapter"]');
-      expect(banner?.textContent).toContain("@zaimokuza/dsh-acp-adapter@0.3.0-rc.5.2");
+      expect(banner?.textContent).toContain("@zaimokuza/dsh-acp-adapter");
       expect(banner?.textContent).not.toContain("dsh plugin add");
-      expect(banner?.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeNull();
+      expect(banner?.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeTruthy();
       expect(banner?.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
       expect(calls).not.toContain("installAcpAdapter");
 
@@ -1272,9 +1272,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         Boolean(localRow.compareDocumentPosition(remoteRow) & 4),
       ).toBe(true);
 
-      // Both transports stay visible without the hostname or local agent list.
+      // Both transports stay visible alongside detected local agent tags & refresh button.
       expect(localRow.querySelector('[data-testid="local-host-name"]')).toBeNull();
-      expect(localRow.querySelector('[data-testid="local-agent-badges"]')).toBeNull();
+      expect(localRow.querySelector('[data-testid="local-agent-badges"]')?.textContent).toContain("Claude Code");
+      expect(localRow.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
       expect(localRow.querySelectorAll('button[role="switch"]')).toHaveLength(2);
       expect(container!.querySelector('[data-testid="local-address-summary"]')).toBeNull();
       expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
@@ -1478,7 +1479,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       ).toBeNull();
 
       expect(sshRow.nextElementSibling?.querySelector("h3")).toBeNull();
-      expect(local.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeNull();
+      expect(local.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
 
       await act(async () => {
         container!.querySelector<HTMLButtonElement>('[data-testid="local-remote-settings-btn"]')!.click();
@@ -2488,7 +2489,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         copyPackage.click();
         inClickHandler = false;
       });
-      expect(captures[1]?.value).toBe("@zaimokuza/dsh-acp-adapter@0.3.0-rc.5.2");
+      expect(captures[1]?.value).toBe("@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6");
       expect(captures[1]?.syncDuringClick).toBe(true);
       expect(copyPackage.getAttribute("aria-label")).toBe("已复制");
 
@@ -3438,7 +3439,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       pillToggle.click();
     });
     expect(setSessionSandboxCalls).toBe(0);
-    expect(container!.textContent).toContain("请先前往「设置 → DSH Agent Share」完成沙盒组件下载");
+    expect(container!.textContent).toContain("请先前往「设置 → 插件 → Agent Share」完成沙盒组件下载");
 
     // 2. SettingsPage renders local-expose-runtime-section + download button when !ready,
     //    and polls every 400ms until ready when sandbox switch is toggled on
@@ -3455,8 +3456,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
     expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeTruthy();
     expect(container!.querySelector('[data-testid="acp-adapter-package"]')?.textContent).toBe(
-      "@zaimokuza/dsh-acp-adapter@0.3.0-rc.5.2",
+      "@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
     );
+    expect(container!.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeTruthy();
 
     const sandboxSwitch = container!.querySelector(
       '[data-testid="sandbox-feature-switch"] [role="switch"]',
@@ -3676,7 +3678,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       (container!.querySelector('[data-testid="sandbox-pill-toggle"]') as HTMLButtonElement).click();
     });
     expect(setSessionSandboxCalls).toBe(0);
-    expect(container!.textContent).toContain("请先前往「设置 → DSH Agent Share」完成沙盒组件下载");
+    expect(container!.textContent).toContain("请先前往「设置 → 插件 → Agent Share」完成沙盒组件下载");
 
     // Close menu, then backend finishes downloading without any bus event
     await act(async () => {
@@ -3736,7 +3738,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(sidebarSwitch.disabled).toBe(true);
     expect(
       container!.querySelector('[data-testid="sandbox-sidebar-binary-hint"]')?.textContent,
-    ).toContain("请先前往「设置 → DSH Agent Share」完成沙盒组件下载");
+    ).toContain("请先前往「设置 → 插件 → Agent Share」完成沙盒组件下载");
 
     // When ready and setSessionSandbox rejects, error is caught and shown (no unhandled rejection)
     backendBinaryReady = true;

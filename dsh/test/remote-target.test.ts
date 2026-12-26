@@ -220,7 +220,7 @@ it("clears local and remote ACP entries on disable even during an edit", async (
   expect(sync.getSyncedEntryIds()).toEqual([]);
 });
 
-it("migrates old local profiles and keeps remote connections even with a local-prefixed ID", async () => {
+it("syncs local entries when explicitly enabled and cleans up removed entries including local-prefixed remote IDs", async () => {
   const { AcpAdapterSynchronizer } = await import("../src/host/acp-sync.ts");
   const local = { name: "Pi", command: "/bin/agent-remote", args: ["local"], env: {} };
   const remote = { ...local, args: ["connect"] };
@@ -234,9 +234,11 @@ it("migrates old local profiles and keeps remote connections even with a local-p
     },
   });
   const other = { ...remote, name: "Pi (laptop)" };
+  // When exposeLocalRuntime=true, ar-local-* is included in entries and synced
   await sync.sync({ "ar-local-pi": local, "ar-local-office-pi": remote, "ar-laptop-pi": other });
-  expect(agents).toEqual({ codex: manual, "ar-local-office-pi": remote, "ar-laptop-pi": other });
-  await sync.sync({ "ar-local-pi": local, "ar-local-office-pi": remote });
+  expect(agents).toEqual({ codex: manual, "ar-local-pi": local, "ar-local-office-pi": remote, "ar-laptop-pi": other });
+  // When exposeLocalRuntime=false (default), ar-local-* is omitted from entries and removed on sync
+  await sync.sync({ "ar-local-office-pi": remote });
   expect(agents).toEqual({ codex: manual, "ar-local-office-pi": remote });
   await sync.dispose();
   expect(agents).toEqual({ codex: manual });

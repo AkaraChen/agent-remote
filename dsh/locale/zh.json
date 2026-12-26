@@ -1,14 +1,16 @@
 {
   "meta": {
-    "title": "DSH Agent Share",
+    "title": "Agent Share",
     "description": "基于会话沙箱共享 DSH、Codex、Claude Code、Pi 等本地 Agent，也可通过 SSH 或 ds-harness-remote 连接并使用远程 Agent。"
   },
   "nav": {
-    "title": "DSH Agent Share"
+    "title": "Agent Share"
   },
   "banner": {
     "acpAdapterMissingTitle": "ACP 适配器（可选）",
     "acpAdapterMissingBody": "如需在 DSH 主会话中选择远程 Agent，请安装此适配器。",
+    "installAcpAdapter": "一键安装",
+    "installing": "安装中...",
     "copyPackage": "复制包名和版本号",
     "copied": "已复制",
     "copyFailedPrefix": "复制失败，请手动复制："
@@ -59,8 +61,8 @@
     "applyPorts": "保存",
     "shareTarget": "分享地址",
     "exposeLocalRuntime": "本机 Agent",
-    "exposeRuntimeTitle": "本机子 Agent",
-    "exposeRuntimeDescription": "允许 DSH 调用本机 Agent 执行子任务。",
+    "exposeRuntimeTitle": "在 DSH 中使用本机 Agent",
+    "exposeRuntimeDescription": "将本机已安装的 Agent 同步至当前 DSH 使用",
     "downloadComponent": "下载组件",
     "toolsClient": "本机目录",
     "toolsSandbox": "远端沙盒",
@@ -68,6 +70,8 @@
     "initialPasswordLabel": "初始密码",
     "copyPassword": "复制",
     "noAgents": "未检测到本机 Agent",
+    "refreshAgents": "刷新",
+    "refreshingAgents": "刷新中...",
     "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "已停止",
@@ -153,7 +157,7 @@
     "clearActivity": "清空",
     "activityEmpty": "暂无记录",
     "noSession": "请在对话会话中使用。",
-    "binaryNotReadyHint": "请先前往「设置 → DSH Agent Share」完成沙盒组件下载"
+    "binaryNotReadyHint": "请先前往「设置 → 插件 → Agent Share」完成沙盒组件下载"
   },
   "members": {
     "title": "共享成员",

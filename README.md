@@ -7,7 +7,7 @@
   <a href="https://github.com/AkaraChen/agent-share/blob/main/package.json"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
 </p>
 
-在 **DeepSeek Harness** 中[安装 `dsh-agent-share`](#安装)，就能把 Claude Code、Codex、Antigravity、Grok Build、Kimi Code、Qwen Code、Pi、OpenCode 等借给朋友，或在自己的另一台设备上使用。
+**Agent Share** 是面向 **DeepSeek Harness (DSH)** 的开源 Agent 共享工具——在 DeepSeek Harness 中[安装 `dsh-agent-share`](#安装)，就能把本机的 Claude Code、Codex、Antigravity、Grok Build、Kimi Code、Qwen Code、Pi、OpenCode 等借给朋友，或在自己的另一台设备上使用。
 
 Agent 继续在你的电脑上运行。朋友在自己的项目里[接入共享的 Agent](#快速开始)，用原生菜单切换模型和思考强度。
 
@@ -21,8 +21,8 @@ Agent 继续在你的电脑上运行。朋友在自己的项目里[接入共享�
 帮我在当前 DeepSeek Harness 里安装并配置好 `dsh-agent-share` 插件（仓库：https://github.com/AkaraChen/agent-share ，插件说明见 `dsh/README.md`）：
 1. 先检查我当前运行的是哪个 profile（desktop 还是 web）、DSH 版本（需 >= 0.3.0-rc.1）和 Node 版本（需 ^24.22.3 或 >= 26.13.1）；如果以前装过旧插件 `dsh-plugin-agent-remote`，先提醒我记录服务器地址/指纹并卸载旧包避免冲突。
 2. 按我当前的 profile 从 npm 安装插件：`dsh plugin --profile <desktop|web> add dsh-agent-share`。
-3. 默认不安装 ACP 适配器。只有我明确需要在 DSH 主会话中选择共享 Agent 时，才检查并安装与当前 DSH 兼容的 @zaimokuza/dsh-acp-adapter。检查是否已安装 ds-harness-remote，有的话说明如何配合免公网打洞。
-4. 装完提示我重启/重载对应 DSH，并教我怎么打开「设置 → 插件 → DSH Agent Share」（或调用内置 `/agent-remote` 技能）开启本机共享、复制 `agent-remote://` 连接串，或者粘贴朋友发来的连接串。
+3. 如果我需要在 DSH 主会话中选择共享 Agent，检查并安装与当前 DSH 版本兼容的 `@zaimokuza/dsh-acp-adapter`（仅分享本机 Agent 或只用子 Agent 时可跳过）；同时检查是否已安装 `ds-harness-remote`，有的话说明如何配合免公网打洞。
+4. 装完提示我重启/重载对应 DSH，并教我怎么打开「设置 → 插件 → Agent Share」（或调用内置 `/agent-remote` 技能）开启本机共享、复制 `agent-remote://` 连接串，或者粘贴朋友发来的连接串。
 ```
 
 ### 手动安装（Desktop / Web）
@@ -47,7 +47,7 @@ dsh plugin --profile web add dsh-agent-share
 
 ### 场景一：把你本机的 Agent 共享给朋友
 
-1. 重启或重载 DSH，打开 **设置 → 插件 → DSH Agent Share**。
+1. 重启或重载 DSH，打开 **设置 → 插件 → Agent Share**。
 2. 在 **本地共享** 区域打开开关：
    - **直连 / Tailscale**：首次开启会弹窗确认监听网卡（Tailscale 置顶、局域网/公网次之、`localhost` 置底）并自动扫描空闲端口。
    - **免公网穿透（推荐）**：若两端都装了支持 PluginStream 的 `ds-harness-remote`，网关只绑定 `127.0.0.1` 即可；在本机 Remote 设置的 **第三方插件授权** 中勾选 **`dsh-agent-share · stream dsh-agent-share/sshDevice`**，无需开放任何端口。
@@ -56,18 +56,18 @@ dsh plugin --profile web add dsh-agent-share
 
 ### 场景二：使用朋友分享给你的 Agent
 
-1. 打开 **设置 → 插件 → DSH Agent Share**，在 **远程接入** 区域点击 **添加连接**。
+1. 打开 **设置 → 插件 → Agent Share**，在 **远程接入** 区域点击 **添加连接**。
 2. SSH 直连可粘贴朋友发来的 `agent-remote://...` 连接串，或填写账号和密码（或 SSH 私钥）。使用 DS Harness Remote 时，选择已配对并获授权的设备即可免密连接。保存并探测，核对 SSH 主机指纹即可。
 3. **可选**，如需在主会话中使用共享 Agent，请先安装[兼容的 ACP 适配器](dsh/README.md)。回到自己的本地项目新建会话，直接在右下角 **模型选择器** 中切换到朋友共享的 Agent、挑选模型并调节思考强度。
 4. 聊天时，文件读写和命令执行固定在当前 DSH 会话的本机工作区。
 
 ### 顺手能力：内置会话沙盒
 
-当你用 DSH **内置模型**（如 DeepSeek、Anthropic、OpenAI 或自定义 OpenAI 兼容模型）对话时，输入框左下角会提供一个极简的 **沙盒** 按钮（仅在内置模型对话出现，不会干扰远端 Agent 会话）。临时跑实验脚本时点一下就能把文件读写与命令限制在当前工作区；不需要的话，在 **设置 → 插件 → DSH Agent Share** 关掉 **会话沙盒** 总开关即可彻底隐藏。
+当你用 DSH **内置模型**（如 DeepSeek、Anthropic、OpenAI 或自定义 OpenAI 兼容模型）对话时，输入框左下角会提供一个极简的 **沙盒** 按钮（仅在内置模型对话出现，不会干扰远端 Agent 会话）。临时跑实验脚本时点一下就能把文件读写与命令限制在当前工作区；不需要的话，在 **设置 → 插件 → Agent Share** 关掉 **会话沙盒** 总开关即可彻底隐藏。
 
 ## 主要特性
 
-- **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → DSH Agent Share** 中分别管理「本地共享」和「远程接入」，不用跳出 DSH。
+- **DeepSeek Harness 原生体验**：安装插件后，在 **设置 → 插件 → Agent Share** 中分别管理「本地共享」和「远程接入」，不用跳出 DSH。
 - **一键复制连接串，粘贴即连**：本机开启共享时自动识别 **Tailscale（置顶）/ 局域网 / 公网** 网卡并扫描空闲端口，点击 **复制连接串**（`agent-remote://...`）发给朋友，朋友粘贴即可接入。
 - **无公网 IP 也能共享（联动 `ds-harness-remote`）**：支持通过 `ds-harness-remote` 的 PluginStream 加密流穿透直连或中继，号主无需公网 IP、无需开放 Web 或 SSH 端口，在 Remote 设置里勾选精确授权即可。
 - **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，文件修改和命令执行遵循当前 DSH 会话的权限设置。

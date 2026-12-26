@@ -1044,9 +1044,16 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
         cwd: createTempDir("dsh-workspace-"), mcpServers: [],
       });
       expect(created.configOptions?.map(o => o.id)).toEqual(["model", "reasoning_effort"]);
-      await expect(conn.clientConn.request("session/set_config_option", {
-        sessionId: created.sessionId, configId: WORKSPACE_TOOLS_CONFIG_ID, value: "sandbox",
-      })).rejects.toThrow("Invalid params");
+      let rejected: unknown = null;
+      try {
+        await conn.clientConn.request("session/set_config_option", {
+          sessionId: created.sessionId, configId: WORKSPACE_TOOLS_CONFIG_ID, value: "sandbox",
+        });
+      } catch (err) {
+        rejected = err;
+      }
+      expect(rejected).toBeTruthy();
+      expect(String((rejected as { message?: unknown })?.message ?? rejected)).toContain("Invalid params");
     } finally {
       await conn.close();
       dbCtx.close();
@@ -1165,9 +1172,16 @@ describe("ACP gateway configOptions & session/set_config_option E2E", () => {
       tools: "client",
     });
     try {
-      await expect(dsh.clientConn.request("session/load", {
-        sessionId, cwd: workspaceDir, mcpServers: [],
-      })).rejects.toThrow("Invalid params");
+      let loadRejected: unknown = null;
+      try {
+        await dsh.clientConn.request("session/load", {
+          sessionId, cwd: workspaceDir, mcpServers: [],
+        });
+      } catch (err) {
+        loadRejected = err;
+      }
+      expect(loadRejected).toBeTruthy();
+      expect(String((loadRejected as { message?: unknown })?.message ?? loadRejected)).toContain("Invalid params");
       expect(dsh.updates).toHaveLength(0);
     } finally {
       await dsh.close();

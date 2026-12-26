@@ -115,7 +115,7 @@ export const DEFAULT_LOCAL_SERVER_CONFIG: LocalServerConfig = {
   baseIp: "127.0.0.1",
   sshPort: 2222,
   webPort: 3000,
-  exposeLocalRuntime: true,
+  exposeLocalRuntime: false,
   localTools: "client",
   preferSandboxPlacement: true,
 };

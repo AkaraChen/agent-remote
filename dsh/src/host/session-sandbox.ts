@@ -659,7 +659,7 @@ export interface SessionSandboxControllerOptions {
 }
 
 const BINARY_NOT_READY_ERROR =
-  "Sandbox runtime binary is not downloaded yet. Please go to Settings -> DSH Agent Share to download the sandbox component first.";
+  "Sandbox runtime binary is not downloaded yet. Please go to Settings -> Agent Share to download the sandbox component first.";
 
 export class SessionSandboxController {
   private readonly ctx: DshPluginContext;
@@ -1326,7 +1326,7 @@ export class SessionSandboxController {
       if (token === "status") {
         return {
           kind: "success",
-          text: "Session sandbox feature is disabled in DSH Agent Share plugin settings.",
+          text: "Session sandbox feature is disabled in Agent Share plugin settings.",
         };
       }
       if (token === "off" || token === "disable") {
@@ -1338,7 +1338,7 @@ export class SessionSandboxController {
       }
       return {
         kind: "error",
-        text: "Session sandbox feature is disabled in DSH Agent Share plugin settings. Re-enable it in Settings -> DSH Agent Share.",
+        text: "Session sandbox feature is disabled in Agent Share plugin settings. Re-enable it in Settings -> Agent Share.",
       };
     }
 

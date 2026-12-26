@@ -406,7 +406,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       const healthRes = await fetch(`${snap.localServer.webUrl}/api/health`);
       expect(healthRes.status).toBe(200);
 
-      // Local runtimes are subagents only. Preserve the user’s adapter configuration.
+      // With exposeLocalRuntime=true, local runtimes sync to dsh-acp-adapter while preserving user config.
       const acpConfig = acpEntry!.options.config as {
         defaultAgent?: string;
         agents: Record<string, AcpAdapterAgentEntry & { runtime?: unknown; catalogId?: unknown }>;
@@ -414,9 +414,9 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
       expect(acpConfig.defaultAgent).toBe("user-custom-agent");
       expect(acpConfig.agents["user-custom-agent"]).toBeDefined();
 
-      expect(Object.keys(acpConfig.agents)).toEqual(["user-custom-agent"]);
       const localEntryKeys = Object.keys(plugin.acpSync.getEntries());
       expect(localEntryKeys.length).toBe(snap.localServer.agents.length);
+      expect(Object.keys(acpConfig.agents).sort()).toEqual(["user-custom-agent", ...localEntryKeys].sort());
       for (const key of localEntryKeys) {
         expect(ACP_AGENT_ID_PATTERN.test(key)).toBe(true);
         const entry = plugin.acpSync.getEntries()[key]!;
@@ -962,7 +962,7 @@ describe("dsh-plugin host E2E with real DSH contracts & compiled agent-remote bi
         }
       ).agents;
 
-      expect(Object.keys(syncedAgents).filter(id => id.startsWith("ar-local-"))).toEqual([]);
+      expect(syncedAgents["ar-local-claude"]?.catalogId).toBe("claude-acp");
       expect(syncedAgents["ar-srv1-grok"]?.catalogId).toBe("grok-build");
       expect(syncedAgents["ar-srv1-codex"]?.catalogId).toBe("codex-acp");
       expect(syncedAgents["ar-srv1-pi"]?.catalogId).toBe("pi-acp");

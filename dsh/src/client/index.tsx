@@ -597,7 +597,7 @@ export async function apply(
       return React.createElement(
         "div",
         { "data-testid": "agent-remote-no-rpc" },
-        "DSH Agent Share host RPC is unavailable.",
+        "Agent Share host RPC is unavailable.",
       );
     }
 
@@ -763,7 +763,7 @@ export async function apply(
       return React.createElement(
         "div",
         { "data-testid": "sandbox-sidebar-no-rpc" },
-        "DSH Agent Share host RPC is unavailable.",
+        "Agent Share host RPC is unavailable.",
       );
     }
     return React.createElement(SandboxSidebarPanel, {

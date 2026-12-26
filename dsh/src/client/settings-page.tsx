@@ -48,7 +48,6 @@ export interface AgentRemoteSettingsPageProps {
   locale?: string;
 }
 
-const ACP_ADAPTER_SPEC = `${ACP_ADAPTER_PACKAGE}@0.3.0-rc.5.2`;
 const CUSTOM_IP_VALUE = "__custom__";
 
 function execCommandCopy(text: string): boolean {
@@ -1498,6 +1497,7 @@ export function AgentRemoteSettingsPage({
   >(null);
   const listDevices = React.useCallback(() => api.listDshRemoteDevices(), [api]);
   const [manualDownloadActive, setManualDownloadActive] = React.useState(false);
+  const [installingAcp, setInstallingAcp] = React.useState(false);
 
   React.useEffect(() => {
     return () => {
@@ -1686,6 +1686,7 @@ export function AgentRemoteSettingsPage({
 
   const localBusy = Boolean(pendingRows.local);
   const { binary, localServer, settings, acpAdapterInstalled } = snapshot;
+  const acpInstallSpec = snapshot.acpAdapterRecommendedSpec?.trim() || ACP_ADAPTER_PACKAGE;
   const packageCopied = copiedKey === "acp-package";
   const copyPackageLabel = packageCopied ? t.banner.copied : t.banner.copyPackage;
   const localCfg = settings.localServer;
@@ -1784,7 +1785,7 @@ export function AgentRemoteSettingsPage({
         .ar-settings-group {
           min-width: 0;
           padding: 14px 0;
-          border-top: 1px solid var(--dsw-alias-border-l2);
+          border-top: 0.5px solid var(--dsw-alias-border-l2);
         }
         .ar-settings-group > summary {
           display: flex;
@@ -1800,12 +1801,11 @@ export function AgentRemoteSettingsPage({
         .ar-settings-list [aria-busy="true"] { cursor: progress; }
         .ar-settings-list {
           min-width: 0;
-          margin-top: 10px;
-          padding-inline: 12px;
-          border: 1px solid var(--dsw-alias-border-l2);
-          border-radius: 10px;
+          margin-top: 8px;
+          padding-inline: 0;
+          border-top: 0.5px solid var(--dsw-alias-border-l2);
         }
-        .ar-settings-list > * + * { border-top: 1px solid var(--dsw-alias-border-l2); }
+        .ar-settings-list > * + * { border-top: 0.5px solid var(--dsw-alias-border-l2); }
         .ar-settings-list > div > .ar-inline-editor {
           padding: 8px 0 0;
           gap: 10px;
@@ -1896,6 +1896,62 @@ export function AgentRemoteSettingsPage({
       {errorMsg && (
         <div style={styles.errorBanner} role="alert" data-testid="agent-remote-error">
           {errorMsg}
+        </div>
+      )}
+
+      {(isBinaryDownloading || binary.state === "error") && (
+        <div
+          style={{
+            padding: "10px 0",
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+          }}
+          data-testid="binary-alert-bar"
+          aria-live="polite"
+        >
+          <div style={styles.rowBetween}>
+            <div style={styles.row}>
+              <StateDot state={getBinaryStateDot(binary.state)} />
+              <span style={styles.rowTitle}>{t.binary.title}</span>
+              <span style={styles.muted}>
+                {binary.version && `v${binary.version} · `}{t.binary.status[binary.state]}
+                {isBinaryDownloading && binary.percent != null && ` (${binary.percent}%)`}
+              </span>
+            </div>
+            {binary.state === "error" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="binary-retry-btn"
+                disabled={busy}
+                onClick={() => void runAction(() => api.ensureBinary())}
+              >
+                {t.binary.retry}
+              </Button>
+            )}
+          </div>
+          {isBinaryDownloading && (
+            <div
+              style={styles.progressTrack}
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={binary.percent ?? 0}
+              data-testid="binary-progress-bar"
+            >
+              <div
+                style={{
+                  width: `${binary.percent ?? 0}%`,
+                  height: "100%",
+                  background: "var(--dsw-alias-link)",
+                  transition: "width 150ms ease",
+                }}
+              />
+            </div>
+          )}
+          {binary.error && <div style={styles.errorText}>{binary.error}</div>}
         </div>
       )}
 
@@ -2025,6 +2081,32 @@ export function AgentRemoteSettingsPage({
                   </span>
                 </div>
               </InlineEditor>
+            )}
+
+            {(sharingEnabled(localCfg) || localServer.agents.length > 0) && (
+              <div style={styles.flatDividerRow}>
+                <div className="ar-agent-tags" data-testid="local-agent-badges">
+                  {localServer.agents.length > 0 ? (
+                    localServer.agents.map((agent) => (
+                      <Tag key={agent.id} tone="neutral">
+                        {agent.name}
+                      </Tag>
+                    ))
+                  ) : (
+                    <span style={styles.muted}>{t.local.noAgents}</span>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-refresh-agents-btn"
+                  disabled={localBusy || busy}
+                  onClick={() => void runRowAction("local", "probe", () => api.probeLocalAgents())}
+                >
+                  {pendingRows.local === "probe" ? t.local.refreshingAgents : t.local.refreshAgents}
+                </Button>
+              </div>
             )}
 
             {localServer.error && (
@@ -2425,12 +2507,31 @@ export function AgentRemoteSettingsPage({
               <span style={styles.muted}>{t.components.installed}</span>
             </div>
           ) : (
-            <section style={{ ...styles.flatRow, gap: "4px" }} data-testid="optional-acp-adapter">
-              <h3 style={styles.itemTitle}>{t.banner.acpAdapterMissingTitle}</h3>
-              <span style={styles.muted}>{t.banner.acpAdapterMissingBody}</span>
+            <section style={{ ...styles.flatRow, gap: "6px" }} data-testid="optional-acp-adapter">
+              <div style={styles.rowBetween}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: 1 }}>
+                  <h3 style={styles.itemTitle}>{t.banner.acpAdapterMissingTitle}</h3>
+                  <span style={styles.muted}>{t.banner.acpAdapterMissingBody}</span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="install-acp-adapter-btn"
+                  disabled={busy || installingAcp}
+                  onClick={() => {
+                    setInstallingAcp(true);
+                    void runAction(() => api.installAcpAdapter()).finally(() => {
+                      setInstallingAcp(false);
+                    });
+                  }}
+                >
+                  {installingAcp ? t.banner.installing : t.banner.installAcpAdapter}
+                </Button>
+              </div>
               <div style={{ ...styles.row, flexWrap: "nowrap", gap: "4px" }}>
                 <code style={{ ...styles.code, minWidth: 0, userSelect: "all" }} data-testid="acp-adapter-package">
-                  {ACP_ADAPTER_SPEC}
+                  {acpInstallSpec}
                 </code>
                 <Button
                   type="button"
@@ -2441,7 +2542,7 @@ export function AgentRemoteSettingsPage({
                   aria-label={copyPackageLabel}
                   title={copyPackageLabel}
                   icon={packageCopied ? <IconCheckOutlineRegular size={16} /> : <IconCopyOutlineRegular size={16} />}
-                  onClick={() => copyText("acp-package", ACP_ADAPTER_SPEC)}
+                  onClick={() => copyText("acp-package", acpInstallSpec)}
                 />
               </div>
             </section>

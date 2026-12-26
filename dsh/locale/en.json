@@ -1,14 +1,16 @@
 {
   "meta": {
-    "title": "DSH Agent Share",
+    "title": "Agent Share",
     "description": "Share local agents, connect to remote agents, and isolate file access and commands in a session sandbox."
   },
   "nav": {
-    "title": "DSH Agent Share"
+    "title": "Agent Share"
   },
   "banner": {
     "acpAdapterMissingTitle": "ACP adapter (optional)",
     "acpAdapterMissingBody": "Install this adapter to use remote agents in DSH main sessions. Sharing local agents does not require it.",
+    "installAcpAdapter": "Install",
+    "installing": "Installing...",
     "copyPackage": "Copy package name and version",
     "copied": "Copied",
     "copyFailedPrefix": "Copy failed, please copy manually: "
@@ -59,8 +61,8 @@
     "applyPorts": "Save",
     "shareTarget": "Share Host",
     "exposeLocalRuntime": "Local Agents",
-    "exposeRuntimeTitle": "Local subagents",
-    "exposeRuntimeDescription": "Let DSH delegate tasks to local agents.",
+    "exposeRuntimeTitle": "Use local agents in DSH",
+    "exposeRuntimeDescription": "Sync locally installed agents into this DSH instance",
     "downloadComponent": "Download Component",
     "toolsClient": "Local",
     "toolsSandbox": "Remote sandbox",
@@ -68,6 +70,8 @@
     "initialPasswordLabel": "Initial password",
     "copyPassword": "Copy",
     "noAgents": "No local agents detected",
+    "refreshAgents": "Refresh",
+    "refreshingAgents": "Refreshing...",
     "dshRemoteTitle": "DS Harness Remote",
     "status": {
       "stopped": "Stopped",
@@ -153,7 +157,7 @@
     "clearActivity": "Clear",
     "activityEmpty": "No activity yet",
     "noSession": "Open a session to use sandbox.",
-    "binaryNotReadyHint": "Please go to Settings → DSH Agent Share to download the sandbox component first."
+    "binaryNotReadyHint": "Please go to Settings -> Agent Share to download the sandbox component first."
   },
   "members": {
     "title": "Shared Members",

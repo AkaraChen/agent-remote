@@ -35,7 +35,7 @@ const SKILL_INVOCATION = {
 } as const;
 
 const FALLBACK_SKILL_CONTENT = [
-  "# DSH Agent Share (`/agent-remote`)",
+  "# Agent Share (`/agent-remote`)",
   "",
   "Use `agent_remote_manage` to inspect status, list Tailscale/LAN interfaces, generate passwordless `agent-remote://` share URIs, probe local or remote nodes, toggle the local gateway, and import passwordless `agent-remote://` share URIs.",
 ].join("\n");
@@ -404,7 +404,7 @@ export function createAgentRemoteManageTool(
               };
             }
             if (parsed.legacyP2p) {
-              return { text: "Legacy Remote link. Request a new PluginStream link or migrate in DSH Agent Share settings.", isError: true };
+              return { text: "Legacy Remote link. Request a new PluginStream link or migrate in Agent Share settings.", isError: true };
             }
             const authMode =
               parsed.transport === "dsh-remote-p2p"
@@ -443,7 +443,7 @@ export function createAgentRemoteManageTool(
                     authMode === "device"
                       ? "Uses the authorized Remote device identity."
                       : authMode === "password"
-                        ? "Imported without password. Enter the password in DSH Settings -> DSH Agent Share -> Edit server."
+                        ? "Imported without password. Enter the password in DSH Settings -> Agent Share -> Edit server."
                         : "Imported with SSH identity path.",
                 },
                 null,
