@@ -1558,6 +1558,8 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(remoteSwitch.getAttribute("aria-checked")).toBe("true");
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
       expect(calls).toContain('updateLocalServer:{"remoteEnabled":true}');
+      const localRemoteRow = localTab.querySelector<HTMLElement>('[data-testid="local-remote-row"]')!;
+      expect(localRemoteRow.closest('[data-dsh-primitive="Modal"]')).toBeNull();
       // External dashboard link and initialAdminPassword are removed to forbid sharing admin
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
       expect(
@@ -1566,7 +1568,16 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(localTab.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
       expect(container!.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
-      await act(async () => container!.querySelector<HTMLButtonElement>('[data-testid="create-invite"]')!.click());
+      const generate = localRemoteRow.querySelector<HTMLButtonElement>('[data-testid="create-invite"]')!;
+      expect(generate.parentElement?.querySelector('[data-testid="open-remote-settings"]')).toBeTruthy();
+      expect(generate.textContent).toBe("Share with a friend");
+      expect(generate.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => generate.click());
+      expect(localRemoteRow.querySelector("#ar-share-invite")?.closest('[data-testid="local-remote-row"]')).toBe(localRemoteRow);
+      expect(generate.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => generate.click());
+      expect(localRemoteRow.querySelector("#ar-share-invite")).toBeNull();
+      await act(async () => generate.click());
       await act(async () => container!.querySelector<HTMLButtonElement>('[data-testid="copy-invite"]')!.click());
       expect(copiedClipboard.at(-1)).toBe("invite-test");
       expect(container!.querySelector('[data-testid="dsh-remote-allow-port-btn"]')).toBeNull();
@@ -1830,16 +1841,28 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(remoteHelp).toContain("dsh-agent-share");
       expect(remoteHelp).toContain("sshDevice");
 
+      const clickAction = async (id: string) => {
+        await act(async () => container!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
+      };
+      expect(container!.querySelector("#ar-friend-code")).toBeNull();
+      await clickAction("use-invite");
+      expect(container!.querySelector("#ar-remote-dsh-device")).toBeNull();
+      expect(container!.querySelector("#ar-remote-name")).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-modal-save"]')).toBeNull();
+      await clickAction("choose-device");
+      expect(container!.querySelector<HTMLSelectElement>("#ar-remote-dsh-device")!.value).toBe("dev-p2p-1");
+      await clickAction("use-invite");
       const code = container!.querySelector<HTMLInputElement>('[data-testid="invite-code"]')!;
       const accept = container!.querySelector<HTMLButtonElement>('[data-testid="accept-invite"]')!;
       await act(async () => setInputValue(code, "bad"));
       await act(async () => accept.click());
-      expect(deviceSelect.value).toBe("dev-p2p-1");
+      expect(container!.querySelector("#ar-friend-code")).toBe(code);
       await act(async () => setInputValue(code, "  invite-test  "));
       await act(async () => accept.click());
-      expect(code.value).toBe("");
-      expect(deviceSelect.value).toBe("friend");
-      expect(Array.from(deviceSelect.querySelectorAll("optgroup"), group => group.label))
+      expect(container!.querySelector("#ar-friend-code")).toBeNull();
+      const acceptedDevice = container!.querySelector<HTMLSelectElement>("#ar-remote-dsh-device")!;
+      expect(acceptedDevice.value).toBe("friend");
+      expect(Array.from(acceptedDevice.querySelectorAll("optgroup"), group => group.label))
         .toEqual(["My devices", "Shared with me"]);
 
       const directTab = container!.querySelector(

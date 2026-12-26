@@ -300,7 +300,13 @@ function getRemoteCardDot(card: RemoteServerCard): StateDotState {
   return "idle";
 }
 
-function ShareInvite({ api, t }: { api: AgentRemoteRpcApi; t: LocaleBundle }) {
+function ShareInvite({ api, t, enabled, children }: {
+  api: AgentRemoteRpcApi;
+  t: LocaleBundle;
+  enabled: boolean;
+  children: React.ReactNode;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
   const labels = t.remote.modal;
   const [invite, setInvite] = React.useState<Awaited<ReturnType<typeof api.createAgentShareInvite>>>();
   const [pending, setPending] = React.useState(false);
@@ -309,7 +315,7 @@ function ShareInvite({ api, t }: { api: AgentRemoteRpcApi; t: LocaleBundle }) {
 
   React.useEffect(() => {
     if (!invite) return;
-    const timer = setTimeout(() => setInvite(undefined), Math.max(0, invite.expiresAt - Date.now()));
+    const timer = setTimeout(() => { setInvite(undefined); setExpanded(false); }, Math.max(0, invite.expiresAt - Date.now()));
     return () => clearTimeout(timer);
   }, [invite]);
 
@@ -327,26 +333,39 @@ function ShareInvite({ api, t }: { api: AgentRemoteRpcApi; t: LocaleBundle }) {
   };
 
   return (
-    <div style={styles.field}>
-      {invite ? (
-        <>
-          <div style={styles.row}>
-            <Input style={{ flex: "1 1 160px", minWidth: 0 }} aria-label={labels.inviteCode} readOnly value={invite.code} onFocus={e => e.target.select()} />
-            <Button type="button" size="sm" variant="outline" data-testid="copy-invite"
-              onClick={() => void copyToClipboard(invite.code).then(setCopied)}>
-              {copied ? t.banner.copied : labels.copyCode}
-            </Button>
-          </div>
-          <span style={styles.muted}>{labels.expires} {new Date(invite.expiresAt).toLocaleTimeString()} · {labels.inviteHelp}</span>
-        </>
-      ) : (
-        <div style={styles.row}>
-          <Button type="button" size="sm" variant="outline" data-testid="create-invite"
-            disabled={pending} onClick={() => void create()}>{labels.inviteFriend}</Button>
+    <>
+      <div style={styles.row}>
+        {children}
+        {enabled && (
+          <button type="button" className="ar-sharing-link" style={styles.link} data-testid="create-invite"
+            aria-expanded={expanded} aria-controls="ar-share-invite"
+            onClick={() => {
+              setExpanded(!expanded);
+              if (!expanded && !pending && !invite) void create();
+            }}>{labels.inviteFriend}</button>
+        )}
+      </div>
+      {enabled && expanded && (
+        <div id="ar-share-invite" style={styles.field}>
+          {pending && <span role="status" style={styles.muted}>{labels.creatingInvite}</span>}
           {failed && <span role="alert" style={styles.errorText}>{labels.createFailed}</span>}
+          {invite && (
+            <>
+              <div style={styles.row}>
+                <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+                  <Input style={{ width: "100%" }} aria-label={labels.inviteCode} readOnly value={invite.code} onFocus={e => e.target.select()} />
+                </div>
+                <Button type="button" size="sm" variant="outline" data-testid="copy-invite"
+                  onClick={() => void copyToClipboard(invite.code).then(setCopied)}>
+                  {copied ? t.banner.copied : labels.copyCode}
+                </Button>
+              </div>
+              <span style={styles.muted}>{labels.expires} {new Date(invite.expiresAt).toLocaleTimeString()} · {labels.inviteHelp}</span>
+            </>
+          )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 
@@ -383,6 +402,7 @@ function RemoteServerModal({
     initial?.dshRemoteWebPort !== undefined,
   );
   const [devices, setDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
+  const [enteringInvite, setEnteringInvite] = React.useState(false);
   const [inviteCode, setInviteCode] = React.useState("");
   const [accepting, setAccepting] = React.useState(false);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
@@ -514,6 +534,7 @@ function RemoteServerModal({
     try {
       const { hostDeviceId, hostName } = await onAcceptInvite(inviteCode.trim());
       setInviteCode("");
+      setEnteringInvite(false);
       setDshRemoteDeviceId(hostDeviceId);
       setP2pPasteValue("");
       setFingerprint("");
@@ -533,8 +554,17 @@ function RemoteServerModal({
 
   const selectedDevice = devices.find((d) => d.id === dshRemoteDeviceId);
 
+  const canInvite = !initial && !!onAcceptInvite && dshRemoteClientAvailable;
+  const inviteMode = canInvite && enteringInvite && transport === "dsh-remote-p2p";
+  const switchInviteMode = () => {
+    setEnteringInvite(!enteringInvite);
+    setError(null);
+    setPasteNotice(null);
+  };
+
   const submitForm = async () => {
-    if (busy || accepting || (transport === "dsh-remote-p2p" && inviteCode.trim())) return;
+    if (busy || accepting) return;
+    if (inviteMode) return acceptInvite();
     setError(null);
     const isP2p = transport === "dsh-remote-p2p";
     if (isP2p && !dshRemoteClientAvailable) {
@@ -582,7 +612,12 @@ function RemoteServerModal({
   };
 
   const deviceActions = (
-    <div style={styles.row}>
+    <div style={{ ...styles.row, gap: "2px" }}>
+      {canInvite && (
+        <Button type="button" variant="ghost" size="sm" data-testid="use-invite" onClick={switchInviteMode}>
+          {t.remote.modal.useInvite}
+        </Button>
+      )}
       {clipboardReadable && (
         <Button
           type="button"
@@ -645,13 +680,13 @@ function RemoteServerModal({
             type="button"
             variant="primary"
             size="sm"
-            data-testid="remote-modal-save"
-            disabled={busy || accepting || (transport === "dsh-remote-p2p"
-              ? !dshRemoteClientAvailable || !dshRemoteDeviceId.trim() || !!inviteCode.trim()
+            data-testid={inviteMode ? "accept-invite" : "remote-modal-save"}
+            disabled={busy || accepting || (inviteMode ? loadingDevices || !inviteCode.trim() : transport === "dsh-remote-p2p"
+              ? !dshRemoteClientAvailable || !dshRemoteDeviceId.trim()
               : !host.trim() || !username.trim())}
             onClick={() => void submitForm()}
           >
-            {t.remote.modal.save}
+            {inviteMode ? t.remote.modal.acceptInvite : t.remote.modal.save}
           </Button>
         </div>
       }
@@ -683,7 +718,7 @@ function RemoteServerModal({
           </div>
         )}
 
-        {!editingRemote && fingerprint && (
+        {!editingRemote && !inviteMode && fingerprint && (
           <div style={styles.row} data-testid="remote-preset-fingerprint">
             <span style={styles.label}>
               {t.remote.modal.fingerprintPreset}:
@@ -703,113 +738,106 @@ function RemoteServerModal({
               </div>
             )}
 
-            {!initial && onAcceptInvite && dshRemoteClientAvailable && (
-              <div style={styles.row}>
-                <Input style={{ flex: "1 1 160px", minWidth: 0 }} data-testid="invite-code" aria-label={t.remote.modal.friendCode}
-                  placeholder={t.remote.modal.friendCode} autoComplete="off" spellCheck={false}
+            {inviteMode ? (
+              <div style={styles.field}>
+                <div style={styles.rowBetween}>
+                  <label style={styles.label} htmlFor="ar-friend-code">{t.remote.modal.friendCode}</label>
+                  <Button type="button" variant="ghost" size="sm" data-testid="choose-device"
+                    disabled={accepting} onClick={switchInviteMode}>{t.remote.modal.chooseDevice}</Button>
+                </div>
+                <Input id="ar-friend-code" data-testid="invite-code" autoFocus
+                  placeholder={t.remote.modal.friendCodePlaceholder} autoComplete="off" spellCheck={false}
                   value={inviteCode} disabled={accepting} maxLength={1024}
                   onChange={e => setInviteCode(e.target.value)}
                   onKeyDown={e => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      void acceptInvite();
+                      void submitForm();
                     }
                   }} />
-                <Button type="button" variant="outline" size="sm" data-testid="accept-invite"
-                  disabled={busy || accepting || loadingDevices || !inviteCode.trim()}
-                  onClick={() => void acceptInvite()}>{t.remote.modal.acceptInvite}</Button>
               </div>
-            )}
+            ) : (
+              <>
+                {!clipboardReadable && (
+                  <div style={styles.field}>
+                    <Input
+                      data-testid="remote-p2p-paste-input"
+                      aria-label={t.remote.modal.pasteShareLink}
+                      value={p2pPasteValue}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData?.getData("text") ?? "";
+                        if (isAgentRemoteShareUri(pasted) && applyShareUri(pasted)) {
+                          e.preventDefault();
+                          setP2pPasteValue("");
+                        }
+                      }}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        if (isAgentRemoteShareUri(next) && applyShareUri(next)) {
+                          setP2pPasteValue("");
+                          return;
+                        }
+                        setP2pPasteValue(next);
+                      }}
+                      placeholder={t.remote.modal.p2pPastePlaceholder}
+                    />
+                  </div>
+                )}
 
-            {!clipboardReadable && (
-              <div style={styles.field}>
-                <Input
-                  data-testid="remote-p2p-paste-input"
-                  aria-label={t.remote.modal.pasteShareLink}
-                  value={p2pPasteValue}
-                  onPaste={(e) => {
-                    const pasted = e.clipboardData?.getData("text") ?? "";
-                    if (isAgentRemoteShareUri(pasted) && applyShareUri(pasted)) {
-                      e.preventDefault();
-                      setP2pPasteValue("");
-                    }
-                  }}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    if (isAgentRemoteShareUri(next) && applyShareUri(next)) {
-                      setP2pPasteValue("");
-                      return;
-                    }
-                    setP2pPasteValue(next);
-                  }}
-                  placeholder={t.remote.modal.p2pPastePlaceholder}
-                />
-              </div>
-            )}
-
-            <div style={styles.field}>
-              <div style={styles.rowBetween}>
-                <label style={styles.label} htmlFor="ar-remote-dsh-device">
-                  {editingRemote
-                    ? t.remote.modal.deviceHost
-                    : t.remote.modal.dshDevice}
-                </label>
-                {deviceActions}
-              </div>
-              <select
-                id="ar-remote-dsh-device"
-                data-testid="remote-select-dsh-device"
-                className="ar-settings-select"
-                aria-describedby="ar-remote-device-help"
-                disabled={!dshRemoteClientAvailable || accepting}
-                required
-                value={dshRemoteDeviceId}
-                onChange={(e) => {
-                  setDshRemoteDeviceId(e.target.value);
-                }}
-              >
-                <option value="">
-                  {devices.length === 0
-                    ? t.remote.modal.noDevices
-                    : t.remote.modal.dshDevicePlaceholder}
-                </option>
-                {dshRemoteDeviceId &&
-                  !devices.some((d) => d.id === dshRemoteDeviceId) && (
-                    <option value={dshRemoteDeviceId}>
-                      {dshRemoteDeviceId}
+                <div style={styles.field}>
+                  <div style={styles.rowBetween}>
+                    <label style={styles.label} htmlFor="ar-remote-dsh-device">
+                      {editingRemote ? t.remote.modal.deviceHost : t.remote.modal.dshDevice}
+                    </label>
+                    {deviceActions}
+                  </div>
+                  <select
+                    id="ar-remote-dsh-device"
+                    data-testid="remote-select-dsh-device"
+                    className="ar-settings-select"
+                    aria-describedby="ar-remote-device-help"
+                    disabled={!dshRemoteClientAvailable || accepting}
+                    required
+                    value={dshRemoteDeviceId}
+                    onChange={(e) => {
+                      setDshRemoteDeviceId(e.target.value);
+                    }}
+                  >
+                    <option value="">
+                      {devices.length === 0
+                        ? t.remote.modal.noDevices
+                        : t.remote.modal.dshDevicePlaceholder}
                     </option>
-                  )}
-                {[false, true].map(shared => {
-                    const group = devices.filter(d => (d.authorization === "agent-share") === shared);
-                    const label = shared ? t.remote.modal.sharedDevices : t.remote.modal.ownDevices;
-                    return group.length > 0 && (
-                      <optgroup key={label} label={label}>
-                        {group.map(dev => (
-                          <option key={dev.id} value={dev.id}>
-                            {dev.name} ({dev.online ? t.remote.modal.deviceOnline : t.remote.modal.deviceOffline})
-                          </option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
-              </select>
-            </div>
-
-            {nameField}
-
-            {!editingRemote && selectedDevice && (
-              <span style={styles.monoAddress} data-testid="remote-device-id">
-                {selectedDevice.id}
-              </span>
+                    {dshRemoteDeviceId &&
+                      !devices.some((d) => d.id === dshRemoteDeviceId) && (
+                        <option value={dshRemoteDeviceId}>{dshRemoteDeviceId}</option>
+                      )}
+                    {[false, true].map(shared => {
+                      const group = devices.filter(d => (d.authorization === "agent-share") === shared);
+                      const label = shared ? t.remote.modal.sharedDevices : t.remote.modal.ownDevices;
+                      return group.length > 0 && (
+                        <optgroup key={label} label={label}>
+                          {group.map(dev => (
+                            <option key={dev.id} value={dev.id}>
+                              {dev.name} ({dev.online ? t.remote.modal.deviceOnline : t.remote.modal.deviceOffline})
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
+                  </select>
+                </div>
+                {nameField}
+                {!editingRemote && selectedDevice && (
+                  <span style={styles.monoAddress} data-testid="remote-device-id">
+                    {selectedDevice.id}
+                  </span>
+                )}
+                <div id="ar-remote-device-help" style={{ ...styles.muted, lineHeight: 1.5 }} data-testid="stream-auth-help">
+                  {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
+                </div>
+              </>
             )}
-
-            <div
-              id="ar-remote-device-help"
-              style={{ ...styles.muted, lineHeight: 1.5 }}
-              data-testid="stream-auth-help"
-            >
-              {legacy ? t.remote.modal.migrate : t.remote.modal.streamAuth}
-            </div>
           </>
         ) : (
           <>
@@ -1834,6 +1862,7 @@ export function AgentRemoteSettingsPage({
     ? t.banner.copied
     : t.banner.copyPackage;
   const localCfg = settings.localServer;
+  const canShare = !!(localCfg.remoteEnabled && snapshot.dshRemoteHost.registered && snapshot.dshRemoteHost.canInvite);
   const sharedMembers = snapshot.sharedMembers ?? [];
   const isBinaryDownloading =
     binary.state === "checking" ||
@@ -2182,7 +2211,12 @@ export function AgentRemoteSettingsPage({
                     flex: 1,
                   }}
                 >
-                  <div style={styles.row}>
+                  <ShareInvite
+                    key={canShare ? snapshot.dshRemoteHost.deviceId ?? "enabled" : "disabled"}
+                    enabled={canShare}
+                    api={api}
+                    t={t}
+                  >
                     <StateDot
                       state={
                         localCfg.remoteEnabled &&
@@ -2210,7 +2244,7 @@ export function AgentRemoteSettingsPage({
                         {t.local.remoteUnavailable}
                       </span>
                     ) : null}
-                  </div>
+                  </ShareInvite>
                   {snapshot.dshRemoteHost.installed && (
                     <span
                       style={styles.muted}
@@ -2239,9 +2273,6 @@ export function AgentRemoteSettingsPage({
                   />
                 </span>
               </div>
-              {localCfg.remoteEnabled && snapshot.dshRemoteHost.registered && snapshot.dshRemoteHost.canInvite && (
-                <ShareInvite key={snapshot.dshRemoteHost.deviceId} api={api} t={t} />
-              )}
             </div>
 
             {(sharingEnabled(localCfg) || localServer.agents.length > 0) && (
