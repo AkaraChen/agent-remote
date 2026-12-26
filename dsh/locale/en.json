@@ -6,6 +6,11 @@
   "nav": {
     "title": "Agent Share"
   },
+  "layout": {
+    "label": "Settings layout",
+    "inline": "Flat",
+    "tabs": "Grouped"
+  },
   "tabs": {
     "label": "Agent Share settings tabs",
     "sharing": "Local Sharing",
@@ -23,7 +28,8 @@
   },
   "components": {
     "title": "Components",
-    "installed": "Installed"
+    "installed": "Installed",
+    "notInstalled": "Not installed"
   },
   "binary": {
     "title": "Agent runtime",
@@ -42,7 +48,7 @@
     "modalTitle": "Direct SSH settings",
     "enableModalTitle": "Enable direct SSH",
     "enableConfirm": "Enable",
-    "openRemoteSettings": "Open Remote settings",
+    "openRemoteSettings": "Plugin settings",
     "remoteUnavailable": "Unavailable",
     "featuresTitle": "Local Features",
     "gatewayTitle": "Share Local Agents",
@@ -115,11 +121,11 @@
       "transport": "Connection",
       "transportDirect": "Direct SSH",
       "transportP2p": "DS Harness Remote",
-      "dshDevice": "Paired Device",
-      "dshDevicePlaceholder": "Select a paired device",
+      "dshDevice": "Available devices",
+      "dshDevicePlaceholder": "Select a device",
       "refreshDevices": "Refresh",
       "loadingDevices": "Loading...",
-      "noDevices": "No paired devices found",
+      "noDevices": "No devices found",
       "dshClientUnavailable": "Install the latest ds-harness-remote on both devices.",
       "deviceOnline": "online",
       "deviceOffline": "offline",
@@ -139,6 +145,22 @@
       "placementInside": "Sandbox",
       "cancel": "Cancel",
       "save": "Save",
+      "generateInvite": "Generate invitation code",
+      "creatingInvite": "Generating invitation code…",
+      "inviteCode": "One-time invitation code",
+      "copyCode": "Copy code",
+      "expires": "Expires",
+      "inviteHelp": "Send this one-time code privately. Your friend can select “DS Harness Remote - Use invitation code” in Remote Access.",
+      "createFailed": "Could not create a code. Check your Remote sign-in and try again.",
+      "useInvite": "Use invitation code",
+      "friendCode": "Invitation code",
+      "friendCodePlaceholder": "Paste the one-time code from your friend",
+      "chooseDevice": "Choose existing device",
+      "acceptInvite": "Accept invite",
+      "acceptFailed": "Check the code, expiry and sharing limit with the owner.",
+      "accepted": "Invitation accepted. Save to connect.",
+      "ownDevices": "My devices",
+      "sharedDevices": "Shared with me",
       "localStreamAuth": "On this device, open DS Harness Remote settings → Third-party plugin access and allow the sshDevice stream for dsh-agent-share.",
       "streamAuth": "On the selected device, enable DS Harness Remote under Share Local Agents. Then open DS Harness Remote settings → Third-party plugin access on that device and allow the sshDevice stream for dsh-agent-share.",
       "migrate": "Update Remote and agent-remote on both devices, authorize dsh-agent-share, then save again to remove the old port."

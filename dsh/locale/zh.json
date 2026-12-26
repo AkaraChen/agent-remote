@@ -6,6 +6,11 @@
   "nav": {
     "title": "Agent Share"
   },
+  "layout": {
+    "label": "设置布局",
+    "inline": "平铺",
+    "tabs": "组合"
+  },
   "tabs": {
     "label": "Agent Share 设置标签页",
     "sharing": "本地共享",
@@ -23,7 +28,8 @@
   },
   "components": {
     "title": "组件管理",
-    "installed": "已安装"
+    "installed": "已安装",
+    "notInstalled": "未安装"
   },
   "binary": {
     "title": "Agent 运行时",
@@ -42,7 +48,7 @@
     "modalTitle": "SSH 直连设置",
     "enableModalTitle": "开启 SSH 直连",
     "enableConfirm": "开启",
-    "openRemoteSettings": "DS Harness Remote 插件设置",
+    "openRemoteSettings": "插件设置",
     "remoteUnavailable": "暂不可用",
     "featuresTitle": "本机功能",
     "gatewayTitle": "本地共享",
@@ -115,11 +121,11 @@
       "transport": "连接方式",
       "transportDirect": "SSH 直连",
       "transportP2p": "DS Harness Remote",
-      "dshDevice": "已配对设备",
-      "dshDevicePlaceholder": "请选择已配对设备",
+      "dshDevice": "可用设备",
+      "dshDevicePlaceholder": "请选择设备",
       "refreshDevices": "刷新设备",
       "loadingDevices": "刷新中...",
-      "noDevices": "未发现已配对设备",
+      "noDevices": "未发现可用设备",
       "dshClientUnavailable": "请在两端安装最新版 ds-harness-remote。",
       "deviceOnline": "在线",
       "deviceOffline": "离线",
@@ -139,6 +145,22 @@
       "placementInside": "沙盒",
       "cancel": "取消",
       "save": "保存",
+      "generateInvite": "生成邀请码",
+      "creatingInvite": "正在生成邀请码…",
+      "inviteCode": "一次性邀请码",
+      "copyCode": "复制邀请码",
+      "expires": "有效至",
+      "inviteHelp": "将一次性邀请码私发给好友，请对方在「远程接入」中选择「DS Harness Remote - 使用邀请码」。",
+      "createFailed": "生成失败，请检查 Remote 登录状态后重试。",
+      "useInvite": "使用邀请码",
+      "friendCode": "邀请码",
+      "friendCodePlaceholder": "粘贴好友发来的一次性邀请码",
+      "chooseDevice": "选择已有设备",
+      "acceptInvite": "接受邀请",
+      "acceptFailed": "邀请无效、已过期或分享名额已满，请联系分享者。",
+      "accepted": "已接受邀请，保存后即可接入。",
+      "ownDevices": "我的设备",
+      "sharedDevices": "共享给我的设备",
       "localStreamAuth": "在本机的 DS Harness Remote 插件设置中，打开「第三方插件授权」，允许 dsh-agent-share 的 sshDevice 流。",
       "streamAuth": "请在所选设备的「本地共享」中开启 DS Harness Remote，再到该设备的 DS Harness Remote 插件设置 → 第三方插件授权，允许 dsh-agent-share 的 sshDevice 流。",
       "migrate": "请更新两端的 Remote 和 agent-remote，授权 dsh-agent-share 后重新保存以移除旧端口。"

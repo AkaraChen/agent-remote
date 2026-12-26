@@ -1,3 +1,6 @@
+import { createInterface } from "node:readline";
+import { dshRoutes } from "../engine/dsh-mcp.ts";
+import { startLocalMcpRouter, type ClientMcpBridge } from "../engine/mcp-bridge.ts";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -383,6 +386,7 @@ export interface ConnectRemoteAcpOptions extends SshAuthOptions {
 }
 
 export interface RemoteAcpSessionHandle {
+  observeAcpFrame(line: string): void;
   readonly channel: ClientChannel;
   readonly sshClient: Ssh2Client;
   readonly mcpServer: ServedMcpTools | null;
@@ -427,6 +431,7 @@ export async function openRemoteAcpSession(
   }
 
   let mcpServer: ServedMcpTools | null = null;
+  let router: ClientMcpBridge | undefined;
   let localMcpPort: number | undefined;
   let localMcpToken: string | undefined;
   const activeForwardSockets = new Set<net.Socket>();
@@ -485,6 +490,9 @@ export async function openRemoteAcpSession(
 
     let remoteMcpPort: number | undefined;
     if (tools === "client" && mcpServer && localMcpPort !== undefined) {
+      router = await startLocalMcpRouter(localMcpPort, localMcpToken!);
+      localMcpPort = router.port;
+      localMcpToken = router.token;
       sshClient.on("tcp connection", (_details, accept) => {
         const remoteStream = accept();
         const localSocket = net.connect({
@@ -562,6 +570,7 @@ export async function openRemoteAcpSession(
       if (wsStream && !wsStream.destroyed) {
         wsStream.destroy();
       }
+      await router?.close();
       if (mcpServer) {
         await mcpServer.close().catch(() => {});
       }
@@ -569,6 +578,15 @@ export async function openRemoteAcpSession(
 
     return {
       channel,
+      observeAcpFrame(line) {
+        if (!router || !line.includes("mcpServers")) return;
+        let frame;
+        try { frame = JSON.parse(line); } catch { return; }
+        if (!["session/new", "session/load", "session/fork"].includes(frame?.method)) return;
+        for (const target of dshRoutes(frame.params?.mcpServers)) {
+          router.dshRoutes.set(target.route, target);
+        }
+      },
       sshClient,
       mcpServer,
       hostKeyFingerprint: observedFingerprint,
@@ -583,6 +601,7 @@ export async function openRemoteAcpSession(
     if (wsStream && !wsStream.destroyed) {
       wsStream.destroy();
     }
+    await router?.close();
     if (mcpServer) {
       await mcpServer.close().catch(() => {});
     }
@@ -608,23 +627,19 @@ export async function runConnectStdio(options: ConnectRemoteAcpOptions): Promise
       process.stdout.write(chunk);
     });
 
-    const onStdinData = (chunk: Buffer) => {
-      if (!session.channel.destroyed) {
-        session.channel.write(chunk);
-      }
-    };
-    const onStdinEnd = () => {
-      if (!session.channel.destroyed) {
-        session.channel.end();
-      }
-    };
-
-    process.stdin.on("data", onStdinData);
-    process.stdin.once("end", onStdinEnd);
+    // Register only leases seen on local ACP stdin, never from SSH traffic.
+    const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    lines.on("line", (line) => {
+      if (session.channel.destroyed) return;
+      session.observeAcpFrame(line);
+      session.channel.write(line + "\n");
+    });
+    lines.once("close", () => {
+      if (!session.channel.destroyed) session.channel.end();
+    });
 
     const finish = (code: number) => {
-      process.stdin.off("data", onStdinData);
-      process.stdin.off("end", onStdinEnd);
+      lines.close();
       resolve(code);
     };
 

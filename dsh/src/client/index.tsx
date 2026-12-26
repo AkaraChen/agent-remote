@@ -316,6 +316,12 @@ function wrapRemoteNamespace(raw: RawRemoteNamespace): AgentRemoteRpcApi {
     ): Promise<PluginStateSnapshot> {
       return unwrapRemoteResult(await raw.probeRemoteServer(id, options));
     },
+    async createAgentShareInvite() {
+      return unwrapRemoteResult(await raw.createAgentShareInvite());
+    },
+    async acceptAgentShareInvite(code) {
+      return unwrapRemoteResult(await raw.acceptAgentShareInvite(code));
+    },
     async listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]> {
       return unwrapRemoteResult(await raw.listDshRemoteDevices());
     },

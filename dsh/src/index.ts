@@ -54,6 +54,8 @@ import {
 import {
   DshRemoteP2pBridgeManager,
   AgentShareStreamHost,
+  createAgentShareInvite,
+  acceptAgentShareInvite,
   getDshRemoteClientStatus,
   listDshRemoteDevices,
   STREAM_UPGRADE,
@@ -658,6 +660,8 @@ export async function createAgentRemotePlugin(
     },
 
 
+    createAgentShareInvite: () => createAgentShareInvite(ctx),
+    acceptAgentShareInvite: (code) => acceptAgentShareInvite(ctx, code),
     async listDshRemoteDevices() {
       return await listDshRemoteDevices(ctx);
     },

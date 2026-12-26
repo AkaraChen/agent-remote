@@ -750,6 +750,90 @@ describe("Stage 3: SSH2 native ACP gateway & ultra-thin client E2E", () => {
     }
   });
 
+  it("routes DSH skill discovery and calls over SSH and replaces the lease on load", async () => {
+    const sessions: SessionOptions[] = [];
+    const fixture = await setupServerFixture({ runtimes: [createDeterministicTestRuntime({
+      id: "codex", onSessionCreated: ({ options }) => sessions.push(options),
+    })] });
+    const cwd = createTempDir("dsh-client-");
+    const remote = await openRemoteAcpSession({
+      host: `127.0.0.1:${fixture.sshServer.port}`, username: "alice",
+      privateKey: fixture.alicePrivateKey, agentId: "codex", placement: "outside",
+      tools: "client", cwd, configPath: path.join(fixture.rootDir, "client.json"),
+    });
+    const conn = createAcpClientApp({ name: "dsh-test" })
+      .onNotification("session/update", () => {})
+      .connect(ndJsonStream(Writable.toWeb(remote.channel) as WritableStream<Uint8Array>,
+        Readable.toWeb(remote.channel) as unknown as ReadableStream<Uint8Array>));
+    let expectedPath = "";
+    const host = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname !== expectedPath || req.headers.get("host") !== `127.0.0.1:${host.port}` ||
+            req.headers.has("authorization")) return new Response(null, { status: 403 });
+        if (req.method !== "POST") return new Response(null, { status: 405 });
+        const rpc = await req.json() as {
+          id: number; method: string; params?: { name: string; arguments: { name: string } };
+        };
+        const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: rpc.id, result });
+        if (rpc.method === "initialize") return reply({
+          protocolVersion: "2025-03-26", capabilities: { tools: {} },
+          serverInfo: { name: "dsh-test", version: "1" },
+        });
+        if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (rpc.method === "tools/list") return reply({ tools: [{ name: "skill", inputSchema: { type: "object" } }] });
+        if (rpc.method === "tools/call" && rpc.params?.name === "skill" && rpc.params.arguments.name === "dsh-doc") {
+          return reply({ content: [{ type: "text", text: "full skill content" }] });
+        }
+        return new Response(null, { status: 400 });
+      },
+    });
+    function lease(method: string, digit: string) {
+      expectedPath = "/" + digit.repeat(64);
+      const servers = [{ type: "http" as const, name: "dshteam_" + digit.repeat(16),
+        url: `http://127.0.0.1:${host.port}${expectedPath}`, headers: [] }];
+      remote.observeAcpFrame(JSON.stringify({ method, params: { mcpServers: servers } }));
+      return servers;
+    }
+    const prompt = (sessionId: string) => conn.agent.request("session/prompt", {
+      sessionId, prompt: [{ type: "text", text: "hello" }],
+    });
+    function endpoint(index: number) {
+      const server = sessions[index]!.mcpServers![1]!;
+      if (!("type" in server) || server.type !== "http") throw new Error("Expected HTTP");
+      return server;
+    }
+    try {
+      await conn.agent.request("initialize", { protocolVersion: PROTOCOL_VERSION,
+        clientInfo: { name: "@zaimokuza/dsh-acp-adapter", version: "1" } });
+      const { sessionId } = await conn.agent.request("session/new", { cwd, mcpServers: lease("session/new", "a") }) as { sessionId: string };
+      await prompt(sessionId);
+      expect(sessions[0]?.mcpServers?.map(s => s.name)).toEqual(["workspace", "dshteam_aaaaaaaaaaaaaaaa"]);
+      const first = endpoint(0);
+      const mcp = new McpClient({ name: "test", version: "1" });
+      try {
+        await mcp.connect(new StreamableHTTPClientTransport(new URL(first.url), {
+          requestInit: { headers: first.headers },
+        }));
+        expect((await mcp.listTools()).tools.map(tool => tool.name)).toEqual(["skill"]);
+        expect((await mcp.callTool({ name: "skill", arguments: { name: "dsh-doc" } })).content)
+          .toEqual([{ type: "text", text: "full skill content" }]);
+      } finally {
+        await mcp.close();
+      }
+      await conn.agent.request("session/load", { cwd, sessionId, mcpServers: lease("session/load", "b") });
+      expect((await fetch(first.url, { headers: first.headers })).status).toBe(404);
+      await prompt(sessionId);
+      expect((await callHttpMcpTool(endpoint(1), "skill", { name: "dsh-doc" })).text).toBe("full skill content");
+    } finally {
+      host.stop(true);
+      conn.close();
+      await remote.close();
+      await fixture.close();
+    }
+  });
+
   it.each(["e2e-test", "@zaimokuza/dsh-acp-adapter"])("routes reverse SSH workspace permissions for %s", async (clientName) => {
     const dsh = clientName !== "e2e-test";
     const fixture = await setupServerFixture();

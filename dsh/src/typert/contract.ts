@@ -64,12 +64,14 @@ export const UpdateSessionSandboxInputSchema = z.strictObject({
 export const DshRemoteHostStatusSchema = z.strictObject({
   installed: z.boolean(),
   registered: z.boolean(),
+  canInvite: z.boolean().optional(),
   deviceId: z.string().optional(),
 });
 
 export const DshRemoteClientStatusSchema = z.strictObject({
   installed: z.boolean().optional(),
   available: z.boolean(),
+  canAcceptInvite: z.boolean().optional(),
 });
 
 export const DshRemoteDeviceInfoSchema = z.strictObject({
@@ -77,6 +79,7 @@ export const DshRemoteDeviceInfoSchema = z.strictObject({
   name: z.string(),
   online: z.boolean(),
   platform: z.string().optional(),
+  authorization: z.literal("agent-share").optional(),
 });
 
 export const BinaryStatusSchema = z.strictObject({
@@ -371,6 +374,12 @@ export const TYPERT_INVOCATIONS: readonly TypertInvocationDescriptor[] = Object.
     [],
     z.array(DshRemoteDeviceInfoSchema),
   ),
+  defineDirectInvocation("createAgentShareInvite", [], z.strictObject({
+    code: z.string().min(1), expiresAt: z.number(),
+  })),
+  defineDirectInvocation("acceptAgentShareInvite", [
+    { name: "code", schema: z.string().trim().min(1).max(1024) },
+  ], z.strictObject({ hostDeviceId: z.string().min(1), hostName: z.string() })),
   defineDirectInvocation("installAcpAdapter", [], PluginStateSnapshotSchema),
   defineDirectInvocation(
     "setSandboxFeatureEnabled",

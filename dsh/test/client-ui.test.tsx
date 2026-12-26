@@ -147,57 +147,6 @@ function createMockDshPrimitives() {
     );
   }
 
-  function SegmentedTabs<Value extends string>({
-    items,
-    value,
-    onChange,
-    label,
-    className,
-    size,
-  }: {
-    items: readonly {
-      value: Value;
-      label: React.ReactNode;
-      id?: string;
-      disabled?: boolean;
-      title?: string;
-    }[];
-    value: Value;
-    onChange: (next: Value) => void;
-    label: string;
-    className?: string;
-    size?: "sm" | "md";
-  }) {
-    return React.createElement(
-      "div",
-      {
-        role: "tablist",
-        "aria-label": label,
-        "data-dsh-primitive": "SegmentedTabs",
-        "data-size": size,
-        className,
-      },
-      items.map((item) =>
-        React.createElement(
-          "button",
-          {
-            key: item.value,
-            id: item.id,
-            type: "button",
-            role: "tab",
-            "aria-selected": value === item.value,
-            disabled: item.disabled,
-            title: item.title,
-            onClick: () => {
-              if (item.value !== value) onChange(item.value);
-            },
-          },
-          item.label,
-        ),
-      ),
-    );
-  }
-
   function Tag({
     tone = "outline",
     className,
@@ -390,7 +339,6 @@ function createMockDshPrimitives() {
     Switch,
     Input,
     SegmentedControl,
-    SegmentedTabs,
     Tag,
     Modal,
     StateDot,
@@ -428,6 +376,11 @@ let container: HTMLDivElement | null = null;
 function ok<T>(value: T): RemoteResult<T> {
   return { ok: true, value };
 }
+
+const noInvites = {
+  async createAgentShareInvite(): Promise<never> { throw new Error("Unsupported"); },
+  async acceptAgentShareInvite(): Promise<never> { throw new Error("Unsupported"); },
+};
 
 function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
   let state: PluginStateSnapshot = structuredClone(initial);
@@ -620,6 +573,13 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       };
       return ok(structuredClone(state));
     },
+    async createAgentShareInvite() {
+      return ok({ code: "invite-test", expiresAt: Date.now() + 600000 });
+    },
+    async acceptAgentShareInvite(code: string) {
+      if (code !== "invite-test") throw new Error("Invalid");
+      return ok({ hostDeviceId: "friend", hostName: "Shared GPU" });
+    },
     async listDshRemoteDevices(): Promise<RemoteResult<DshRemoteDeviceInfo[]>> {
       calls.push("listDshRemoteDevices");
       return ok([
@@ -696,6 +656,7 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       input: Parameters<AgentRemoteRpcApi["createSharedMember"]>[0],
     ): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`createSharedMember:${input.username}`);
+      if (state.sharedMembers.some(member => member.username === input.username)) throw new Error("Duplicate member");
       const newMember = {
         id: `member-${state.sharedMembers.length + 1}`,
         username: input.username,
@@ -978,8 +939,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           installed: true,
           registered: true,
           deviceId: "this-host",
+          canInvite: true,
         },
         dshRemoteClient: {
+          canAcceptInvite: true,
           available: true,
         },
         networkInterfaces: [
@@ -1059,7 +1022,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-agent-share");
-            expect(descriptor.descriptors.length).toBe(19);
+            expect(descriptor.descriptors.length).toBe(21);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -1089,7 +1052,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       const openedSidebarTabs: Array<{ kind: string; target?: unknown }> = [];
       const registeredSidebarTabs: Array<Record<string, unknown>> = [];
       const copiedClipboard: string[] = [];
-      let clipboardReadValue = "";
+      let clipboardReadValue: string | null = "";
       let injectCalledForSidebarTabs = false;
       Object.defineProperty(domWindow!.navigator, "clipboard", {
         configurable: true,
@@ -1098,6 +1061,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
             copiedClipboard.push(text);
           },
           async readText() {
+            if (clipboardReadValue === null) throw new Error("NotAllowedError");
             return clipboardReadValue;
           },
         },
@@ -1240,119 +1204,114 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="agent-remote-summary"]')?.textContent).toContain("会话沙箱");
       expect(container!.querySelector('[data-testid="agent-remote-settings"]')).toBeNull();
 
-      // 2. `view: "page"` renders native SegmentedTabs (size="sm") with 3 tabs and zero <details> accordions
+      // 2. `view: "page"` renders refactored progressive-disclosure layout
       await act(async () => {
         root!.render(React.createElement(SlotComponent, { view: "page" }));
       });
 
-      const tabsWrap = container!.querySelector('[data-testid="settings-tabs"]') as HTMLElement;
-      expect(tabsWrap).toBeTruthy();
-      expect(tabsWrap.style.width).toBe("fit-content");
-      const segTabs = tabsWrap.querySelector('[data-dsh-primitive="SegmentedTabs"]');
-      expect(segTabs).toBeTruthy();
-      expect(segTabs?.getAttribute("data-size")).toBe("sm");
-      expect(container!.querySelectorAll("details")).toHaveLength(0);
+      const banner = container!.querySelector('[data-testid="optional-acp-adapter"]');
+      expect(banner?.querySelector('[data-testid="acp-adapter-package"]')?.textContent).toBe("@zaimokuza/dsh-acp-adapter");
+      expect(banner?.querySelector('[data-testid="acp-adapter-status"]')?.textContent).toBe("未安装");
+      expect(banner?.textContent).not.toContain("dsh plugin add");
+      expect(banner?.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeNull();
+      expect(banner?.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
+      expect(calls).not.toContain("installAcpAdapter");
 
-      const clickTab = async (tabId: "ar-tab-sharing" | "ar-tab-remote" | "ar-tab-general") => {
-        const btn = container!.querySelector<HTMLButtonElement>(`#${tabId}`)!;
-        expect(btn).toBeTruthy();
-        await act(async () => {
-          btn.click();
-        });
-      };
-
-      expect(container!.querySelector("#ar-tab-sharing")?.textContent).toBe("本地共享");
-      expect(container!.querySelector("#ar-tab-remote")?.textContent).toBe("远程接入");
-      expect(container!.querySelector("#ar-tab-general")?.textContent).toBe("本机设置");
-
-      // Zero explanatory subtitle <p> elements inside settings sections
+      // Zero explanatory subtitle <p> elements inside settings cards
       expect(
         container!.querySelectorAll('[data-testid="agent-remote-settings"] section p').length,
       ).toBe(0);
 
-      // Binary is ready -> no top alert bar
+      // Binary is ready with custom binaryPath -> no top alert bar, footer visible & collapsed by default
       expect(container!.querySelector('[data-testid="binary-progress-bar"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="binary-alert-bar"]')).toBeNull();
-
-      // Default tab is Tab 1: 本地共享
-      const local = container!.querySelector('[data-testid="local-sharing-section"]')!;
-      expect(local).toBeTruthy();
-      expect(container!.querySelector('[data-testid="remote-servers-section"]')).toBeNull();
-      expect(container!.querySelector('[data-testid="general-settings-section"]')).toBeNull();
-      const settingsLink = local.querySelector<HTMLButtonElement>('[data-testid="open-remote-settings"]')!;
-      settingsLink.click();
-      expect(openedBundles).toEqual(["ds-harness-remote"]);
-      expect(local.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
-      expect(local.querySelector('[data-testid="local-remote-settings-btn"]')).toBeNull();
-      expect(local.querySelector('[data-tone="info"]')).toBeNull();
-
-      // Check Tab 2: 远程接入
-      await clickTab("ar-tab-remote");
-      let remote = container!.querySelector('[data-testid="remote-servers-section"]')!;
-      expect(remote).toBeTruthy();
-      expect(remote.querySelector("h2")?.textContent).toBe("远程接入");
-      expect(remote.querySelector('[data-testid="add-remote-server-btn"]')?.textContent).toBe("添加连接");
-      expect(remote.querySelector('[data-testid="remote-acp-helper-bar"]')).toBeTruthy();
-      const pairedInitial = remote.querySelector('[data-testid="remote-card-paired"]')!;
-      expect(pairedInitial.textContent).toContain("haru-local");
-      expect(pairedInitial.textContent).toContain("DS Harness Remote");
-      expect(pairedInitial.textContent).not.toContain("01a0ab0e-974b-7001-b970-1d2c511e8ea2");
-
-      // Jump to Tab 3 via remote-goto-general-btn
-      await act(async () => {
-        remote.querySelector<HTMLButtonElement>('[data-testid="remote-goto-general-btn"]')!.click();
-      });
-      const general = container!.querySelector('[data-testid="general-settings-section"]')!;
-      expect(general).toBeTruthy();
-      expect(general.querySelector(".ar-settings-features")).toBeNull();
-      expect(general.querySelector('[data-testid="sandbox-feature-section"]')).toBeTruthy();
-      expect(general.querySelector('[data-testid="sandbox-feature-switch"]')).toBeTruthy();
-      expect(general.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
-      expect(general.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
-
-      const components = general.querySelector('[data-testid="components-section"]')!;
-      expect(components).toBeTruthy();
-      const banner = components.querySelector('[data-testid="optional-acp-adapter"]')!;
-      expect(banner?.textContent).toContain("@zaimokuza/dsh-acp-adapter");
-      expect(banner?.textContent).not.toContain("dsh plugin add");
-      expect(banner?.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeTruthy();
-      expect(banner?.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
-      expect(calls).not.toContain("installAcpAdapter");
+      expect(container!.querySelector('[data-testid="binary-details"]')).toBeNull();
       expect(
-        components.querySelector('[data-testid="binary-status-summary"]')?.textContent,
+        container!.querySelector('[data-testid="binary-status-summary"]')?.textContent,
       ).toContain("就绪");
-      const footer = components.querySelector('[data-testid="binary-footer-section"]')!;
+
+      const footer = container!.querySelector('[data-testid="binary-footer-section"]')!;
+      expect(footer.querySelector('[data-testid="binary-package"]')?.textContent).toBe("agent-remote");
       expect(footer.textContent).not.toContain("/opt/agent-remote");
       expect(footer.querySelector("input, button")).toBeNull();
 
-      // Switch locale to EN and verify localized tab & section labels
+      // Sharing and remote connections have separate, localized headings.
+      const local = container!.querySelector('[data-testid="local-sharing-section"]')!;
+      const remote = container!.querySelector('[data-testid="remote-servers-section"]')!;
+      const settingsLink = local.querySelector<HTMLButtonElement>('[data-testid="open-remote-settings"]')!;
+      settingsLink.click();
+      expect(openedBundles).toEqual(["ds-harness-remote"]);
+      expect(local.querySelector(".ar-inline-editor")).toBeNull();
+      expect(local.querySelector("h2")?.textContent).toBe("本地共享");
+      expect(remote.querySelector("h2")?.textContent).toBe("远程接入");
+      expect(local.querySelector('[data-testid="add-remote-server-btn"]')).toBeNull();
+      expect(remote.querySelector('[data-testid="add-remote-server-btn"]')?.textContent).toBe("添加连接");
+      expect(local.querySelector('[data-tone="info"]')).toBeNull();
+      const paired = remote.querySelector('[data-testid="remote-card-paired"]')!;
+      expect(paired.textContent).toContain("haru-local");
+      expect(paired.textContent).toContain("DS Harness Remote");
+      expect(paired.textContent).not.toContain("01a0ab0e-974b-7001-b970-1d2c511e8ea2");
+
       await act(async () => {
         activeLocale = "en";
         for (const fn of localeSubscribers) fn();
       });
-      expect(container!.querySelector("#ar-tab-sharing")?.textContent).toBe("Local Sharing");
-      expect(container!.querySelector("#ar-tab-remote")?.textContent).toBe("Remote Agents");
-      expect(container!.querySelector("#ar-tab-general")?.textContent).toBe("Local & Components");
-      expect(components.querySelector("h3")?.textContent).toBe("Components");
+      expect(local.querySelector("h2")?.textContent).toBe("Share Local Agents");
+      expect(remote.querySelector("h2")?.textContent).toBe("Remote Agents");
 
-      // Switch back to Tab 1 (Local Sharing) for local server & shared member flows
-      await clickTab("ar-tab-sharing");
-      const localTab = container!.querySelector('[data-testid="local-sharing-section"]')!;
-      const localRow = localTab.querySelector('[data-testid="local-server-row"]') as HTMLElement;
-      expect(localRow.classList.contains("ar-settings-list")).toBe(true);
       expect(container!.querySelector('[data-testid="local-gateway-card"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-runtime-card"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="remote-servers-empty"]')).toBeNull();
 
-      // Both transports stay visible alongside detected local agent tags & refresh button.
+      const serversSection = container!.querySelector(
+        '[data-testid="remote-servers-section"]',
+      ) as HTMLElement;
+      const localRow = container!.querySelector(
+        '[data-testid="local-server-row"]',
+      ) as HTMLElement;
+      const remoteRow = container!.querySelector(
+        '[data-testid="remote-card-gpu-1"]',
+      ) as HTMLElement;
+      expect(localRow.parentElement?.classList.contains("ar-settings-list")).toBe(true);
+      expect(remoteRow.parentElement?.classList.contains("ar-settings-list")).toBe(true);
+      expect(serversSection.contains(banner)).toBe(false);
+      const components = container!.querySelector('[data-testid="components-section"]')!;
+      expect(components.querySelector("h2")?.textContent).toBe("Components");
+      expect(components.querySelector('[data-testid="acp-adapter-status"]')?.textContent).toBe("Not installed");
+      const rows = components.querySelectorAll(".ar-component-row");
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.querySelector("h3 + .ar-component-package + .ar-component-status")).toBeTruthy();
+      }
+      expect(components.contains(banner)).toBe(true);
+      expect(components.querySelector('[data-testid="binary-footer-section"]')).toBeTruthy();
+      const features = container!.querySelector('[data-testid="local-features-section"]')!;
+      expect(features.querySelector("h2")?.textContent).toBe("Local Features");
+      expect(features.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
+      expect(features.querySelector('[data-testid="sandbox-feature-switch"]')).toBeTruthy();
+      expect(features.querySelector('[data-testid="local-agent-badges"]')?.textContent).toContain("Claude Code");
+      expect(features.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
+      expect(local.hasAttribute("open")).toBe(true);
+      expect(remote.hasAttribute("open")).toBe(true);
+      expect(features.hasAttribute("open")).toBe(false);
+      expect(components.hasAttribute("open")).toBe(false);
+      expect(local.contains(localRow)).toBe(true);
+      expect(remote.contains(remoteRow)).toBe(true);
+      expect(
+        Boolean(localRow.compareDocumentPosition(remoteRow) & 4),
+      ).toBe(true);
+
+      // Both transports stay visible without the hostname or local agent list.
       expect(localRow.querySelector('[data-testid="local-host-name"]')).toBeNull();
-      expect(localRow.querySelector('[data-testid="local-agent-badges"]')?.textContent).toContain("Claude Code");
-      expect(localRow.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
+      expect(localRow.querySelector('[data-testid="local-agent-badges"]')).toBeNull();
       expect(localRow.querySelectorAll('button[role="switch"]')).toHaveLength(2);
       expect(container!.querySelector('[data-testid="local-address-summary"]')).toBeNull();
       expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
 
-      // First-time toggle ON (!configured && !enabled) -> opens native Modal (`LocalServerModal`) in "first-enable" mode
+      // First-time toggle ON (!configured && !enabled) -> opens LocalServerEditor in "first-enable" mode
+      // instead of starting immediately, preselects Tailscale (1st), auto-scans ports, and Escape keeps switch OFF
       const localSwitch = container!.querySelector(
         '[data-testid="local-enabled-switch"] button[role="switch"]',
       ) as HTMLButtonElement;
@@ -1362,11 +1321,11 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         localSwitch.click();
       });
       expect(localSwitch.getAttribute("aria-checked")).toBe("false");
-      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
       const firstEnableModal = container!.querySelector(
         '[data-testid="local-server-modal"]',
       ) as HTMLElement;
-      expect(firstEnableModal).toBeTruthy();
+      expect(firstEnableModal.closest(".ar-inline-editor")).toBeTruthy();
+      expect(local.querySelector('[role="dialog"]')).toBeNull();
       expect(firstEnableModal.getAttribute("data-mode")).toBe("first-enable");
 
       // Verify strict dropdown order & semantic labels: Tailscale first, localhost last before Custom IP
@@ -1384,7 +1343,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       ]);
 
       expect(container!.querySelector("#ar-local-transport-dsh-remote-p2p")).toBeNull();
-      const remoteSwitch = localTab.querySelector<HTMLButtonElement>(
+      const remoteSwitch = local.querySelector<HTMLButtonElement>(
         '[data-testid="local-remote-enabled-switch"] button[role="switch"]',
       )!;
       expect(remoteSwitch.getAttribute("aria-checked")).toBe("false");
@@ -1481,42 +1440,44 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
 
       // Admin share link button is intentionally removed from local-server-row;
-      // sharing is done via flat shared-members-section instead (zero <details>)
+      // sharing is done via personal shared member rows instead
       expect(container!.querySelector('[data-testid="copy-share-link-btn"]')).toBeNull();
-      const membersSection = localTab.querySelector('[data-testid="shared-members-section"]')!;
-      expect(membersSection).toBeTruthy();
-      expect(membersSection.tagName.toLowerCase()).not.toBe("details");
+      expect(local.querySelector('[data-testid="shared-members-section"]')).toBeTruthy();
 
       await act(async () => {
-        localTab.querySelector<HTMLButtonElement>('[data-testid="add-shared-member-btn"]')!.click();
+        local.querySelector<HTMLButtonElement>('[data-testid="add-shared-member-btn"]')!.click();
       });
-      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
-      const memberModal = container!.querySelector('[data-testid="shared-member-modal"]')!;
-      expect(memberModal.querySelector("#ar-member-username")).toBeTruthy();
-      const permission = memberModal.querySelector<HTMLElement>('[data-testid="member-agent-toggle-claude"]')!;
+      const memberFields = local.querySelector(".ar-member-fields")!;
+      expect(memberFields.querySelector("#ar-member-username")).toBeTruthy();
+      const permission = memberFields.querySelector<HTMLElement>('[data-testid="member-agent-toggle-claude"]')!;
+      expect(permission.closest(".ar-inline-editor")).toBeTruthy();
+      expect(local.querySelector('[role="dialog"]')).toBeNull();
       expect(permission.style.flexWrap).toBe("nowrap");
       const permissionSwitch = permission.querySelector<HTMLButtonElement>('[role="switch"]')!;
       expect(permissionSwitch.getAttribute("aria-checked")).toBe("true");
       await act(async () => { permissionSwitch.click(); });
       expect(permissionSwitch.getAttribute("aria-checked")).toBe("false");
       await act(async () => {
-        container!.querySelector<HTMLButtonElement>('[data-testid="member-modal-cancel"]')!.click();
+        local.querySelector<HTMLButtonElement>('[data-testid="member-modal-cancel"]')!.click();
       });
-      expect(container!.querySelector('[data-testid="shared-member-modal"]')).toBeNull();
 
-      const deviceRow = localTab.querySelector('[data-testid="shared-member-row-dsh-test-device"]')!;
+      const deviceRow = local.querySelector('[data-testid="shared-member-row-dsh-test-device"]')!;
+      expect(local.querySelectorAll(".ar-access-list > .ar-access-row")).toHaveLength(2);
+      expect(local.querySelector(".ar-access-row .ar-transport-tag")?.textContent).toBe("Direct SSH");
+      expect(deviceRow.querySelector('.ar-access-actions [data-testid="member-edit-dsh-test-device"]')).toBeTruthy();
       expect(deviceRow.querySelector("strong")?.textContent).toBe("Office Mac");
       expect(deviceRow.querySelector("strong")?.title).toBe("DSH abcdef123456");
+      expect(deviceRow.querySelector(".ar-access-name .ar-agent-tags")?.textContent).toContain("Claude Code");
       expect(deviceRow.textContent).toContain("macOS");
       expect(deviceRow.textContent).toContain("DS Harness Remote");
       await act(async () => {
         deviceRow.querySelector<HTMLButtonElement>('[data-testid="member-edit-dsh-test-device"]')!.click();
       });
-      const deviceLabel = container!.querySelector('[data-testid="member-modal-username-readonly"]');
+      const deviceLabel = local.querySelector('[data-testid="member-modal-username-readonly"]');
       expect(deviceLabel?.textContent).toContain("Office Mac");
       expect(deviceLabel?.textContent).toContain("DSH abcdef123456");
       await act(async () => {
-        container!.querySelector<HTMLButtonElement>('[data-testid="member-modal-cancel"]')!.click();
+        local.querySelector<HTMLButtonElement>('[data-testid="member-modal-cancel"]')!.click();
       });
 
       const copyMemberBtn = container!.querySelector(
@@ -1530,7 +1491,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         "agent-remote://alice:aliceSecretToken24Chars1@100.100.10.20:2223?fp=SHA256%3Alocalgatewayfp",
       );
 
-      // Click Settings button on local row -> opens native Modal (`LocalServerModal`) in "edit" mode
+      // Click Settings button on local row -> expands the SSH editor in "edit" mode
       const localSettingsBtn = container!.querySelector(
         '[data-testid="local-settings-btn"]',
       ) as HTMLButtonElement;
@@ -1538,22 +1499,58 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await act(async () => {
         localSettingsBtn.click();
       });
-      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeTruthy();
       await act(async () => { remoteSwitch.click(); });
       expect(remoteSwitch.getAttribute("aria-checked")).toBe("true");
       expect(localSwitch.getAttribute("aria-checked")).toBe("true");
       expect(calls).toContain('updateLocalServer:{"remoteEnabled":true}');
+      const sshRow = local.querySelector('[data-testid="local-ssh-row"]')!;
+      const localRemoteRow = local.querySelector<HTMLElement>('[data-testid="local-remote-row"]')!;
+      expect(sshRow.nextElementSibling?.querySelector('[data-testid="local-server-modal"]')).toBeTruthy();
+      expect(sshRow.nextElementSibling?.nextElementSibling).toBe(localRemoteRow);
       // External dashboard link and initialAdminPassword are removed to forbid sharing admin
       expect(container!.querySelector('[data-testid="local-web-url"]')).toBeNull();
       expect(
         container!.querySelector('[data-testid="local-initial-password-box"]'),
       ).toBeNull();
-      expect(localTab.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
+
+      expect(sshRow.nextElementSibling?.querySelector("h3")).toBeNull();
+      expect(local.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeNull();
+
+      await act(async () => {
+        container!.querySelector<HTMLButtonElement>('[data-testid="local-remote-settings-btn"]')!.click();
+      });
+      expect(container!.querySelector('[data-testid="local-ip-select"]')).toBeNull();
+      expect(sshRow.nextElementSibling).toBe(localRemoteRow);
+      expect(localRemoteRow.nextElementSibling?.querySelector("h3")).toBeNull();
+      expect(localRemoteRow.nextElementSibling?.querySelector('[data-testid="dsh-remote-host-bar"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
       expect(container!.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
+      expect(localRemoteRow.querySelector('[data-testid="open-remote-settings"]')).toBeTruthy();
+      expect(localRemoteRow.querySelector('[data-testid="create-invite"]')).toBeNull();
+
+      await act(async () => local.querySelector<HTMLButtonElement>('[data-testid="add-shared-member-btn"]')!.click());
+      const memberDirectTab = local.querySelector<HTMLButtonElement>("#ar-member-transport-direct")!;
+      const remoteTab = local.querySelector<HTMLButtonElement>("#ar-member-transport-dsh-remote-p2p")!;
+      expect(memberDirectTab.getAttribute("aria-selected")).toBe("true");
+      await act(async () => remoteTab.click());
+      expect(remoteTab.getAttribute("aria-selected")).toBe("true");
+      const createInvite = local.querySelector<HTMLButtonElement>('[data-testid="member-create-invite"]')!;
+      expect(createInvite.previousElementSibling?.getAttribute("data-testid")).toBe("member-modal-cancel");
+      await act(async () => createInvite.click());
+      expect(local.querySelector('[data-testid="member-modal-save"]')).toBeNull();
+      expect(local.querySelector("#ar-member-username")).toBeNull();
+      const beforeCopy = copiedClipboard.length;
+      await act(async () => local.querySelector<HTMLButtonElement>('[data-testid="member-copy-invite"]')!.click());
+      expect(copiedClipboard.slice(beforeCopy)).toEqual(["invite-test"]);
+      await act(async () => memberDirectTab.click());
+      expect(local.querySelector("#ar-member-username")).toBeTruthy();
+      await act(async () => local.querySelector<HTMLButtonElement>('[data-testid="member-modal-cancel"]')!.click());
       expect(container!.querySelector('[data-testid="dsh-remote-allow-port-btn"]')).toBeNull();
 
+      await act(async () => {
+        localSettingsBtn.click();
+      });
       const ipSelect = container!.querySelector(
         '[data-testid="local-ip-select"]',
       ) as HTMLSelectElement;
@@ -1615,7 +1612,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(container!.querySelector('[data-testid="local-server-modal"]')).toBeNull();
 
-      // Switch bind IP to 0.0.0.0 -> share-target-select appears in modal and drives member copy URI
+      // Switch bind IP to 0.0.0.0 -> share-target-select appears in modal and drives main-row copy-share-link-btn
       await act(async () => {
         localSettingsBtn.click();
       });
@@ -1669,19 +1666,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         "agent-remote://alice:aliceSecretToken24Chars1@192.168.1.88:2223?fp=SHA256%3Alocalgatewayfp",
       );
 
-      // SSH can stop while Remote stays on.
-      await act(async () => { localSwitch.click(); });
-      expect(localSwitch.getAttribute("aria-checked")).toBe("false");
-      expect(remoteSwitch.getAttribute("aria-checked")).toBe("true");
-      expect(localTab.querySelector('[data-testid="local-address-summary"]')).toBeNull();
-      expect(localTab.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
-      expect(localTab.querySelector('[data-testid^="member-copy-uri-"]')).toBeNull();
-
-      // 5. Switch to Tab 2 (Remote Agents) for fingerprint mismatch, edit modal, concurrent row actions, and add modal
-      await clickTab("ar-tab-remote");
-      remote = container!.querySelector('[data-testid="remote-servers-section"]')!;
-      const paired = remote.querySelector('[data-testid="remote-card-paired"]')!;
-
+      // 5. Fingerprint mismatch prompt & explicit Trust New Fingerprint
       expect(container!.querySelector('[data-testid="remote-mismatch-gpu-1"]')).toBeTruthy();
       const trustBtn = container!.querySelector(
         '[data-testid="remote-trust-btn-gpu-1"]',
@@ -1694,25 +1679,22 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
 
       const editPaired = paired.querySelector<HTMLButtonElement>('[data-testid="remote-edit-paired"]')!;
       await act(async () => { editPaired.click(); });
-      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
-      const editModal = container!.querySelector('[data-testid="remote-server-modal"]')!;
-      expect(editModal.querySelector('[data-testid="remote-transport-section"]')).toBeNull();
-      expect(editModal.querySelector('[data-testid="remote-select-dsh-device"]')).toBeTruthy();
-      expect(editModal.querySelector(".ar-host-alias")).toBeNull();
-      expect(editModal.querySelector("#ar-remote-dsh-device")).toBeTruthy();
-      expect(editModal.querySelector("#ar-remote-name")).toBeTruthy();
-      expect(container!.querySelectorAll("details")).toHaveLength(0);
+      expect(paired.querySelector('[data-testid="remote-transport-section"]')).toBeNull();
+      expect(paired.querySelector('[data-testid="remote-select-dsh-device"]')).toBeTruthy();
+      const fields = paired.querySelector(".ar-host-alias")!;
+      expect(fields.querySelector("#ar-remote-dsh-device")).toBeTruthy();
+      expect(fields.querySelector("#ar-remote-name")).toBeTruthy();
+      for (const id of ["local-sharing", "remote-servers", "local-features", "components"]) {
+        expect(container!.querySelector(`details[data-testid="${id}-section"] > summary`)).toBeTruthy();
+      }
       clipboardReadValue = "agent-remote://alice@100.100.10.20:2222?fp=SHA256:other";
       await act(async () => {
-        editModal.querySelector<HTMLButtonElement>('[data-testid="remote-paste-uri-btn"]')!.click();
+        paired.querySelector<HTMLButtonElement>('[data-testid="remote-paste-uri-btn"]')!.click();
       });
-      expect(editModal.querySelector('[data-testid="remote-input-host"]')).toBeNull();
-      expect(editModal.querySelector('[data-testid="remote-select-dsh-device"]')).toBeTruthy();
-      expect(editModal.querySelector('[data-testid="remote-preset-fingerprint"]')?.textContent).toBe("SHA256:paired");
-      await act(async () => {
-        container!.querySelector<HTMLButtonElement>('[data-testid="remote-modal-cancel"]')!.click();
-      });
-      expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeNull();
+      expect(paired.querySelector('[data-testid="remote-input-host"]')).toBeNull();
+      expect(paired.querySelector('[data-testid="remote-select-dsh-device"]')).toBeTruthy();
+      expect(paired.querySelector('details [data-testid="remote-preset-fingerprint"]')?.textContent).toBe("SHA256:paired");
+      await act(async () => { editPaired.click(); });
 
       // Finish a toggle before an older probe to exercise out-of-order responses.
       const probeGate = Promise.withResolvers<void>();
@@ -1735,10 +1717,15 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(probeBtn.disabled).toBe(true);
       expect(remote.querySelector('.ar-agent-tags [data-tone="neutral"]')).toBeTruthy();
       expect(paired.querySelector('.ar-transport-tag [data-tone="info"]')).toBeTruthy();
-      expect(paired.querySelector('[data-dsh-primitive="StateDot"]')).toBeTruthy();
+      expect(paired.querySelector('.ar-access-name > [data-dsh-primitive="StateDot"]')).toBeTruthy();
+      expect(remoteRow.querySelector(".ar-access-name .ar-agent-tags")?.textContent).toContain("Claude Code");
+      expect(remoteRow.querySelector(".ar-transport-tag")?.textContent).toBe("Direct SSH");
+      expect(remoteRow.querySelector(".ar-access-actions")?.contains(probeBtn)).toBe(true);
       expect(pairedSwitch.disabled).toBe(false);
+      expect(localSettingsBtn.disabled).toBe(false);
       await act(async () => { pairedSwitch.click(); });
       expect(pairedSwitch.disabled).toBe(true);
+      expect(localSwitch.disabled).toBe(false);
       await act(async () => { toggleGate.resolve(); });
       expect(pairedSwitch.disabled).toBe(false);
       expect(probeBtn.disabled).toBe(true);
@@ -1746,23 +1733,21 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(probeBtn.disabled).toBe(false);
       expect(pairedSwitch.getAttribute("aria-checked")).toBe("false");
 
-      // 7. Add Remote Server native Modal: 1-column vertical form, auth mode toggle, P2P SegmentedControl & Escape close
+      // 7. Add Remote Server inline editor: name/tools/placement collapsed, auth mode toggled inline, P2P SegmentedControl & Escape close
       const addBtn = container!.querySelector(
         '[data-testid="add-remote-server-btn"]',
       ) as HTMLButtonElement;
       await act(async () => {
         addBtn.click();
       });
-      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeTruthy();
-      const addModal = container!.querySelector('[data-testid="remote-server-modal"]')!;
-      expect(addModal).toBeTruthy();
-      expect(addModal.querySelector(".ar-host-alias")).toBeNull();
+      expect(container!.querySelector('[data-dsh-primitive="Modal"]')).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-server-modal"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="remote-advanced-panel"]')).toBeNull();
       expect(container!.querySelector('[data-testid="remote-input-name"]')).toBeTruthy();
       expect(container!.querySelector("#ar-remote-auth-password")).toBeNull();
 
       expect(container!.querySelector<HTMLButtonElement>('[data-testid="remote-modal-save"]')!.disabled).toBe(true);
-      const sshFields = addModal.querySelectorAll("input");
+      const sshFields = container!.querySelectorAll(".ar-host-alias > div input");
       expect(Array.from(sshFields, input => input.id)).toEqual([
         "ar-remote-host", "ar-remote-name", "ar-remote-user", "ar-remote-password",
       ]);
@@ -1774,7 +1759,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       await act(async () => {
         authToggleBtn.click();
       });
-      expect(Array.from(addModal.querySelectorAll("input"), input => input.id)).toEqual([
+      expect(Array.from(container!.querySelectorAll(".ar-host-alias > div input"), input => input.id)).toEqual([
         "ar-remote-host", "ar-remote-name", "ar-remote-user", "ar-remote-identity",
       ]);
       expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeNull();
@@ -1802,7 +1787,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         '[data-testid="remote-select-dsh-device"]',
       ) as HTMLSelectElement;
       expect(container!.querySelector("#ar-remote-transport-dsh-remote-p2p")?.textContent).toContain("DS Harness Remote");
-      expect(addModal.querySelector("#ar-remote-name")).toBeTruthy();
+      expect(deviceSelect.closest(".ar-host-alias")?.querySelector("#ar-remote-name")).toBeTruthy();
       expect(deviceSelect.value).toBe("dev-p2p-1");
       expect(container!.querySelector('[data-testid="remote-device-id"]')?.textContent).toBe("dev-p2p-1");
 
@@ -1812,6 +1797,35 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(remoteHelp).toContain("Third-party plugin access");
       expect(remoteHelp).toContain("dsh-agent-share");
       expect(remoteHelp).toContain("sshDevice");
+
+      const clickAction = async (id: string) => {
+        await act(async () => container!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
+      };
+      expect(container!.querySelector("#ar-friend-code")).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-paste-uri-btn"]')).toBeNull();
+      clipboardReadValue = "  invite-test  ";
+      await clickAction("use-invite");
+      expect(container!.querySelector<HTMLInputElement>("#ar-friend-code")!.value).toBe("invite-test");
+      expect(container!.querySelector("#ar-remote-dsh-device")).toBeNull();
+      expect(container!.querySelector("#ar-remote-name")).toBeNull();
+      expect(container!.querySelector('[data-testid="remote-modal-save"]')).toBeNull();
+      await clickAction("choose-device");
+      expect(container!.querySelector<HTMLSelectElement>("#ar-remote-dsh-device")!.value).toBe("dev-p2p-1");
+      clipboardReadValue = null;
+      await clickAction("use-invite");
+      const code = container!.querySelector<HTMLInputElement>('[data-testid="invite-code"]')!;
+      const accept = container!.querySelector<HTMLButtonElement>('[data-testid="accept-invite"]')!;
+      expect(code.value).toBe("invite-test");
+      await act(async () => setInputValue(code, "bad"));
+      await act(async () => accept.click());
+      expect(container!.querySelector("#ar-friend-code")).toBe(code);
+      await act(async () => setInputValue(code, "  invite-test  "));
+      await act(async () => accept.click());
+      expect(container!.querySelector("#ar-friend-code")).toBeNull();
+      const acceptedDevice = container!.querySelector<HTMLSelectElement>("#ar-remote-dsh-device")!;
+      expect(acceptedDevice.value).toBe("friend");
+      expect(Array.from(acceptedDevice.querySelectorAll("optgroup"), group => group.label))
+        .toEqual(["My devices", "Shared with me"]);
 
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
@@ -1858,6 +1872,50 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
       expect(calls).toContain("deleteRemoteServer:gpu-1");
       expect(container!.querySelector('[data-testid="remote-card-gpu-1"]')).toBeNull();
+
+      // SSH can stop while Remote stays on.
+      await act(async () => { localSwitch.click(); });
+      expect(localSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(remoteSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(local.querySelector('[data-testid="local-address-summary"]')).toBeNull();
+      await act(async () => { local.querySelector<HTMLButtonElement>('[data-testid="local-remote-settings-btn"]')!.click(); });
+      expect(local.querySelector('[data-testid="dsh-remote-host-bar"]')).toBeTruthy();
+      expect(local.querySelector("#ar-local-ssh-port")).toBeNull();
+      expect(local.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
+
+      expect(local.querySelector('[data-testid^="member-copy-uri-"]')).toBeNull();
+
+      // Both layouts use the same settings and editors. Keep drafts safe while editing.
+      const layoutTab = (value: string) => container!.querySelector<HTMLButtonElement>(`#ar-layout-${value}`)!;
+      expect(layoutTab("tabs").disabled).toBe(true);
+      await clickAction("local-remote-settings-btn");
+      expect(layoutTab("inline").getAttribute("aria-selected")).toBe("true");
+      await act(async () => layoutTab("tabs").click());
+      expect(container!.querySelector('[data-testid="settings-layout"] [data-testid="settings-tabs"]')).toBeNull();
+      expect(container!.querySelector("#ar-tab-sharing")?.getAttribute("aria-selected")).toBe("true");
+      expect(container!.querySelector(".ar-settings-group > summary")).toBeNull();
+      await clickAction("add-shared-member-btn");
+      expect(container!.querySelector('[role="dialog"] #ar-member-transport-dsh-remote-p2p')).toBeTruthy();
+      await act(async () => setInputValue(container!.querySelector<HTMLInputElement>("#ar-member-username")!, "alice"));
+      await clickAction("member-modal-save");
+      expect(container!.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Duplicate member");
+      await clickAction("member-modal-cancel");
+      await act(async () => container!.querySelector<HTMLButtonElement>("#ar-tab-remote")!.click());
+      expect(container!.querySelectorAll(".ar-tab-panels > [role=tabpanel]")).toHaveLength(3);
+      expect(container!.querySelectorAll('.ar-tab-panel[aria-hidden="true"]')).toHaveLength(2);
+      expect(container!.querySelector("#ar-tab-remote-panel")?.getAttribute("aria-hidden")).toBe("false");
+      await clickAction("add-remote-server-btn");
+      expect(container!.querySelector('[role="dialog"] #ar-remote-transport-dsh-remote-p2p')).toBeTruthy();
+      await clickAction("remote-modal-cancel");
+      await act(async () => container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click());
+      expect(container!.querySelector('[data-testid="sandbox-feature-switch"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
+      await act(async () => root!.render(null));
+      await act(async () => root!.render(React.createElement(SlotComponent, { view: "page" })));
+      expect(layoutTab("tabs").getAttribute("aria-selected")).toBe("true");
+      await act(async () => layoutTab("inline").click());
+      expect(container!.querySelector('[data-testid="settings-tabs"]')).toBeNull();
+      expect(container!.querySelectorAll("details.ar-settings-group > summary").length).toBeGreaterThanOrEqual(4);
 
       // 9. Input Sandbox Pill (`conversation.input.left`) & Right Sidebar Sandbox Panel (`sidebar.right.pane.tab`)
       const SandboxPillSlot = activeSlots.get("conversation.input.left")!.component;
@@ -2061,6 +2119,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     };
 
     const mockApi: AgentRemoteRpcApi = {
+      ...noInvites,
       async getState() {
         return {
           hostname: "dev-mac.local",
@@ -2238,7 +2297,15 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       );
     });
 
-    // Tab 1 (default): no local agents yet
+    // Installed adapters still show the package name and copy action.
+    const adapter = container!.querySelector('[data-testid="optional-acp-adapter"]')!;
+    expect(adapter.querySelector('[data-testid="acp-adapter-package"]')?.textContent).toBe("@zaimokuza/dsh-acp-adapter");
+    expect(adapter.querySelector('[data-testid="acp-adapter-status"]')?.textContent).toBe("已安装");
+    expect(adapter.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
+    // The runtime remains accessible when no custom path is set
+    expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeTruthy();
+    // The remote empty state explains both available transports.
+    expect(container!.querySelector('[data-testid="remote-servers-empty"]')?.textContent).toContain("SSH");
     expect(container!.querySelector('[data-testid="local-agent-badges"]')).toBeNull();
 
     // First-enable modal in zh locale shows Chinese title/button & strict NIC order with semantic prefixes
@@ -2249,7 +2316,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       zhLocalSwitch.click();
     });
     const zhModal = container!.querySelector(
-      '[data-dsh-primitive="Modal"]',
+      '[data-testid="local-sharing-section"] .ar-inline-editor',
     ) as HTMLElement;
     expect(zhModal?.getAttribute("aria-label")).toBe("开启 SSH 直连");
     expect(
@@ -2275,17 +2342,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       ).click();
     });
 
-    // Switch to Tab 3 (本机设置) -> runtime section remains accessible
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click();
-    });
-    expect(container!.querySelector('[data-testid="binary-footer-section"]')).toBeTruthy();
-
-    // Switch to Tab 2 (远程接入) -> empty state explains both available transports & add modal hides P2P when unavailable
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>("#ar-tab-remote")!.click();
-    });
-    expect(container!.querySelector('[data-testid="remote-servers-empty"]')?.textContent).toContain("SSH");
+    // Open add server modal with dshRemoteClient.available=false -> no transport SegmentedControl
     const addBtn = container!.querySelector(
       '[data-testid="add-remote-server-btn"]',
     ) as HTMLButtonElement;
@@ -2383,6 +2440,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
 
     try {
       const mockApi: AgentRemoteRpcApi = {
+        ...noInvites,
         async getState() {
           return {
             hostname: "prod-http-box",
@@ -2550,10 +2608,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(domWindow!.document.querySelectorAll("textarea")).toHaveLength(0);
       expect(copyShareBtn.textContent).toContain("已复制");
 
-      // 2. Copy only the versioned package name on Tab 3 (本机设置), including in non-HTTPS contexts.
-      await act(async () => {
-        container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click();
-      });
+      // 2. Copy only the versioned package name, including in non-HTTPS contexts.
       const copyPackage = container!.querySelector('[data-testid="copy-acp-package"]') as HTMLButtonElement;
       expect(copyPackage.getAttribute("aria-label")).toBe("复制包名和版本号");
       await act(async () => {
@@ -2562,13 +2617,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         inClickHandler = false;
       });
       expect(captures[1]?.value).toBe("@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6");
+      expect(captures[1]?.value).toBe(container!.querySelector('[data-testid="acp-adapter-package"]')?.textContent);
       expect(captures[1]?.syncDuringClick).toBe(true);
       expect(copyPackage.getAttribute("aria-label")).toBe("已复制");
-
-      // Switch back to Tab 1 (本地共享) for failure test
-      await act(async () => {
-        container!.querySelector<HTMLButtonElement>("#ar-tab-sharing")!.click();
-      });
 
       // 3. When execCommand("copy") returns false -> button does NOT say "已复制" & error banner shows manual copy text
       execCommandResult = false;
@@ -2587,10 +2638,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(errorBanner.textContent).toContain("复制失败，请手动复制：");
       expect(errorBanner.textContent).toContain(expectedShareUri);
 
-      // 4. Open RemoteServerModal on Tab 2 (远程接入) in !canReadClipboard -> hides remote-paste-uri-btn, host input paste still auto-fills
-      await act(async () => {
-        container!.querySelector<HTMLButtonElement>("#ar-tab-remote")!.click();
-      });
+      // 4. Open RemoteServerEditor in !canReadClipboard -> hides remote-paste-uri-btn, host input paste still auto-fills
       const addRemoteBtn = container!.querySelector(
         '[data-testid="add-remote-server-btn"]',
       ) as HTMLButtonElement;
@@ -2623,7 +2671,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           ?.textContent,
       ).toContain("SHA256:httpfp");
 
-      // 5. Switch to P2P mode in !canReadClipboard -> hides remote-paste-uri-btn & shows remote-p2p-paste-input
+      // Adding a Remote device never offers SSH link paste, even without clipboard access.
       const p2pTab = container!.querySelector(
         "#ar-remote-transport-dsh-remote-p2p",
       ) as HTMLButtonElement;
@@ -2633,16 +2681,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(
         container!.querySelector('[data-testid="remote-paste-uri-btn"]'),
       ).toBeNull();
-      const p2pPasteInput = container!.querySelector(
-        '[data-testid="remote-p2p-paste-input"]',
-      ) as HTMLInputElement;
-      expect(p2pPasteInput).toBeTruthy();
-      await act(async () => {
-        setInputValue(
-          p2pPasteInput,
-          "agent-remote://p2p/dev-p2p-1:3100?user=bob&fp=SHA256:p2pfp",
-        );
-      });
+      expect(container!.querySelector('[data-testid="remote-p2p-paste-input"]')).toBeNull();
       expect(container!.querySelector('[data-testid="remote-input-username"]')).toBeNull();
       expect(container!.querySelector('[data-testid="remote-input-password"]')).toBeNull();
       expect(container!.querySelector('[data-testid="stream-auth-help"]')?.textContent).toContain("dsh-agent-share");
@@ -2674,21 +2713,12 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       execCommandResult = true;
 
       await act(async () => {
-        container!.querySelector<HTMLButtonElement>("#ar-tab-sharing")!.click();
+        copyShareBtnAfter.click();
       });
-      const copyShareBtnSecure = container!.querySelector(
-        '[data-testid="member-copy-uri-mem-bob"]',
-      ) as HTMLButtonElement;
-      await act(async () => {
-        copyShareBtnSecure.click();
-      });
-      expect(copyShareBtnSecure.textContent).toContain("已复制");
+      expect(copyShareBtnAfter.textContent).toContain("已复制");
 
       await act(async () => {
-        container!.querySelector<HTMLButtonElement>("#ar-tab-remote")!.click();
-      });
-      await act(async () => {
-        (container!.querySelector('[data-testid="add-remote-server-btn"]') as HTMLButtonElement).click();
+        addRemoteBtn.click();
       });
       const pasteBtn = container!.querySelector(
         '[data-testid="remote-paste-uri-btn"]',
@@ -2871,11 +2901,6 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       root = createRoot(container!);
       await act(async () => {
         root!.render(React.createElement(Harness));
-      });
-
-      // Switch to Tab 3 (本机设置) to access Session Sandbox switch
-      await act(async () => {
-        container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click();
       });
 
       // Initially visible for non-acp provider, settings shows Session Sandbox switch ON
@@ -3338,7 +3363,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(display(hint)).not.toBe("none");
   });
 
-  it("Stage 19 UI: SandboxPill shows guidance when !binaryReady, SettingsPage polls download progress & renders local-expose-runtime-section, and RemoteServerModal auto-fills password from member URI", async () => {
+  it("Stage 19 UI: SandboxPill shows guidance when !binaryReady, SettingsPage polls download progress & renders local-expose-runtime-section, and RemoteServerEditor auto-fills password from member URI", async () => {
     const { SandboxPill } = await import("../src/client/sandbox-pill.tsx");
     const { AgentRemoteSettingsPage } = await import("../src/client/settings-page.tsx");
     const sandboxBus = await import("../src/client/sandbox-bus.ts");
@@ -3356,6 +3381,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     let exposeLocalRuntime = true;
 
     const mockApi: AgentRemoteRpcApi = {
+      ...noInvites,
       async getState() {
         if (binaryState === "checking") {
           pollCount += 1;
@@ -3535,7 +3561,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(setSessionSandboxCalls).toBe(0);
     expect(container!.textContent).toContain("请先前往「设置 → 插件 → Agent Share」完成沙盒组件下载");
 
-    // 2. SettingsPage renders local-expose-runtime-section + download button on Tab 3 (本机设置) when !ready,
+    // 2. SettingsPage renders local-expose-runtime-section + download button when !ready,
     //    and polls every 400ms until ready when sandbox switch is toggled on
     await act(async () => {
       root!.render(
@@ -3545,17 +3571,13 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         }),
       );
     });
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click();
-    });
 
     expect(container!.querySelector('[data-testid="local-expose-runtime-section"]')).toBeTruthy();
     expect(container!.querySelector('[data-testid="local-expose-switch"]')).toBeTruthy();
     expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeTruthy();
-    expect(container!.querySelector('[data-testid="acp-adapter-package"]')?.textContent).toBe(
-      "@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6",
-    );
-    expect(container!.querySelector('[data-testid="install-acp-adapter-btn"]')).toBeTruthy();
+    const packageName = container!.querySelector('[data-testid="acp-adapter-package"]')!;
+    expect(packageName.textContent).toBe("@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6");
+    expect(packageName.getAttribute("title")).toBe("@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.6");
 
     const sandboxSwitch = container!.querySelector(
       '[data-testid="sandbox-feature-switch"] [role="switch"]',
@@ -3572,10 +3594,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     expect(pollCount).toBeGreaterThanOrEqual(2);
     expect(container!.querySelector('[data-testid="local-runtime-download-btn"]')).toBeNull();
 
-    // 3. RemoteServerModal on Tab 2 (远程接入) pasting member URI with password auto-fills password and passes it to saveRemoteServer
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>("#ar-tab-remote")!.click();
-    });
+    // 3. RemoteServerEditor pasting member URI with password auto-fills password and passes it to saveRemoteServer
     const addRemoteBtn = container!.querySelector(
       '[data-testid="add-remote-server-btn"]',
     ) as HTMLButtonElement;
@@ -3640,6 +3659,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     });
 
     const mockApi: AgentRemoteRpcApi = {
+      ...noInvites,
       async getState() {
         return {
           hostname: "stage19-reg-box",
@@ -3864,9 +3884,6 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           locale: "zh",
         }),
       );
-    });
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click();
     });
     const downloadBtn = container!.querySelector(
       '[data-testid="local-runtime-download-btn"]',

@@ -19,11 +19,13 @@ export interface PluginStream {
 
 export type StreamHandler = (stream: PluginStream, peerDeviceId: string) => Promise<void>;
 interface RemoteHost {
+  createAgentShareInvite?(): Promise<{ code: string; expiresAt: number }>;
   registerPluginStream?(ctx: DshPluginContext, endpoint: string, handler: StreamHandler): () => void;
   hostStatus?(): { deviceId?: string; connectedClients?: ConnectedClient[] };
 }
 
 interface RemoteClient {
+  acceptAgentShareInvite?(code: string): Promise<{ hostDeviceId: string; hostName: string }>;
   devices?(): Promise<DshRemoteDeviceInfoWithId[]>;
   openPluginStream?(ctx: DshPluginContext, deviceId: string, packageName: string,
     endpoint: string, signal: AbortSignal): Promise<PluginStream>;
@@ -36,15 +38,33 @@ function clientFor(ctx: DshPluginContext) {
 
 export function getDshRemoteClientStatus(ctx: DshPluginContext): DshRemoteClientStatus {
   const client = clientFor(ctx);
-  return { available: typeof client?.openPluginStream === "function", installed: !!client };
+  return {
+    available: typeof client?.openPluginStream === "function",
+    installed: !!client,
+    ...(typeof client?.acceptAgentShareInvite === "function" ? { canAcceptInvite: true } : {}),
+  };
+}
+
+export async function createAgentShareInvite(ctx: DshPluginContext) {
+  const host = readCtxService<RemoteHost>(ctx, "dsHarnessRemote");
+  if (!host?.createAgentShareInvite) throw new Error(STREAM_UPGRADE);
+  const { code, expiresAt } = await host.createAgentShareInvite();
+  return { code, expiresAt };
+}
+
+export async function acceptAgentShareInvite(ctx: DshPluginContext, code: string) {
+  const client = clientFor(ctx);
+  if (!client?.acceptAgentShareInvite) throw new Error(STREAM_UPGRADE);
+  const { hostDeviceId, hostName } = await client.acceptAgentShareInvite(code.trim());
+  return { hostDeviceId, hostName };
 }
 
 export async function listDshRemoteDevices(ctx: DshPluginContext): Promise<DshRemoteDeviceInfo[]> {
   const client = clientFor(ctx);
   if (!client?.openPluginStream || !client.devices) return [];
-  return (await client.devices()).flatMap(({ deviceId, name, online, platform }) =>
+  return (await client.devices()).flatMap(({ deviceId, name, online, platform, authorization }) =>
     deviceId && deviceId.trim() === deviceId
-      ? [{ id: deviceId, name: name || deviceId, online, ...(platform ? { platform } : {}) }]
+      ? [{ id: deviceId, name: name || deviceId, online, ...(authorization === "agent-share" ? { authorization } : {}), ...(platform ? { platform } : {}) }]
       : []);
 }
 
@@ -151,7 +171,12 @@ export class AgentShareStreamHost {
         if (known.has(id)) this.devices.remember(id, client);
       }
     }
-    return { installed: !!this.host, registered: !!this.unregister, ...(deviceId ? { deviceId } : {}) };
+    return {
+      installed: !!this.host,
+      registered: !!this.unregister,
+      ...(typeof this.host?.createAgentShareInvite === "function" ? { canInvite: true } : {}),
+      ...(deviceId ? { deviceId } : {}),
+    };
   }
 
   disconnect() {

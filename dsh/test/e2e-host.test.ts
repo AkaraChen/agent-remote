@@ -268,7 +268,7 @@ describe("Real DSH package & Typert manifest contracts", () => {
       events: [],
       objects: [],
     });
-    expect(typertHost.TYPERT.invocations.length).toBe(19);
+    expect(typertHost.TYPERT.invocations.length).toBe(21);
 
     for (const inv of typertHost.TYPERT.invocations) {
       if (inv.method === "updateLocalServer") {

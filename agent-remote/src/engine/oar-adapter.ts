@@ -1,3 +1,4 @@
+import type { DshRoute } from "./dsh-mcp.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -115,6 +116,7 @@ export function buildOarSessionOptions(params: {
   cwd: string;
   runtime: Runtime;
   installation: AvailableInstallation;
+  dshRoutes?: readonly DshRoute[];
   mcpEndpoint?: { url: string; token: string };
   tokenFileDir?: string;
   resumeNativeSessionId?: string;
@@ -143,6 +145,17 @@ export function buildOarSessionOptions(params: {
         ? { ...serverCfg, acpApprovedTools: ACP_GATED_TOOLS }
         : serverCfg;
       mcpServers = [server];
+      for (const target of params.dshRoutes ?? []) {
+        const config = buildOarMcpServerConfig({
+          name: target.name,
+          url: new URL(target.route, params.mcpEndpoint.url).href,
+          token: params.mcpEndpoint.token,
+          runtime: params.runtime,
+          installation: params.installation,
+          tokenFileDir: params.tokenFileDir,
+        });
+        if (config) mcpServers.push(config);
+      }
     }
   }
 
