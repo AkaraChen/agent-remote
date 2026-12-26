@@ -6,6 +6,11 @@
   "nav": {
     "title": "Agent Share"
   },
+  "layout": {
+    "label": "设置布局",
+    "inline": "平铺",
+    "tabs": "组合"
+  },
   "tabs": {
     "label": "Agent Share 设置标签页",
     "sharing": "本地共享",

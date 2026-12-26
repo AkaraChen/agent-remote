@@ -6,6 +6,11 @@
   "nav": {
     "title": "Agent Share"
   },
+  "layout": {
+    "label": "Settings layout",
+    "inline": "Flat",
+    "tabs": "Grouped"
+  },
   "tabs": {
     "label": "Agent Share settings tabs",
     "sharing": "Local Sharing",

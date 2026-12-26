@@ -656,6 +656,7 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
       input: Parameters<AgentRemoteRpcApi["createSharedMember"]>[0],
     ): Promise<RemoteResult<PluginStateSnapshot>> {
       calls.push(`createSharedMember:${input.username}`);
+      if (state.sharedMembers.some(member => member.username === input.username)) throw new Error("Duplicate member");
       const newMember = {
         id: `member-${state.sharedMembers.length + 1}`,
         username: input.username,
@@ -1461,8 +1462,12 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       });
 
       const deviceRow = local.querySelector('[data-testid="shared-member-row-dsh-test-device"]')!;
+      expect(local.querySelectorAll(".ar-access-list > .ar-access-row")).toHaveLength(2);
+      expect(local.querySelector(".ar-access-row .ar-transport-tag")?.textContent).toBe("Direct SSH");
+      expect(deviceRow.querySelector('.ar-access-actions [data-testid="member-edit-dsh-test-device"]')).toBeTruthy();
       expect(deviceRow.querySelector("strong")?.textContent).toBe("Office Mac");
       expect(deviceRow.querySelector("strong")?.title).toBe("DSH abcdef123456");
+      expect(deviceRow.querySelector(".ar-access-name .ar-agent-tags")?.textContent).toContain("Claude Code");
       expect(deviceRow.textContent).toContain("macOS");
       expect(deviceRow.textContent).toContain("DS Harness Remote");
       await act(async () => {
@@ -1712,7 +1717,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(probeBtn.disabled).toBe(true);
       expect(remote.querySelector('.ar-agent-tags [data-tone="neutral"]')).toBeTruthy();
       expect(paired.querySelector('.ar-transport-tag [data-tone="info"]')).toBeTruthy();
-      expect(paired.querySelector('[data-dsh-primitive="StateDot"]')?.previousElementSibling?.textContent).toBe("DS Harness Remote");
+      expect(paired.querySelector('.ar-access-name > [data-dsh-primitive="StateDot"]')).toBeTruthy();
+      expect(remoteRow.querySelector(".ar-access-name .ar-agent-tags")?.textContent).toContain("Claude Code");
+      expect(remoteRow.querySelector(".ar-transport-tag")?.textContent).toBe("Direct SSH");
+      expect(remoteRow.querySelector(".ar-access-actions")?.contains(probeBtn)).toBe(true);
       expect(pairedSwitch.disabled).toBe(false);
       expect(localSettingsBtn.disabled).toBe(false);
       await act(async () => { pairedSwitch.click(); });
@@ -1876,6 +1884,38 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(local.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
 
       expect(local.querySelector('[data-testid^="member-copy-uri-"]')).toBeNull();
+
+      // Both layouts use the same settings and editors. Keep drafts safe while editing.
+      const layoutTab = (value: string) => container!.querySelector<HTMLButtonElement>(`#ar-layout-${value}`)!;
+      expect(layoutTab("tabs").disabled).toBe(true);
+      await clickAction("local-remote-settings-btn");
+      expect(layoutTab("inline").getAttribute("aria-selected")).toBe("true");
+      await act(async () => layoutTab("tabs").click());
+      expect(container!.querySelector('[data-testid="settings-layout"] [data-testid="settings-tabs"]')).toBeNull();
+      expect(container!.querySelector("#ar-tab-sharing")?.getAttribute("aria-selected")).toBe("true");
+      expect(container!.querySelector(".ar-settings-group > summary")).toBeNull();
+      await clickAction("add-shared-member-btn");
+      expect(container!.querySelector('[role="dialog"] #ar-member-transport-dsh-remote-p2p')).toBeTruthy();
+      await act(async () => setInputValue(container!.querySelector<HTMLInputElement>("#ar-member-username")!, "alice"));
+      await clickAction("member-modal-save");
+      expect(container!.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Duplicate member");
+      await clickAction("member-modal-cancel");
+      await act(async () => container!.querySelector<HTMLButtonElement>("#ar-tab-remote")!.click());
+      expect(container!.querySelectorAll(".ar-tab-panels > [role=tabpanel]")).toHaveLength(3);
+      expect(container!.querySelectorAll('.ar-tab-panel[aria-hidden="true"]')).toHaveLength(2);
+      expect(container!.querySelector("#ar-tab-remote-panel")?.getAttribute("aria-hidden")).toBe("false");
+      await clickAction("add-remote-server-btn");
+      expect(container!.querySelector('[role="dialog"] #ar-remote-transport-dsh-remote-p2p')).toBeTruthy();
+      await clickAction("remote-modal-cancel");
+      await act(async () => container!.querySelector<HTMLButtonElement>("#ar-tab-general")!.click());
+      expect(container!.querySelector('[data-testid="sandbox-feature-switch"]')).toBeTruthy();
+      expect(container!.querySelector('[data-testid="copy-acp-package"]')).toBeTruthy();
+      await act(async () => root!.render(null));
+      await act(async () => root!.render(React.createElement(SlotComponent, { view: "page" })));
+      expect(layoutTab("tabs").getAttribute("aria-selected")).toBe("true");
+      await act(async () => layoutTab("inline").click());
+      expect(container!.querySelector('[data-testid="settings-tabs"]')).toBeNull();
+      expect(container!.querySelectorAll("details.ar-settings-group > summary").length).toBeGreaterThanOrEqual(4);
 
       // 9. Input Sandbox Pill (`conversation.input.left`) & Right Sidebar Sandbox Panel (`sidebar.right.pane.tab`)
       const SandboxPillSlot = activeSlots.get("conversation.input.left")!.component;

@@ -5,7 +5,9 @@ import {
   IconCopyOutlineRegular,
   IconLinkOutlineRegular,
   Input,
+  Modal,
   SegmentedControl,
+  SegmentedTabs,
   StateDot,
   Switch,
   Tag,
@@ -269,12 +271,70 @@ function getRemoteCardDot(card: RemoteServerCard): StateDotState {
   return "idle";
 }
 
+type SettingsLayout = "inline" | "tabs";
+type SettingsTab = "sharing" | "remote" | "general";
+const layoutKey = "dsh-agent-share.settings.layout";
+
+function readLayout(): SettingsLayout {
+  try {
+    return window.localStorage.getItem(layoutKey) === "tabs" ? "tabs" : "inline";
+  } catch {
+    return "inline";
+  }
+}
+
+// Inline groups and tabbed dialogs share all settings and form state.
+const TabbedLayout = React.createContext<{
+  active: SettingsTab;
+  closeLabel: string;
+  error?: string;
+} | null>(null);
+
+function SettingsPanel({ tab, children }: {
+  tab: SettingsTab;
+  children: React.ReactNode;
+}) {
+  const layout = React.useContext(TabbedLayout);
+  if (!layout) return <>{children}</>;
+  return (
+    <div
+      className="ar-tab-panel"
+      role="tabpanel"
+      id={`ar-tab-${tab}-panel`}
+      aria-labelledby={`ar-tab-${tab}`}
+      aria-hidden={layout.active !== tab}
+      inert={layout.active !== tab}
+    >
+      {children}
+    </div>
+  );
+}
+
+function SettingsGroup({ children, open, ...props }: {
+  children: React.ReactNode;
+  open?: boolean;
+  "data-testid": string;
+}) {
+  const dialog = React.useContext(TabbedLayout);
+  return dialog
+    ? <section className="ar-settings-group" {...props}>{children}</section>
+    : <details className="ar-settings-group" open={open} {...props}>{children}</details>;
+}
+
 function GroupSummary({ title, children, nested = false }: {
   title: string;
   children?: React.ReactNode;
   nested?: boolean;
 }) {
   const Heading = nested ? "h3" : "h2";
+  if (React.useContext(TabbedLayout)) {
+    return (
+      <div style={styles.rowBetween}>
+        <Heading style={styles.title}>{title}</Heading>
+        {children}
+      </div>
+    );
+  }
   return (
     <summary>
       <Heading style={{ ...styles.title, flex: 1 }}>{title}</Heading>
@@ -294,14 +354,30 @@ function GroupSummary({ title, children, nested = false }: {
   );
 }
 
-function InlineEditor({ title, hideTitle, actions, children, footer, onClose }: {
+type EditorProps = {
   hideTitle?: boolean;
   title: string;
   actions?: React.ReactNode;
   children: React.ReactNode;
   footer: React.ReactNode;
   onClose: () => void;
-}) {
+};
+
+function SettingsEditor(props: EditorProps) {
+  const layout = React.useContext(TabbedLayout);
+  if (!layout) return <InlineEditor {...props} />;
+  return (
+    <Modal open title={props.title} closeLabel={layout.closeLabel} onClose={props.onClose} footer={props.footer}>
+      <div style={styles.modalForm}>
+        {props.actions}
+        {props.children}
+        {layout.error && <div role="alert" style={styles.errorBanner}>{layout.error}</div>}
+      </div>
+    </Modal>
+  );
+}
+
+function InlineEditor({ title, hideTitle, actions, children, footer, onClose }: EditorProps) {
   const panel = React.useRef<HTMLElement>(null);
   React.useEffect(() => {
     const trigger = document.activeElement;
@@ -655,7 +731,7 @@ function RemoteServerEditor({
   );
 
   return (
-    <InlineEditor
+    <SettingsEditor
       onClose={onClose}
       actions={editingRemote ? deviceActions : undefined}
       title={initial ? t.remote.modal.editTitle : t.remote.modal.addTitle}
@@ -974,7 +1050,7 @@ function RemoteServerEditor({
 
         {error && <div style={styles.errorBanner}>{error}</div>}
       </form>
-    </InlineEditor>
+    </SettingsEditor>
   );
 }
 
@@ -1216,7 +1292,7 @@ function LocalServerEditor({
   };
 
   return (
-    <InlineEditor
+    <SettingsEditor
       hideTitle={mode === "edit"}
       onClose={onClose}
       title={
@@ -1397,7 +1473,7 @@ function LocalServerEditor({
             </div>
           )}
       </form>
-    </InlineEditor>
+    </SettingsEditor>
   );
 }
 
@@ -1480,7 +1556,7 @@ function SharedMemberEditor({
   };
 
   return (
-    <InlineEditor
+    <SettingsEditor
       onClose={onClose}
       title={initial ? t.members.modal.editTitle : t.members.modal.addTitle}
       footer={
@@ -1622,7 +1698,7 @@ function SharedMemberEditor({
 
         {error && <div style={styles.errorBanner}>{error}</div>}
       </form>}
-    </InlineEditor>
+    </SettingsEditor>
   );
 }
 
@@ -1635,6 +1711,14 @@ export function AgentRemoteSettingsPage({
   locale,
 }: AgentRemoteSettingsPageProps): React.ReactElement {
   const t = React.useMemo(() => getLocaleBundle(locale), [locale]);
+  const [layout, setLayout] = React.useState<SettingsLayout>(readLayout);
+  const [activeTab, setActiveTab] = React.useState<SettingsTab>("sharing");
+  const tabbed = layout === "tabs";
+  const tabs = [
+    { value: "sharing", id: "ar-tab-sharing", panelId: "ar-tab-sharing-panel", label: t.tabs.sharing },
+    { value: "remote", id: "ar-tab-remote", panelId: "ar-tab-remote-panel", label: t.tabs.remote },
+    { value: "general", id: "ar-tab-general", panelId: "ar-tab-general-panel", label: t.tabs.general },
+  ] as const;
   const [snapshot, setSnapshot] = React.useState<PluginStateSnapshot | null>(null);
   const [shareTarget, setShareTarget] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -1650,6 +1734,7 @@ export function AgentRemoteSettingsPage({
     | { kind: "member"; member: SharedMemberInfo | null }
     | null
   >(null);
+  const [dialogFailure, setDialogFailure] = React.useState<{ editor: typeof editor; message: string }>();
   const listDevices = React.useCallback(() => api.listDshRemoteDevices(), [api]);
   const [manualDownloadActive, setManualDownloadActive] = React.useState(false);
 
@@ -1715,12 +1800,15 @@ export function AgentRemoteSettingsPage({
   const runAction = async (fn: () => Promise<PluginStateSnapshot>): Promise<boolean> => {
     setBusy(true);
     setErrorMsg(null);
+    setDialogFailure(undefined);
     try {
       const next = await fn();
       syncDrafts(next);
       return true;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      if (tabbed && editor) setDialogFailure({ editor, message });
+      else setErrorMsg(message);
       try {
         const refreshed = await api.getState();
         syncDrafts(refreshed);
@@ -1740,6 +1828,7 @@ export function AgentRemoteSettingsPage({
     action: RowAction,
     request: () => Promise<PluginStateSnapshot>,
   ): Promise<boolean> => {
+    if (action === "save") setDialogFailure(undefined);
     setPendingRows(prev => ({ ...prev, [key]: action }));
     setRowErrors(prev => ({ ...prev, [key]: "" }));
     const merge = (next: PluginStateSnapshot) => {
@@ -1797,7 +1886,9 @@ export function AgentRemoteSettingsPage({
       merge(await request());
       return true;
     } catch (error) {
-      setRowErrors(prev => ({ ...prev, [key]: error instanceof Error ? error.message : String(error) }));
+      const message = error instanceof Error ? error.message : String(error);
+      if (tabbed && editor && action === "save") setDialogFailure({ editor, message });
+      else setRowErrors(prev => ({ ...prev, [key]: message }));
       try { merge(await api.getState()); } catch { /* Preserve the operation error. */ }
       return false;
     } finally {
@@ -1904,6 +1995,22 @@ export function AgentRemoteSettingsPage({
     <div className="ar-settings" style={styles.root} data-testid="agent-remote-settings">
       <style>{`
         .ar-settings { container-type: inline-size; }
+        .ar-layout-bar { display: flex; justify-content: flex-end; margin-bottom: 14px; }
+        .ar-settings-tabs { margin-bottom: 14px; }
+        .ar-settings-tabs > [role="tablist"] { width: 100%; box-sizing: border-box; }
+        /* Stack the panels in one grid cell so the tallest tab sets the shared height. */
+        .ar-tab-panels { display: grid; grid-template-columns: minmax(0, 1fr); }
+        .ar-tab-panel {
+          grid-area: 1 / 1;
+          min-height: 0;
+          max-height: clamp(260px, 60dvh, 680px);
+          overflow: auto;
+          scrollbar-gutter: stable;
+        }
+        .ar-tab-panel[aria-hidden="true"] { visibility: hidden; }
+        .ar-settings section.ar-settings-group { border-top: none; padding-top: 0; }
+        .ar-settings section.ar-settings-group + section.ar-settings-group { margin-top: 8px; }
+        .ar-settings-list:empty { display: none; }
         .ar-sharing-row, .ar-component-row {
           display: grid;
           grid-template-columns: 13em minmax(0, 1fr) auto;
@@ -1984,6 +2091,40 @@ export function AgentRemoteSettingsPage({
         .ar-settings-list > div > .ar-inline-editor {
           padding: 8px 0 0;
           gap: 10px;
+        }
+        .ar-access-list {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(max-content, 0.7fr) max-content;
+          column-gap: 16px;
+        }
+        .ar-access-list > :not(.ar-access-row),
+        .ar-access-row > .ar-access-actions ~ * { grid-column: 1 / -1; min-width: 0; }
+        .ar-access-row {
+          display: grid;
+          grid-column: 1 / -1;
+          grid-template-columns: subgrid;
+          align-items: center;
+          padding: 12px 0;
+          row-gap: 8px;
+        }
+        .ar-access-name { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 8px; }
+        .ar-access-actions {
+          grid-column: -2;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: flex-end;
+          gap: 8px;
+        }
+        .ar-access-agents { grid-column: 2; }
+        @container (max-width: 600px) {
+          .ar-access-list { grid-template-columns: minmax(0, 1fr); }
+          .ar-access-row { grid-template-columns: minmax(0, 1fr) auto; }
+          .ar-access-address { flex-basis: 100%; }
+          .ar-access-name:has(.ar-access-address) { align-items: start; }
+          .ar-access-name:has(.ar-access-address) > :first-child { margin-top: 5px; }
+          .ar-access-row > .ar-transport-tag { justify-self: end; align-self: start; }
+          .ar-access-actions { grid-column: 1 / -1; }
         }
         .ar-member-fields { display: flex; flex-direction: column; gap: 12px; }
         .ar-member-fields input { width: 100%; }
@@ -2068,13 +2209,50 @@ export function AgentRemoteSettingsPage({
           select.ar-settings-select { font-size: 16px; }
         }
       `}</style>
+      <div className="ar-layout-bar" data-testid="settings-layout">
+        <SegmentedControl<SettingsLayout>
+          id="ar-layout"
+          label={t.layout.label}
+          value={layout}
+          options={[
+            { value: "inline", label: t.layout.inline },
+            { value: "tabs", label: t.layout.tabs },
+          ]}
+          disabled={!!editor}
+          onChange={next => {
+            setLayout(next);
+            try {
+              window.localStorage.setItem(layoutKey, next);
+            } catch {
+              // Keep the selection for this page when storage is unavailable.
+            }
+          }}
+        />
+      </div>
+      <div role="tabpanel" id={`ar-layout-${layout}-panel`} aria-labelledby={`ar-layout-${layout}`}>
+        {tabbed && (
+          <div className="ar-settings-tabs" data-testid="settings-tabs">
+            {typeof SegmentedTabs === "function" ? (
+              <SegmentedTabs size="sm" label={t.tabs.label} value={activeTab} onChange={setActiveTab} items={tabs} />
+            ) : (
+              <SegmentedControl id="ar-tab" label={t.tabs.label} value={activeTab} onChange={setActiveTab} options={tabs} />
+            )}
+          </div>
+        )}
       {errorMsg && (
         <div style={styles.errorBanner} role="alert" data-testid="agent-remote-error">
           {errorMsg}
         </div>
       )}
 
-      <details className="ar-settings-group" open data-testid="local-sharing-section">
+      <TabbedLayout.Provider value={tabbed ? {
+        active: activeTab,
+        closeLabel: t.remote.modal.close,
+        error: dialogFailure?.editor === editor ? dialogFailure.message : undefined,
+      } : null}>
+      <div className={tabbed ? "ar-tab-panels" : undefined}>
+      <SettingsPanel tab="sharing">
+      <SettingsGroup open data-testid="local-sharing-section">
         <GroupSummary title={t.local.gatewayTitle} />
         <div className="ar-settings-list">
           <div data-testid="local-server-row" aria-busy={localBusy} style={styles.flatRow}>
@@ -2180,7 +2358,7 @@ export function AgentRemoteSettingsPage({
               </div>
             </div>
             {editor?.kind === "local-remote" && (
-              <InlineEditor
+              <SettingsEditor
                 hideTitle
                 title={t.remote.modal.transportP2p}
                 onClose={() => setEditor(null)}
@@ -2199,7 +2377,7 @@ export function AgentRemoteSettingsPage({
                       : t.remote.modal.dshClientUnavailable}
                   </span>
                 </div>
-              </InlineEditor>
+              </SettingsEditor>
             )}
 
             {localServer.error && (
@@ -2210,7 +2388,7 @@ export function AgentRemoteSettingsPage({
         </div>
 
         {sharingEnabled(localCfg) && localServer.status === "running" && (
-          <details className="ar-settings-group" data-testid="shared-members-section">
+          <SettingsGroup data-testid="shared-members-section">
             <GroupSummary title={t.members.title} nested>
               <Button
                 type="button"
@@ -2246,7 +2424,7 @@ export function AgentRemoteSettingsPage({
                 <span style={styles.muted}>{t.members.empty}</span>
               </div>
             ) : (
-              <div className="ar-settings-list">
+              <div className="ar-settings-list ar-access-list">
                 {sharedMembers.map((member) => {
                   const disabledSet = new Set(member.disabledAgents);
                   const allowedAgents = localServer.agents.filter(
@@ -2256,123 +2434,127 @@ export function AgentRemoteSettingsPage({
                   return (
                     <div
                       key={member.id}
-                      style={styles.flatRow}
+                      className="ar-access-row"
                       data-testid={`shared-member-row-${member.id}`}
                     >
-                      <div style={styles.rowBetween}>
-                        <div style={{ ...styles.row, minWidth: 0, flex: "1 1 180px" }}>
+                      <div className="ar-access-name">
+                        <StateDot state={member.banned ? "idle" : "done"} />
+                        <div style={styles.row}>
                           <strong style={styles.rowTitle} title={member.deviceName ? member.username : undefined}>
                             {member.deviceName ?? member.username}
                           </strong>
                           {member.devicePlatform && <span style={styles.muted}>{member.devicePlatform}</span>}
-                          {member.isDevice && <span className="ar-transport-tag"><Tag tone="info">{t.remote.modal.transportP2p}</Tag></span>}
-                          <StateDot state={member.banned ? "idle" : "done"} />
                         </div>
-                        <div style={{ ...styles.row, marginInlineStart: "auto" }}>
-                          {member.isDevice || !localCfg.enabled ? null : member.shareSecret ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              icon={<IconCopyOutlineRegular size={13} />}
-                              data-testid={`member-copy-uri-${member.id}`}
-                              onClick={() =>
-                                copyText(copyKey, computeMemberShareUri(member))
-                              }
-                            >
-                              {copiedKey === copyKey
-                                ? t.members.shareLinkCopied
-                                : t.members.copyShareLink}
-                            </Button>
-                          ) : (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              data-testid={`member-reset-copy-${member.id}`}
-                              disabled={busy}
-                              onClick={() =>
-                                void runAction(() =>
-                                  api.updateSharedMember({
-                                    userId: member.id,
-                                    rotateSecret: true,
-                                  }),
-                                )
-                              }
-                            >
-                              {t.members.resetAndGenerate}
-                            </Button>
-                          )}
+                        {localServer.agents.length > 0 && (
+                          <div className="ar-agent-tags ar-access-agents">
+                            {allowedAgents.length > 0 ? (
+                              allowedAgents.map((agent) => (
+                                <Tag key={agent.id} tone="neutral">
+                                  {agent.name}
+                                </Tag>
+                              ))
+                            ) : (
+                              <span style={styles.muted}>
+                                {t.members.noAllowedAgents}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <span className="ar-transport-tag">
+                        <Tag tone={member.isDevice ? "info" : "neutral"}>
+                          {member.isDevice ? t.remote.modal.transportP2p : t.remote.modal.transportDirect}
+                        </Tag>
+                      </span>
+                      <div className="ar-access-actions">
+                        {member.isDevice || !localCfg.enabled ? null : member.shareSecret ? (
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            data-testid={`member-edit-${member.id}`}
-                            disabled={busy}
-                            onClick={() => {
-                              setEditor({ kind: "member", member });
-                            }}
+                            icon={<IconCopyOutlineRegular size={13} />}
+                            data-testid={`member-copy-uri-${member.id}`}
+                            onClick={() =>
+                              copyText(copyKey, computeMemberShareUri(member))
+                            }
                           >
-                            {t.members.edit}
+                            {copiedKey === copyKey
+                              ? t.members.shareLinkCopied
+                              : t.members.copyShareLink}
                           </Button>
+                        ) : (
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            style={{ color: "var(--dsw-alias-state-error-primary)" }}
-                            data-testid={`member-delete-${member.id}`}
+                            data-testid={`member-reset-copy-${member.id}`}
                             disabled={busy}
                             onClick={() =>
                               void runAction(() =>
-                                api.deleteSharedMember(member.id),
+                                api.updateSharedMember({
+                                  userId: member.id,
+                                  rotateSecret: true,
+                                }),
                               )
                             }
                           >
-                            {t.members.delete}
+                            {t.members.resetAndGenerate}
                           </Button>
-                          <span data-testid={`member-toggle-${member.id}`}>
-                            <Switch
-                              checked={!member.banned}
-                              disabled={busy}
-                              label={member.deviceName ?? member.username}
-                              onChange={(next) =>
-                                void runAction(() =>
-                                  api.updateSharedMember({
-                                    userId: member.id,
-                                    enabled: next,
-                                  }),
-                                )
-                              }
-                            />
-                          </span>
-                        </div>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          data-testid={`member-edit-${member.id}`}
+                          disabled={busy}
+                          onClick={() => {
+                            setEditor({ kind: "member", member });
+                          }}
+                        >
+                          {t.members.edit}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          style={{ color: "var(--dsw-alias-state-error-primary)" }}
+                          data-testid={`member-delete-${member.id}`}
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() =>
+                              api.deleteSharedMember(member.id),
+                            )
+                          }
+                        >
+                          {t.members.delete}
+                        </Button>
+                        <span data-testid={`member-toggle-${member.id}`}>
+                          <Switch
+                            checked={!member.banned}
+                            disabled={busy}
+                            label={member.deviceName ?? member.username}
+                            onChange={(next) =>
+                              void runAction(() =>
+                                api.updateSharedMember({
+                                  userId: member.id,
+                                  enabled: next,
+                                }),
+                              )
+                            }
+                          />
+                        </span>
                       </div>
-
-                      {localServer.agents.length > 0 && (
-                        <div className="ar-agent-tags">
-                          {allowedAgents.length > 0 ? (
-                            allowedAgents.map((agent) => (
-                              <Tag key={agent.id} tone="neutral">
-                                {agent.name}
-                              </Tag>
-                            ))
-                          ) : (
-                            <span style={styles.muted}>
-                              {t.members.noAllowedAgents}
-                            </span>
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 })}
               </div>
             )}
-          </details>
+          </SettingsGroup>
         )}
-      </details>
-
-      <details className="ar-settings-group" open data-testid="remote-servers-section">
+      </SettingsGroup>
+      </SettingsPanel>
+      <SettingsPanel tab="remote">
+      <SettingsGroup open data-testid="remote-servers-section">
         <GroupSummary title={t.remote.title}>
           <Button
             type="button"
@@ -2388,7 +2570,7 @@ export function AgentRemoteSettingsPage({
           </Button>
         </GroupSummary>
 
-        <div className="ar-settings-list">
+        <div className="ar-settings-list ar-access-list">
           {editor?.kind === "remote" && !editor.card && remoteEditor}
           {settings.remoteServers.length === 0 && editor?.kind !== "remote" && (
             <div style={styles.flatRow} data-testid="remote-servers-empty">
@@ -2404,74 +2586,80 @@ export function AgentRemoteSettingsPage({
                 key={card.id}
                 aria-busy={Boolean(pending)}
                 data-testid={`remote-card-${card.id}`}
-                style={styles.flatRow}
+                className="ar-access-row"
               >
-                <div style={styles.rowBetween}>
-                  <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
+                <div className="ar-access-name">
+                  <StateDot state={pending ? "ongoing" : getRemoteCardDot(card)} />
+                  <div style={styles.row}>
                     <strong style={styles.rowTitle}>
                       {card.transport === "dsh-remote-p2p" && card.name === card.dshRemoteDeviceId
                         ? card.name.slice(0, 8) + "…"
                         : card.name}
                     </strong>
                     {card.transport !== "dsh-remote-p2p" && (
-                      <span style={styles.monoAddress}>{card.username}@{card.host}</span>
+                      <span className="ar-access-address" style={styles.monoAddress}>{card.username}@{card.host}</span>
                     )}
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                      <span className="ar-transport-tag">
-                        <Tag tone="info">{card.transport === "dsh-remote-p2p" ? t.remote.modal.transportP2p : "SSH"}</Tag>
-                      </span>
-                      <StateDot state={pending ? "ongoing" : getRemoteCardDot(card)} />
-                    </span>
                   </div>
-
-                  <div style={{ ...styles.row, marginInlineStart: "auto" }}>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid={`remote-probe-${card.id}`}
+                  {card.agents.length > 0 && (
+                    <div className="ar-agent-tags ar-access-agents">
+                      {card.agents.map((agent) => (
+                        <Tag key={agent.id} tone="neutral">{agent.name}</Tag>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <span className="ar-transport-tag">
+                  <Tag tone={card.transport === "dsh-remote-p2p" ? "info" : "neutral"}>
+                    {card.transport === "dsh-remote-p2p" ? t.remote.modal.transportP2p : t.remote.modal.transportDirect}
+                  </Tag>
+                </span>
+                <div className="ar-access-actions">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid={`remote-probe-${card.id}`}
+                    disabled={Boolean(pending)}
+                    onClick={() => void runRowAction(key, "probe", () => api.probeRemoteServer(card.id))}
+                  >
+                    {pending === "probe" ? t.remote.probing : t.remote.probe}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid={`remote-edit-${card.id}`}
+                    aria-expanded={editing}
+                    disabled={Boolean(pending)}
+                    onClick={() => {
+                      setEditor(editing ? null : { kind: "remote", card });
+                    }}
+                  >
+                    {t.remote.edit}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    style={{ color: "var(--dsw-alias-state-error-primary)" }}
+                    data-testid={`remote-delete-${card.id}`}
+                    disabled={Boolean(pending)}
+                    onClick={() =>
+                      void runRowAction(key, "delete", () => api.deleteRemoteServer(card.id))
+                    }
+                  >
+                    {t.remote.delete}
+                  </Button>
+                  <span data-testid={`remote-toggle-${card.id}`}>
+                    <Switch
+                      checked={card.enabled}
                       disabled={Boolean(pending)}
-                      onClick={() => void runRowAction(key, "probe", () => api.probeRemoteServer(card.id))}
-                    >
-                      {pending === "probe" ? t.remote.probing : t.remote.probe}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid={`remote-edit-${card.id}`}
-                      aria-expanded={editing}
-                      disabled={Boolean(pending)}
-                      onClick={() => {
-                        setEditor(editing ? null : { kind: "remote", card });
-                      }}
-                    >
-                      {t.remote.edit}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      style={{ color: "var(--dsw-alias-state-error-primary)" }}
-                      data-testid={`remote-delete-${card.id}`}
-                      disabled={Boolean(pending)}
-                      onClick={() =>
-                        void runRowAction(key, "delete", () => api.deleteRemoteServer(card.id))
+                      label={`${card.name} enabled`}
+                      onChange={(next) =>
+                        void runRowAction(key, "toggle", () => api.toggleRemoteServer(card.id, next))
                       }
-                    >
-                      {t.remote.delete}
-                    </Button>
-                    <span data-testid={`remote-toggle-${card.id}`}>
-                      <Switch
-                        checked={card.enabled}
-                        disabled={Boolean(pending)}
-                        label={`${card.name} enabled`}
-                        onChange={(next) =>
-                          void runRowAction(key, "toggle", () => api.toggleRemoteServer(card.id, next))
-                        }
-                      />
-                    </span>
-                  </div>
+                    />
+                  </span>
                 </div>
 
                 {card.transport === "dsh-remote-p2p" &&
@@ -2480,14 +2668,6 @@ export function AgentRemoteSettingsPage({
                     {card.dshRemoteWebPort !== undefined ? t.remote.modal.migrate :
                       !snapshot.dshRemoteClient.available ? t.remote.modal.dshClientUnavailable :
                       t.remote.modal.streamAuth}
-                  </div>
-                )}
-
-                {card.agents.length > 0 && (
-                  <div className="ar-agent-tags">
-                    {card.agents.map((a) => (
-                      <Tag key={a.id} tone="neutral">{a.name}</Tag>
-                    ))}
                   </div>
                 )}
 
@@ -2533,9 +2713,10 @@ export function AgentRemoteSettingsPage({
             );
           })}
         </div>
-      </details>
-
-      <details className="ar-settings-group" data-testid="local-features-section">
+      </SettingsGroup>
+      </SettingsPanel>
+      <SettingsPanel tab="general">
+      <SettingsGroup data-testid="local-features-section">
         <GroupSummary title={t.local.featuresTitle} />
         <div className="ar-settings-list ar-settings-features">
           <section data-testid="local-expose-runtime-section" aria-busy={Boolean(pendingRows.runtime)}>
@@ -2624,9 +2805,9 @@ export function AgentRemoteSettingsPage({
             </span>
           </section>
         </div>
-      </details>
+      </SettingsGroup>
 
-      <details className="ar-settings-group" data-testid="components-section">
+      <SettingsGroup data-testid="components-section">
         <GroupSummary title={t.components.title} />
         <div className="ar-settings-list">
           <section style={styles.flatRow} data-testid="optional-acp-adapter">
@@ -2706,7 +2887,11 @@ export function AgentRemoteSettingsPage({
             {binary.error && <div style={styles.errorText}>{binary.error}</div>}
           </section>
         </div>
-      </details>
+      </SettingsGroup>
+      </SettingsPanel>
+      </div>
+      </TabbedLayout.Provider>
+      </div>
     </div>
   );
 }
