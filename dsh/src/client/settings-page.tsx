@@ -5,13 +5,10 @@ import {
   IconCopyOutlineRegular,
   IconLinkOutlineRegular,
   Input,
-  Modal,
   SegmentedControl,
-  SegmentedTabs,
   StateDot,
   Switch,
   Tag,
-  type SegmentedTab,
   type StateDotState,
 } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import {
@@ -50,8 +47,6 @@ export interface AgentRemoteSettingsPageProps {
   api: AgentRemoteRpcApi;
   locale?: string;
 }
-
-type SettingsTab = "sharing" | "remote" | "general";
 
 const CUSTOM_IP_VALUE = "__custom__";
 
@@ -119,30 +114,23 @@ const styles = {
     fontSize: "13px",
     lineHeight: 1.5,
   },
-  tabBarWrap: {
-    width: "fit-content",
-    minWidth: "280px",
-    maxWidth: "100%",
-    marginBottom: "16px",
-  },
-  tabPanel: {
+  section: {
     display: "flex",
     flexDirection: "column" as const,
-    minWidth: 0,
-  },
-  subSection: {
-    marginTop: "24px",
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: "8px",
-    minWidth: 0,
+    gap: "10px",
   },
   flatRow: {
     padding: "12px 0",
     display: "flex",
     flexDirection: "column" as const,
     gap: "8px",
-    minWidth: 0,
+  },
+  flatSubSection: {
+    borderTop: "0.5px solid var(--dsw-alias-border-l2)",
+    paddingTop: "12px",
+    display: "flex",
+    flexDirection: "column" as const,
+    gap: "10px",
   },
   flatDividerRow: {
     borderTop: "0.5px solid var(--dsw-alias-border-l2)",
@@ -153,25 +141,9 @@ const styles = {
     gap: "12px",
     flexWrap: "wrap" as const,
   },
-  helperBar: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    flexWrap: "wrap" as const,
-    padding: "8px 0",
-    borderTop: "0.5px solid var(--dsw-alias-border-l2)",
-  },
-  rowTitle: {
-    fontSize: "13px",
-    fontWeight: 500,
-    lineHeight: 1.45,
-  },
+  rowTitle: { fontSize: "12px", fontWeight: 500, lineHeight: 1.45 },
   itemTitle: {
-    margin: 0,
-    fontSize: "13px",
-    fontWeight: 500,
-    lineHeight: 1.45,
+    margin: 0, fontSize: "13px", fontWeight: 500, lineHeight: 1.45,
   },
   title: {
     margin: 0,
@@ -183,6 +155,10 @@ const styles = {
   muted: {
     fontSize: "12px",
     color: "var(--dsw-alias-label-secondary)",
+  },
+  tertiary: {
+    fontSize: "12px",
+    color: "var(--dsw-alias-label-tertiary)",
   },
   row: {
     display: "flex",
@@ -197,26 +173,21 @@ const styles = {
     gap: "12px",
     flexWrap: "wrap" as const,
   },
+  grid2: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))",
+    gap: "10px",
+  },
   field: {
     display: "flex",
     flexDirection: "column" as const,
     gap: "4px",
-    minWidth: 0,
   },
   label: {
     fontSize: "12px",
     fontWeight: 500,
     color: "var(--dsw-alias-label-secondary)",
     overflowWrap: "anywhere" as const,
-  },
-  code: {
-    fontFamily: "var(--ds-font-family-code, ui-monospace, monospace)",
-    fontSize: "12px",
-    background: "var(--dsw-alias-bg-module-platform)",
-    color: "var(--dsw-alias-label-primary)",
-    padding: "4px 8px",
-    borderRadius: "6px",
-    wordBreak: "break-all" as const,
   },
   monoAddress: {
     fontFamily: "var(--ds-font-family-code, ui-monospace, monospace)",
@@ -246,7 +217,6 @@ const styles = {
     display: "flex",
     flexDirection: "column" as const,
     gap: "8px",
-    marginBottom: "12px",
   },
   errorText: {
     color: "var(--dsw-alias-state-error-primary)",
@@ -256,7 +226,6 @@ const styles = {
     display: "flex",
     flexDirection: "column" as const,
     gap: "12px",
-    minWidth: 0,
   },
 };
 
@@ -300,26 +269,90 @@ function getRemoteCardDot(card: RemoteServerCard): StateDotState {
   return "idle";
 }
 
-function ShareInvite({ api, t, enabled, children }: {
-  api: AgentRemoteRpcApi;
-  t: LocaleBundle;
-  enabled: boolean;
-  children: React.ReactNode;
+function GroupSummary({ title, children, nested = false }: {
+  title: string;
+  children?: React.ReactNode;
+  nested?: boolean;
 }) {
-  const [expanded, setExpanded] = React.useState(false);
-  const labels = t.remote.modal;
-  const [invite, setInvite] = React.useState<Awaited<ReturnType<typeof api.createAgentShareInvite>>>();
+  const Heading = nested ? "h3" : "h2";
+  return (
+    <summary>
+      <Heading style={{ ...styles.title, flex: 1 }}>{title}</Heading>
+      {children && (
+        <span onClick={(event) => {
+          event.preventDefault();
+          const group = event.currentTarget.closest("details");
+          if (group) group.open = true;
+        }}>
+          {children}
+        </span>
+      )}
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16">
+        <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </summary>
+  );
+}
+
+function InlineEditor({ title, hideTitle, actions, children, footer, onClose }: {
+  hideTitle?: boolean;
+  title: string;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+  footer: React.ReactNode;
+  onClose: () => void;
+}) {
+  const panel = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    const trigger = document.activeElement;
+    panel.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView?.({ block: "nearest" });
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected && document.activeElement === document.body) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+  React.useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented &&
+          (event.target === window || panel.current?.contains(event.target as Node))) {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", close, true);
+    return () => window.removeEventListener("keydown", close, true);
+  }, [onClose]);
+  return (
+    <section ref={panel} tabIndex={-1} aria-label={title} className="ar-inline-editor">
+      {(!hideTitle || actions) && (
+        <div style={styles.rowBetween}>
+          {!hideTitle && <h3 style={styles.itemTitle}>{title}</h3>}
+          {actions}
+        </div>
+      )}
+      {children}
+      {footer}
+    </section>
+  );
+}
+
+function useShareInvite(api?: AgentRemoteRpcApi) {
+  const [invite, setInvite] = React.useState<Awaited<ReturnType<AgentRemoteRpcApi["createAgentShareInvite"]>>>();
   const [pending, setPending] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
 
   React.useEffect(() => {
     if (!invite) return;
-    const timer = setTimeout(() => { setInvite(undefined); setExpanded(false); }, Math.max(0, invite.expiresAt - Date.now()));
+    const timer = setTimeout(() => setInvite(undefined), Math.max(0, invite.expiresAt - Date.now()));
     return () => clearTimeout(timer);
   }, [invite]);
 
   const create = async () => {
+    if (!api || pending) return;
     setPending(true);
     setFailed(false);
     setCopied(false);
@@ -332,44 +365,10 @@ function ShareInvite({ api, t, enabled, children }: {
     }
   };
 
-  return (
-    <>
-      <div style={styles.row}>
-        {children}
-        {enabled && (
-          <button type="button" className="ar-sharing-link" style={styles.link} data-testid="create-invite"
-            aria-expanded={expanded} aria-controls="ar-share-invite"
-            onClick={() => {
-              setExpanded(!expanded);
-              if (!expanded && !pending && !invite) void create();
-            }}>{labels.inviteFriend}</button>
-        )}
-      </div>
-      {enabled && expanded && (
-        <div id="ar-share-invite" style={styles.field}>
-          {pending && <span role="status" style={styles.muted}>{labels.creatingInvite}</span>}
-          {failed && <span role="alert" style={styles.errorText}>{labels.createFailed}</span>}
-          {invite && (
-            <>
-              <div style={styles.row}>
-                <div style={{ flex: "1 1 160px", minWidth: 0 }}>
-                  <Input style={{ width: "100%" }} aria-label={labels.inviteCode} readOnly value={invite.code} onFocus={e => e.target.select()} />
-                </div>
-                <Button type="button" size="sm" variant="outline" data-testid="copy-invite"
-                  onClick={() => void copyToClipboard(invite.code).then(setCopied)}>
-                  {copied ? t.banner.copied : labels.copyCode}
-                </Button>
-              </div>
-              <span style={styles.muted}>{labels.expires} {new Date(invite.expiresAt).toLocaleTimeString()} · {labels.inviteHelp}</span>
-            </>
-          )}
-        </div>
-      )}
-    </>
-  );
+  return { invite, pending, failed, copied, setCopied, create };
 }
 
-function RemoteServerModal({
+function RemoteServerEditor({
   initial,
   t,
   busy,
@@ -398,9 +397,7 @@ function RemoteServerModal({
   const [dshRemoteDeviceId, setDshRemoteDeviceId] = React.useState(
     initial?.dshRemoteDeviceId ?? "",
   );
-  const [legacy, setLegacy] = React.useState(
-    initial?.dshRemoteWebPort !== undefined,
-  );
+  const [legacy, setLegacy] = React.useState(initial?.dshRemoteWebPort !== undefined);
   const [devices, setDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
   const [enteringInvite, setEnteringInvite] = React.useState(false);
   const [inviteCode, setInviteCode] = React.useState("");
@@ -411,23 +408,18 @@ function RemoteServerModal({
     initial?.authMode === "identity" ? "identity" : "password",
   );
   const [password, setPassword] = React.useState("");
-  const [identityPath, setIdentityPath] = React.useState(
-    initial?.identityPath ?? "",
-  );
-  const [fingerprint, setFingerprint] = React.useState(
-    initial?.fingerprint ?? "",
-  );
+  const [identityPath, setIdentityPath] = React.useState(initial?.identityPath ?? "");
+  const [fingerprint, setFingerprint] = React.useState(initial?.fingerprint ?? "");
   const [pasteNotice, setPasteNotice] = React.useState<string | null>(null);
   const [p2pPasteValue, setP2pPasteValue] = React.useState("");
+  const clipboardRequest = React.useRef(0);
   const [error, setError] = React.useState<string | null>(null);
   const hostInputRef = React.useRef<HTMLInputElement | null>(null);
   const clipboardReadable = canReadClipboard();
 
   const editingRemote = initial?.transport === "dsh-remote-p2p";
   const showTransportToggle =
-    dshRemoteInstalled ||
-    dshRemoteClientAvailable ||
-    transport === "dsh-remote-p2p";
+    dshRemoteInstalled || dshRemoteClientAvailable || transport === "dsh-remote-p2p";
 
   const applyShareUri = React.useCallback(
     (raw: string): boolean => {
@@ -440,7 +432,7 @@ function RemoteServerModal({
       setTransport(parsed.transport);
       if (parsed.transport === "dsh-remote-p2p") {
         setDshRemoteDeviceId(parsed.dshRemoteDeviceId ?? "");
-        setLegacy(Boolean(parsed.legacyP2p));
+        setLegacy(!!parsed.legacyP2p);
         setHost(parsed.host);
       } else {
         setHost(parsed.host);
@@ -458,11 +450,7 @@ function RemoteServerModal({
       setError(null);
       return true;
     },
-    [
-      editingRemote,
-      t.remote.modal.pasteApplied,
-      t.remote.modal.remoteLinkRequired,
-    ],
+    [editingRemote, t.remote.modal.pasteApplied, t.remote.modal.remoteLinkRequired],
   );
 
   const handlePasteShareLink = async () => {
@@ -490,9 +478,7 @@ function RemoteServerModal({
         const hostEl =
           hostInputRef.current ??
           (typeof document !== "undefined"
-            ? (document.getElementById(
-                "ar-remote-host",
-              ) as HTMLInputElement | null)
+            ? (document.getElementById("ar-remote-host") as HTMLInputElement | null)
             : null);
         hostEl?.focus?.();
         setError(t.remote.modal.pastePermissionDenied);
@@ -536,7 +522,6 @@ function RemoteServerModal({
       setInviteCode("");
       setEnteringInvite(false);
       setDshRemoteDeviceId(hostDeviceId);
-      setP2pPasteValue("");
       setFingerprint("");
       setLegacy(false);
       setPasteNotice(t.remote.modal.accepted);
@@ -556,10 +541,20 @@ function RemoteServerModal({
 
   const canInvite = !initial && !!onAcceptInvite && dshRemoteClientAvailable;
   const inviteMode = canInvite && enteringInvite && transport === "dsh-remote-p2p";
-  const switchInviteMode = () => {
+  const switchInviteMode = async () => {
     setEnteringInvite(!enteringInvite);
     setError(null);
     setPasteNotice(null);
+    const request = ++clipboardRequest.current;
+    if (enteringInvite || !clipboardReadable) return;
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (request === clipboardRequest.current && text && text.length <= 1024) {
+        setInviteCode(text);
+      }
+    } catch {
+      // Manual entry remains available when clipboard access is denied.
+    }
   };
 
   const submitForm = async () => {
@@ -618,7 +613,7 @@ function RemoteServerModal({
           {t.remote.modal.useInvite}
         </Button>
       )}
-      {clipboardReadable && (
+      {editingRemote && clipboardReadable && (
         <Button
           type="button"
           variant="ghost"
@@ -646,7 +641,7 @@ function RemoteServerModal({
   );
 
   const nameField = (
-    <div style={styles.field}>
+    <div className="ar-connection-field">
       <label style={styles.label} htmlFor="ar-remote-name">
         {t.remote.modal.alias}
       </label>
@@ -660,11 +655,10 @@ function RemoteServerModal({
   );
 
   return (
-    <Modal
-      open
+    <InlineEditor
       onClose={onClose}
+      actions={editingRemote ? deviceActions : undefined}
       title={initial ? t.remote.modal.editTitle : t.remote.modal.addTitle}
-      closeLabel={t.remote.modal.close}
       footer={
         <div style={{ ...styles.row, justifyContent: "flex-end" }}>
           <Button
@@ -692,7 +686,6 @@ function RemoteServerModal({
       }
     >
       <form
-        className="ar-modal-form"
         style={styles.modalForm}
         data-testid="remote-server-modal"
         onSubmit={handleSubmit}
@@ -707,7 +700,11 @@ function RemoteServerModal({
                 { value: "direct", label: t.remote.modal.transportDirect },
                 { value: "dsh-remote-p2p", label: t.remote.modal.transportP2p },
               ]}
-              onChange={(next) => { if (!accepting) setTransport(next); }}
+              onChange={(next) => {
+                if (accepting) return;
+                clipboardRequest.current++;
+                setTransport(next);
+              }}
             />
           </div>
         )}
@@ -720,20 +717,15 @@ function RemoteServerModal({
 
         {!editingRemote && !inviteMode && fingerprint && (
           <div style={styles.row} data-testid="remote-preset-fingerprint">
-            <span style={styles.label}>
-              {t.remote.modal.fingerprintPreset}:
-            </span>
+            <span style={styles.label}>{t.remote.modal.fingerprintPreset}:</span>
             <Tag tone="outline">{fingerprint}</Tag>
           </div>
         )}
 
         {transport === "dsh-remote-p2p" ? (
-          <>
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
             {!dshRemoteClientAvailable && (
-              <div
-                style={styles.muted}
-                data-testid="dsh-remote-client-unavailable"
-              >
+              <div style={styles.muted} data-testid="dsh-remote-client-unavailable">
                 {t.remote.modal.dshClientUnavailable}
               </div>
             )}
@@ -748,7 +740,10 @@ function RemoteServerModal({
                 <Input id="ar-friend-code" data-testid="invite-code" autoFocus
                   placeholder={t.remote.modal.friendCodePlaceholder} autoComplete="off" spellCheck={false}
                   value={inviteCode} disabled={accepting} maxLength={1024}
-                  onChange={e => setInviteCode(e.target.value)}
+                  onChange={e => {
+                    clipboardRequest.current++;
+                    setInviteCode(e.target.value);
+                  }}
                   onKeyDown={e => {
                     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                       e.preventDefault();
@@ -758,7 +753,7 @@ function RemoteServerModal({
               </div>
             ) : (
               <>
-                {!clipboardReadable && (
+                {editingRemote && !clipboardReadable && (
                   <div style={styles.field}>
                     <Input
                       data-testid="remote-p2p-paste-input"
@@ -784,50 +779,52 @@ function RemoteServerModal({
                   </div>
                 )}
 
-                <div style={styles.field}>
-                  <div style={styles.rowBetween}>
-                    <label style={styles.label} htmlFor="ar-remote-dsh-device">
-                      {editingRemote ? t.remote.modal.deviceHost : t.remote.modal.dshDevice}
-                    </label>
-                    {deviceActions}
+                <div className="ar-host-alias">
+                  <div className="ar-connection-field">
+                    <div style={styles.rowBetween}>
+                      <label style={styles.label} htmlFor="ar-remote-dsh-device">
+                        {editingRemote ? t.remote.modal.deviceHost : t.remote.modal.dshDevice}
+                      </label>
+                      {!editingRemote && deviceActions}
+                    </div>
+                    <select
+                      id="ar-remote-dsh-device"
+                      data-testid="remote-select-dsh-device"
+                      className="ar-settings-select"
+                      aria-describedby="ar-remote-device-help"
+                      disabled={!dshRemoteClientAvailable || accepting}
+                      required
+                      value={dshRemoteDeviceId}
+                      onChange={(e) => {
+                        setDshRemoteDeviceId(e.target.value);
+                      }}
+                    >
+                      <option value="">
+                        {devices.length === 0
+                          ? t.remote.modal.noDevices
+                          : t.remote.modal.dshDevicePlaceholder}
+                      </option>
+                      {dshRemoteDeviceId &&
+                        !devices.some((d) => d.id === dshRemoteDeviceId) && (
+                          <option value={dshRemoteDeviceId}>{dshRemoteDeviceId}</option>
+                        )}
+                      {[false, true].map(shared => {
+                        const group = devices.filter(d => (d.authorization === "agent-share") === shared);
+                        const label = shared ? t.remote.modal.sharedDevices : t.remote.modal.ownDevices;
+                        return group.length > 0 && (
+                          <optgroup key={label} label={label}>
+                            {group.map(dev => (
+                              <option key={dev.id} value={dev.id}>
+                                {dev.name} ({dev.online ? t.remote.modal.deviceOnline : t.remote.modal.deviceOffline})
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                    </select>
                   </div>
-                  <select
-                    id="ar-remote-dsh-device"
-                    data-testid="remote-select-dsh-device"
-                    className="ar-settings-select"
-                    aria-describedby="ar-remote-device-help"
-                    disabled={!dshRemoteClientAvailable || accepting}
-                    required
-                    value={dshRemoteDeviceId}
-                    onChange={(e) => {
-                      setDshRemoteDeviceId(e.target.value);
-                    }}
-                  >
-                    <option value="">
-                      {devices.length === 0
-                        ? t.remote.modal.noDevices
-                        : t.remote.modal.dshDevicePlaceholder}
-                    </option>
-                    {dshRemoteDeviceId &&
-                      !devices.some((d) => d.id === dshRemoteDeviceId) && (
-                        <option value={dshRemoteDeviceId}>{dshRemoteDeviceId}</option>
-                      )}
-                    {[false, true].map(shared => {
-                      const group = devices.filter(d => (d.authorization === "agent-share") === shared);
-                      const label = shared ? t.remote.modal.sharedDevices : t.remote.modal.ownDevices;
-                      return group.length > 0 && (
-                        <optgroup key={label} label={label}>
-                          {group.map(dev => (
-                            <option key={dev.id} value={dev.id}>
-                              {dev.name} ({dev.online ? t.remote.modal.deviceOnline : t.remote.modal.deviceOffline})
-                            </option>
-                          ))}
-                        </optgroup>
-                      );
-                    })}
-                  </select>
+                  {nameField}
                 </div>
-                {nameField}
                 {!editingRemote && selectedDevice && (
                   <span style={styles.monoAddress} data-testid="remote-device-id">
                     {selectedDevice.id}
@@ -838,10 +835,10 @@ function RemoteServerModal({
                 </div>
               </>
             )}
-          </>
+          </div>
         ) : (
-          <>
-            <div style={styles.field}>
+          <div className="ar-host-alias">
+            <div className="ar-connection-field">
               <div style={styles.rowBetween}>
                 <label style={styles.label} htmlFor="ar-remote-host">
                   {t.remote.modal.host}
@@ -883,8 +880,7 @@ function RemoteServerModal({
             </div>
 
             {nameField}
-
-            <div style={styles.field}>
+            <div className="ar-connection-field">
               <label style={styles.label} htmlFor="ar-remote-user">
                 {t.remote.modal.username}
               </label>
@@ -897,9 +893,8 @@ function RemoteServerModal({
                 placeholder="alice"
               />
             </div>
-
             {authMode === "password" ? (
-              <div style={styles.field}>
+              <div className="ar-connection-field">
                 <div style={styles.rowBetween}>
                   <label style={styles.label} htmlFor="ar-remote-password">
                     {t.remote.modal.password}
@@ -924,7 +919,7 @@ function RemoteServerModal({
                 />
               </div>
             ) : (
-              <div style={styles.field}>
+              <div className="ar-connection-field">
                 <div style={styles.rowBetween}>
                   <label style={styles.label} htmlFor="ar-remote-identity">
                     {t.remote.modal.identityPath}
@@ -948,47 +943,38 @@ function RemoteServerModal({
                 />
               </div>
             )}
-          </>
+          </div>
         )}
 
         {editingRemote && (dshRemoteDeviceId || fingerprint) && (
-          <div
-            style={{
-              ...styles.field,
-              borderTop: "0.5px solid var(--dsw-alias-border-l2)",
-              paddingTop: "10px",
-              gap: "6px",
-            }}
-            data-testid="remote-connection-details"
-          >
-            <span style={styles.label}>{t.remote.modal.connectionDetails}</span>
-            {dshRemoteDeviceId && (
-              <div style={styles.row}>
-                <span style={styles.muted}>{t.remote.modal.deviceIdLabel}:</span>
-                <span style={styles.monoAddress} data-testid="remote-device-id">
-                  {dshRemoteDeviceId}
-                </span>
-              </div>
-            )}
-            {fingerprint && (
-              <div style={styles.row}>
-                <span style={styles.muted}>
-                  {t.remote.modal.fingerprintPreset}:
-                </span>
-                <span
-                  style={styles.monoAddress}
-                  data-testid="remote-preset-fingerprint"
-                >
-                  {fingerprint}
-                </span>
-              </div>
-            )}
-          </div>
+          <details style={{ ...styles.muted, overflowWrap: "anywhere" }}>
+            <summary style={{ ...styles.label, cursor: "pointer" }}>
+              {t.remote.modal.connectionDetails}
+            </summary>
+            <dl style={{ ...styles.field, margin: "8px 0 0" }}>
+              {dshRemoteDeviceId && (
+                <>
+                  <dt>{t.remote.modal.deviceIdLabel}</dt>
+                  <dd style={{ ...styles.monoAddress, margin: 0 }} data-testid="remote-device-id">
+                    {dshRemoteDeviceId}
+                  </dd>
+                </>
+              )}
+              {fingerprint && (
+                <>
+                  <dt>{t.remote.modal.fingerprintPreset}</dt>
+                  <dd style={{ ...styles.monoAddress, margin: 0 }} data-testid="remote-preset-fingerprint">
+                    {fingerprint}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </details>
         )}
 
         {error && <div style={styles.errorBanner}>{error}</div>}
       </form>
-    </Modal>
+    </InlineEditor>
   );
 }
 
@@ -1043,9 +1029,7 @@ function formatInterfaceLabel(
         ? `Tailscale · ${iface.address} (${iface.dnsName})`
         : `Tailscale · ${iface.address}`;
     case "lan": {
-      const lanCount = allInterfaces.filter(
-        (item) => item.kind === "lan",
-      ).length;
+      const lanCount = allInterfaces.filter((item) => item.kind === "lan").length;
       return lanCount > 1 && iface.interfaceName
         ? `${t.local.interfaceLanPrefix} · ${iface.address} (${iface.interfaceName})`
         : `${t.local.interfaceLanPrefix} · ${iface.address}`;
@@ -1089,7 +1073,7 @@ function resolveShareTarget(
   );
 }
 
-function LocalServerModal({
+function LocalServerEditor({
   mode,
   snapshot,
   t,
@@ -1106,9 +1090,7 @@ function LocalServerModal({
   busy: boolean;
   shareTarget: string;
   onShareTargetChange: (next: string) => void;
-  onSuggestPorts: (
-    input: SuggestLocalPortsInput,
-  ) => Promise<SuggestedLocalPorts>;
+  onSuggestPorts: (input: SuggestLocalPortsInput) => Promise<SuggestedLocalPorts>;
   onClose: () => void;
   onSave: (patch: Partial<LocalServerConfig>) => Promise<boolean>;
 }) {
@@ -1186,7 +1168,7 @@ function LocalServerModal({
     if (mode === "first-enable" || !localCfg.configured) {
       void runSuggestPorts(initialBaseIp, localCfg.sshPort, localCfg.webPort);
     }
-    // Only auto-scan when opening the modal
+    // Only auto-scan when opening the editor
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1196,14 +1178,9 @@ function LocalServerModal({
       : baseIpDraft;
 
   const shareHostCandidates = networkInterfaces.filter((i) =>
-    localCfg.baseIp === "0.0.0.0"
-      ? i.kind !== "any"
-      : i.address === localCfg.baseIp,
-  );
+    localCfg.baseIp === "0.0.0.0" ? i.kind !== "any" : i.address === localCfg.baseIp);
   const effectiveShareTarget = resolveShareTarget(
-    networkInterfaces,
-    shareTarget,
-    localCfg.baseIp,
+    networkInterfaces, shareTarget, localCfg.baseIp,
   );
 
   const parsedSshPort = parseStrictPort(sshPortDraft);
@@ -1239,13 +1216,14 @@ function LocalServerModal({
   };
 
   return (
-    <Modal
-      open
+    <InlineEditor
+      hideTitle={mode === "edit"}
       onClose={onClose}
       title={
-        mode === "first-enable" ? t.local.enableModalTitle : t.local.modalTitle
+        mode === "first-enable"
+          ? t.local.enableModalTitle
+          : t.local.modalTitle
       }
-      closeLabel={t.remote.modal.close}
       footer={
         <div style={{ ...styles.row, justifyContent: "flex-end" }}>
           <Button
@@ -1273,7 +1251,6 @@ function LocalServerModal({
       }
     >
       <form
-        className="ar-modal-form"
         style={styles.modalForm}
         data-testid="local-server-modal"
         data-mode={mode}
@@ -1347,41 +1324,41 @@ function LocalServerModal({
             />
           )}
         </div>
-
-        <div style={styles.field}>
-          <label style={styles.label} htmlFor="ar-local-ssh-port">
-            {t.local.sshPort}
-          </label>
-          <Input
-            id="ar-local-ssh-port"
-            data-testid="local-ssh-port-input"
-            type="number"
-            min={1024}
-            max={65535}
-            value={sshPortDraft}
-            onChange={(e) => {
-              setAutoPortHint(null);
-              setSshPortDraft(e.target.value);
-            }}
-          />
-        </div>
-
-        <div style={styles.field}>
-          <label style={styles.label} htmlFor="ar-local-web-port">
-            {t.local.webPort}
-          </label>
-          <Input
-            id="ar-local-web-port"
-            data-testid="local-web-port-input"
-            type="number"
-            min={1024}
-            max={65535}
-            value={webPortDraft}
-            onChange={(e) => {
-              setAutoPortHint(null);
-              setWebPortDraft(e.target.value);
-            }}
-          />
+        <div style={styles.grid2}>
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="ar-local-ssh-port">
+              {t.local.sshPort}
+            </label>
+            <Input
+              id="ar-local-ssh-port"
+              data-testid="local-ssh-port-input"
+              type="number"
+              min={1024}
+              max={65535}
+              value={sshPortDraft}
+              onChange={(e) => {
+                setAutoPortHint(null);
+                setSshPortDraft(e.target.value);
+              }}
+            />
+          </div>
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="ar-local-web-port">
+              {t.local.webPort}
+            </label>
+            <Input
+              id="ar-local-web-port"
+              data-testid="local-web-port-input"
+              type="number"
+              min={1024}
+              max={65535}
+              value={webPortDraft}
+              onChange={(e) => {
+                setAutoPortHint(null);
+                setWebPortDraft(e.target.value);
+              }}
+            />
+          </div>
         </div>
 
         {validationError ? (
@@ -1396,11 +1373,10 @@ function LocalServerModal({
             {autoPortHint}
           </span>
         ) : null}
-
         {localCfg.enabled &&
           localServer.status === "running" &&
           localCfg.baseIp === "0.0.0.0" && (
-            <div style={styles.field}>
+            <div style={styles.flatDividerRow}>
               <label style={styles.label} htmlFor="ar-local-share-target">
                 {t.local.shareTarget}
               </label>
@@ -1421,11 +1397,12 @@ function LocalServerModal({
             </div>
           )}
       </form>
-    </Modal>
+    </InlineEditor>
   );
 }
 
-function SharedMemberModal({
+function SharedMemberEditor({
+  inviteApi,
   initial,
   localAgents,
   t,
@@ -1434,6 +1411,7 @@ function SharedMemberModal({
   onCreate,
   onUpdate,
 }: {
+  inviteApi?: AgentRemoteRpcApi;
   initial: SharedMemberInfo | null;
   localAgents: ProbedAgentInfo[];
   t: LocaleBundle;
@@ -1442,6 +1420,10 @@ function SharedMemberModal({
   onCreate: (input: CreateSharedMemberInput) => Promise<boolean>;
   onUpdate: (input: UpdateSharedMemberInput) => Promise<boolean>;
 }) {
+  const [transport, setTransport] = React.useState<"direct" | "dsh-remote-p2p">("direct");
+  const inviting = !initial && !!inviteApi && transport === "dsh-remote-p2p";
+  const invitation = useShareInvite(inviteApi);
+  const labels = t.remote.modal;
   const [username, setUsername] = React.useState(initial?.username ?? "");
   const [disabledAgents, setDisabledAgents] = React.useState<Set<string>>(
     () => new Set(initial?.disabledAgents ?? []),
@@ -1473,10 +1455,7 @@ function SharedMemberModal({
       if (ok) onClose();
     } else {
       const trimmed = username.trim();
-      if (
-        !/^[a-zA-Z0-9_-]{2,32}$/.test(trimmed) ||
-        trimmed.toLowerCase() === "admin"
-      ) {
+      if (!/^[a-zA-Z0-9_-]{2,32}$/.test(trimmed) || trimmed.toLowerCase() === "admin") {
         setError(t.members.modal.usernamePlaceholder);
         return;
       }
@@ -1501,11 +1480,9 @@ function SharedMemberModal({
   };
 
   return (
-    <Modal
-      open
+    <InlineEditor
       onClose={onClose}
       title={initial ? t.members.modal.editTitle : t.members.modal.addTitle}
-      closeLabel={t.remote.modal.close}
       footer={
         <div style={{ ...styles.row, justifyContent: "flex-end" }}>
           <Button
@@ -1515,9 +1492,20 @@ function SharedMemberModal({
             data-testid="member-modal-cancel"
             onClick={onClose}
           >
-            {t.members.modal.cancel}
+            {inviting ? t.remote.modal.close : t.members.modal.cancel}
           </Button>
-          <Button
+          {inviting ? (
+            <Button type="button" size="sm" variant="primary"
+              data-testid={invitation.invite ? "member-copy-invite" : "member-create-invite"}
+              disabled={busy || invitation.pending}
+              onClick={() => {
+                if (invitation.invite) void copyToClipboard(invitation.invite.code).then(invitation.setCopied);
+                else void invitation.create();
+              }}>
+              {invitation.invite ? (invitation.copied ? t.banner.copied : labels.copyCode)
+                : invitation.pending ? labels.creatingInvite : invitation.failed ? t.binary.retry : labels.generateInvite}
+            </Button>
+          ) : <Button
             type="button"
             variant="primary"
             size="sm"
@@ -1526,70 +1514,91 @@ function SharedMemberModal({
             onClick={() => void handleSubmit()}
           >
             {t.members.modal.save}
-          </Button>
+          </Button>}
         </div>
       }
     >
-      <form
-        className="ar-modal-form"
+      {!initial && inviteApi && (
+        <div style={styles.modalForm}>
+          <SegmentedControl
+            id="ar-member-transport"
+            label={t.remote.modal.transport}
+            value={transport}
+            options={[
+              { value: "direct", label: t.remote.modal.transportDirect },
+              { value: "dsh-remote-p2p", label: t.remote.modal.transportP2p },
+            ]}
+            onChange={setTransport}
+            disabled={busy}
+          />
+          {inviting && (
+            <div style={{ ...styles.field, gap: "8px" }}>
+              <span style={styles.muted}>{labels.inviteHelp}</span>
+              {invitation.failed && <span role="alert" style={styles.errorText}>{labels.createFailed}</span>}
+              {invitation.invite && (
+                <>
+                  <Input style={{ width: "100%" }} aria-label={labels.inviteCode} readOnly
+                    value={invitation.invite.code} onFocus={e => e.target.select()} />
+                  <span style={styles.muted}>{labels.expires} {new Date(invitation.invite.expiresAt).toLocaleTimeString()}</span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {!inviting && <form
         style={styles.modalForm}
         data-testid="shared-member-modal"
         onSubmit={(e) => void handleSubmit(e)}
       >
-        <div style={styles.field}>
-          <label style={styles.label} htmlFor="ar-member-username">
-            {t.members.modal.username}
-          </label>
-          {initial ? (
-            <strong data-testid="member-modal-username-readonly">
-              {initial.deviceName ?? initial.username}
-              {initial.deviceName && (
-                <span style={styles.monoAddress}> · {initial.username}</span>
-              )}
-            </strong>
-          ) : (
-            <Input
-              id="ar-member-username"
-              data-testid="member-input-username"
-              required
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={t.members.modal.usernamePlaceholder}
-            />
+        <div className="ar-member-fields">
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="ar-member-username">
+              {t.members.modal.username}
+            </label>
+            {initial ? (
+              <strong data-testid="member-modal-username-readonly">
+                {initial.deviceName ?? initial.username}
+                {initial.deviceName && <span style={styles.monoAddress}> · {initial.username}</span>}
+              </strong>
+            ) : (
+              <Input
+                id="ar-member-username"
+                data-testid="member-input-username"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder={t.members.modal.usernamePlaceholder}
+              />
+            )}
+          </div>
+
+          {localAgents.length > 0 && (
+            <div style={styles.field} data-testid="member-agents-list">
+              <span style={styles.label}>{t.members.modal.allowedAgents}</span>
+              <div style={{ ...styles.row, gap: "10px 24px", minHeight: "34px" }}>
+                {localAgents.map((agent) => {
+                  const allowed = !disabledAgents.has(agent.id);
+                  return (
+                    <div
+                      key={agent.id}
+                      style={{ ...styles.row, flexWrap: "nowrap", maxWidth: "100%" }}
+                      data-testid={`member-agent-toggle-${agent.id}`}
+                    >
+                      <span style={{ ...styles.rowTitle, minWidth: 0 }}>{agent.name}</span>
+                      <Switch
+                        checked={allowed}
+                        disabled={busy}
+                        label={agent.name}
+                        onChange={(next) => toggleAgent(agent.id, next)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
-
-        {localAgents.length > 0 && (
-          <div style={styles.field} data-testid="member-agents-list">
-            <span style={styles.label}>{t.members.modal.allowedAgents}</span>
-            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              {localAgents.map((agent) => {
-                const allowed = !disabledAgents.has(agent.id);
-                return (
-                  <div
-                    key={agent.id}
-                    style={{
-                      ...styles.rowBetween,
-                      flexWrap: "nowrap",
-                      maxWidth: "100%",
-                    }}
-                    data-testid={`member-agent-toggle-${agent.id}`}
-                  >
-                    <span style={{ ...styles.rowTitle, minWidth: 0 }}>
-                      {agent.name}
-                    </span>
-                    <Switch
-                      checked={allowed}
-                      disabled={busy}
-                      label={agent.name}
-                      onChange={(next) => toggleAgent(agent.id, next)}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
 
         {initial && !initial.isDevice && (
           <div style={styles.flatDividerRow}>
@@ -1612,8 +1621,8 @@ function SharedMemberModal({
         )}
 
         {error && <div style={styles.errorBanner}>{error}</div>}
-      </form>
-    </Modal>
+      </form>}
+    </InlineEditor>
   );
 }
 
@@ -1626,31 +1635,23 @@ export function AgentRemoteSettingsPage({
   locale,
 }: AgentRemoteSettingsPageProps): React.ReactElement {
   const t = React.useMemo(() => getLocaleBundle(locale), [locale]);
-  const [activeTab, setActiveTab] = React.useState<SettingsTab>("sharing");
-  const [snapshot, setSnapshot] = React.useState<PluginStateSnapshot | null>(
-    null,
-  );
+  const [snapshot, setSnapshot] = React.useState<PluginStateSnapshot | null>(null);
   const [shareTarget, setShareTarget] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  const [pendingRows, setPendingRows] = React.useState<
-    Partial<Record<RowKey, RowAction>>
-  >({});
+  const [pendingRows, setPendingRows] = React.useState<Partial<Record<RowKey, RowAction>>>({});
   const [rowErrors, setRowErrors] = React.useState<Record<string, string>>({});
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [modal, setModal] = React.useState<
+  const [editor, setEditor] = React.useState<
+    | { kind: "local-remote" }
     | { kind: "local"; mode: "edit" | "first-enable" }
     | { kind: "remote"; card: RemoteServerCard | null }
     | { kind: "member"; member: SharedMemberInfo | null }
     | null
   >(null);
-  const listDevices = React.useCallback(
-    () => api.listDshRemoteDevices(),
-    [api],
-  );
+  const listDevices = React.useCallback(() => api.listDshRemoteDevices(), [api]);
   const [manualDownloadActive, setManualDownloadActive] = React.useState(false);
-  const [installingAcp, setInstallingAcp] = React.useState(false);
 
   React.useEffect(() => {
     return () => {
@@ -1698,7 +1699,7 @@ export function AgentRemoteSettingsPage({
         .then((res) => {
           if (!active) return;
           // Download polling must not replace connection rows or unsaved form values.
-          setSnapshot((prev) => (prev ? { ...prev, binary: res.binary } : res));
+          setSnapshot(prev => prev ? { ...prev, binary: res.binary } : res);
           emitSandboxBinaryReady(res.binary.state === "ready");
         })
         .catch(() => {
@@ -1711,9 +1712,7 @@ export function AgentRemoteSettingsPage({
     };
   }, [api, shouldPollBinary]);
 
-  const runAction = async (
-    fn: () => Promise<PluginStateSnapshot>,
-  ): Promise<boolean> => {
+  const runAction = async (fn: () => Promise<PluginStateSnapshot>): Promise<boolean> => {
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -1741,25 +1740,20 @@ export function AgentRemoteSettingsPage({
     action: RowAction,
     request: () => Promise<PluginStateSnapshot>,
   ): Promise<boolean> => {
-    setPendingRows((prev) => ({ ...prev, [key]: action }));
-    setRowErrors((prev) => ({ ...prev, [key]: "" }));
+    setPendingRows(prev => ({ ...prev, [key]: action }));
+    setRowErrors(prev => ({ ...prev, [key]: "" }));
     const merge = (next: PluginStateSnapshot) => {
-      if (key === "sandbox") {
-        emitSandboxFeatureEnabled(Boolean(next.settings.sandboxFeatureEnabled));
-      }
+      if (key === "sandbox") emitSandboxFeatureEnabled(Boolean(next.settings.sandboxFeatureEnabled));
       if (key === "runtime" || key === "sandbox" || key === "local") {
         emitSandboxBinaryReady(next.binary.state === "ready");
       }
-      setSnapshot((prev) => {
+      setSnapshot(prev => {
         if (!prev) return next;
         if (key === "sandbox") {
           return {
             ...prev,
             binary: next.binary,
-            settings: {
-              ...prev.settings,
-              sandboxFeatureEnabled: next.settings.sandboxFeatureEnabled,
-            },
+            settings: { ...prev.settings, sandboxFeatureEnabled: next.settings.sandboxFeatureEnabled },
           };
         }
         if (key === "runtime") {
@@ -1792,10 +1786,8 @@ export function AgentRemoteSettingsPage({
           };
         }
         const id = key.slice("remote:".length);
-        const updated = next.settings.remoteServers.find(
-          (row) => row.id === id,
-        );
-        const remoteServers = prev.settings.remoteServers.flatMap((row) =>
+        const updated = next.settings.remoteServers.find(row => row.id === id);
+        const remoteServers = prev.settings.remoteServers.flatMap(row =>
           row.id !== id ? [row] : updated ? [updated] : [],
         );
         return { ...prev, settings: { ...prev.settings, remoteServers } };
@@ -1805,18 +1797,11 @@ export function AgentRemoteSettingsPage({
       merge(await request());
       return true;
     } catch (error) {
-      setRowErrors((prev) => ({
-        ...prev,
-        [key]: error instanceof Error ? error.message : String(error),
-      }));
-      try {
-        merge(await api.getState());
-      } catch {
-        /* Preserve the operation error. */
-      }
+      setRowErrors(prev => ({ ...prev, [key]: error instanceof Error ? error.message : String(error) }));
+      try { merge(await api.getState()); } catch { /* Preserve the operation error. */ }
       return false;
     } finally {
-      setPendingRows((prev) => {
+      setPendingRows(prev => {
         const next = { ...prev };
         delete next[key];
         return next;
@@ -1855,12 +1840,9 @@ export function AgentRemoteSettingsPage({
 
   const localBusy = Boolean(pendingRows.local);
   const { binary, localServer, settings, acpAdapterInstalled } = snapshot;
-  const acpInstallSpec =
-    snapshot.acpAdapterRecommendedSpec?.trim() || ACP_ADAPTER_PACKAGE;
+  const acpInstallSpec = snapshot.acpAdapterRecommendedSpec?.trim() || ACP_ADAPTER_PACKAGE;
   const packageCopied = copiedKey === "acp-package";
-  const copyPackageLabel = packageCopied
-    ? t.banner.copied
-    : t.banner.copyPackage;
+  const copyPackageLabel = packageCopied ? t.banner.copied : t.banner.copyPackage;
   const localCfg = settings.localServer;
   const canShare = !!(localCfg.remoteEnabled && snapshot.dshRemoteHost.registered && snapshot.dshRemoteHost.canInvite);
   const sharedMembers = snapshot.sharedMembers ?? [];
@@ -1871,19 +1853,25 @@ export function AgentRemoteSettingsPage({
 
   const networkInterfaces = resolveNetworkInterfaces(snapshot.networkInterfaces);
   const effectiveShareTarget = resolveShareTarget(
-    networkInterfaces,
-    shareTarget,
-    localCfg.baseIp,
+    networkInterfaces, shareTarget, localCfg.baseIp,
   );
 
-  const tabItems: readonly [
-    SegmentedTab<SettingsTab>,
-    ...SegmentedTab<SettingsTab>[],
-  ] = [
-    { value: "sharing", id: "ar-tab-sharing", label: t.tabs.sharing },
-    { value: "remote", id: "ar-tab-remote", label: t.tabs.remote },
-    { value: "general", id: "ar-tab-general", label: t.tabs.general },
-  ];
+  const remoteEditor = editor?.kind === "remote" && (
+    <RemoteServerEditor
+      key={editor.card?.id ?? "new"}
+      initial={editor.card}
+      t={t}
+      busy={editor.card ? Boolean(pendingRows[`remote:${editor.card.id}`]) : busy}
+      dshRemoteInstalled={Boolean(snapshot.dshRemoteClient?.installed)}
+      dshRemoteClientAvailable={Boolean(snapshot.dshRemoteClient?.available)}
+      onListDevices={listDevices}
+      onAcceptInvite={snapshot.dshRemoteClient?.canAcceptInvite ? api.acceptAgentShareInvite : undefined}
+      onClose={() => setEditor(current => current === editor ? null : current)}
+      onSave={(input) => input.id
+        ? runRowAction(`remote:${input.id}`, "save", () => api.saveRemoteServer(input))
+        : runAction(() => api.saveRemoteServer(input))}
+    />
+  );
 
   const computeMemberShareUri = (member: SharedMemberInfo): string => {
     const shared = {
@@ -1912,21 +1900,37 @@ export function AgentRemoteSettingsPage({
       });
   };
 
-  const triggerInstallAcpAdapter = () => {
-    setInstallingAcp(true);
-    void runAction(() => api.installAcpAdapter()).finally(() => {
-      setInstallingAcp(false);
-    });
-  };
-
   return (
-    <div
-      className="ar-settings"
-      style={styles.root}
-      data-testid="agent-remote-settings"
-    >
+    <div className="ar-settings" style={styles.root} data-testid="agent-remote-settings">
       <style>{`
         .ar-settings { container-type: inline-size; }
+        .ar-sharing-row, .ar-component-row {
+          display: grid;
+          grid-template-columns: 13em minmax(0, 1fr) auto;
+          align-items: center;
+          gap: 4px 12px;
+        }
+        .ar-component-row { min-height: 28px; }
+        .ar-component-package {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          min-width: 0;
+        }
+        .ar-component-package code { min-width: 0; overflow-wrap: anywhere; user-select: all; }
+        .ar-component-status {
+          display: flex;
+          align-items: center;
+          min-width: 4.5em;
+          gap: 6px;
+          color: var(--dsw-alias-label-secondary);
+          font-size: 12px;
+        }
+        .ar-sharing-row + .ar-sharing-row, .ar-inline-editor + .ar-sharing-row {
+          border-top: 0.5px solid var(--dsw-alias-border-l2);
+          padding-top: 10px;
+        }
+        .ar-sharing-detail { overflow-wrap: anywhere; }
         .ar-sharing-link {
           background: none;
           border: 0;
@@ -1934,31 +1938,57 @@ export function AgentRemoteSettingsPage({
           cursor: pointer;
           font: inherit;
         }
-        .ar-sharing-link:hover { text-decoration: underline; }
+        .ar-sharing-row > .ar-sharing-actions { grid-area: 1 / -2; }
+        .ar-sharing-link:enabled:hover { text-decoration: underline; }
+        @container (max-width: 520px) {
+          .ar-sharing-row, .ar-component-row { grid-template-columns: minmax(0, 1fr) auto; }
+          .ar-sharing-detail, .ar-component-package { grid-column: 1 / -1; }
+          .ar-component-status { grid-area: 1 / 2; }
+          .ar-sharing-actions { grid-area: 1 / 2; }
+        }
+        .ar-inline-editor {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          padding: 16px 0;
+          min-width: 0;
+          scroll-margin: 16px;
+        }
+        .ar-inline-editor:focus { outline: none; }
+        .ar-inline-editor:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px; }
+        .ar-settings-group {
+          min-width: 0;
+          padding: 14px 0;
+          border-top: 1px solid var(--dsw-alias-border-l2);
+        }
+        .ar-settings-group > summary {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          cursor: pointer;
+          list-style: none;
+        }
+        .ar-settings-group > summary::-webkit-details-marker { display: none; }
+        .ar-settings-group > summary > svg { color: var(--dsw-alias-label-secondary); flex: none; }
+        .ar-settings-group[open] > summary > svg { transform: rotate(180deg); }
+        .ar-settings-group > .ar-settings-group { margin-top: 14px; padding-bottom: 0; }
         .ar-settings-list [aria-busy="true"] { cursor: progress; }
         .ar-settings-list {
           min-width: 0;
-          padding-inline: 0;
-          border-top: 0.5px solid var(--dsw-alias-border-l2);
+          margin-top: 10px;
+          padding-inline: 12px;
+          border: 1px solid var(--dsw-alias-border-l2);
+          border-radius: 10px;
         }
-        .ar-settings-list > * + * {
-          border-top: 0.5px solid var(--dsw-alias-border-l2);
+        .ar-settings-list > * + * { border-top: 1px solid var(--dsw-alias-border-l2); }
+        .ar-settings-list > div > .ar-inline-editor {
+          padding: 8px 0 0;
+          gap: 10px;
         }
-        .ar-modal-form input {
-          box-sizing: border-box;
-          width: 100%;
-          min-width: 0;
-        }
-        .ar-agent-tags {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 4px 6px;
-          align-items: center;
-        }
-        .ar-agent-tags > *, .ar-transport-tag {
-          max-width: 100%;
-          white-space: normal;
-        }
+        .ar-member-fields { display: flex; flex-direction: column; gap: 12px; }
+        .ar-member-fields input { width: 100%; }
+        .ar-agent-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+        .ar-agent-tags > *, .ar-transport-tag { max-width: 100%; white-space: normal; }
         .ar-transport-tag { display: inline-flex; }
         .ar-transport-tag > *, .ar-agent-tags > * {
           padding: 1px 6px;
@@ -1967,35 +1997,45 @@ export function AgentRemoteSettingsPage({
           line-height: 15px;
         }
         .ar-transport-tag > * { font-size: 12px; }
-        .ar-agent-tags > [class], .ar-agent-tags > [data-tone] {
-          font-size: 11px;
-          overflow-wrap: anywhere;
+        .ar-agent-tags > [class], .ar-agent-tags > [data-tone] { font-size: 11px; overflow-wrap: anywhere; }
+        .ar-host-alias {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, max(220px, 45%)), 1fr));
+          gap: 12px;
         }
-        .ar-fallback-tabs {
-          display: inline-flex;
+        .ar-connection-field {
+          display: grid;
+          grid-row: span 2;
+          grid-template-rows: subgrid;
+          row-gap: 4px;
+          min-width: 0;
+        }
+        .ar-connection-field > :first-child { align-self: center; }
+        .ar-connection-field > :last-child { min-width: 0; }
+        .ar-host-alias input { box-sizing: border-box; width: 100%; min-width: 0; }
+        .ar-settings-list .ar-inline-editor input { box-sizing: border-box; min-width: 0; max-width: 100%; }
+        .ar-settings-features {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .ar-settings-features > section {
+          display: flex;
           align-items: center;
-          gap: 2px;
-          padding: 2px;
-          border-radius: var(--dsw-radius-md, 8px);
-          background: var(--dsw-alias-bg-module-platform);
-          max-width: 100%;
+          justify-content: space-between;
+          gap: 16px;
+          padding: 14px 0;
+          min-width: 0;
         }
-        .ar-fallback-tab {
-          flex: 1 1 auto;
-          border: 0;
-          border-radius: var(--dsw-radius-sm, 6px);
-          background: transparent;
-          color: var(--dsw-alias-label-secondary);
-          font: inherit;
-          font-size: 12px;
-          font-weight: 500;
-          padding: 5px 12px;
-          cursor: pointer;
-          white-space: nowrap;
+        @container (min-width: 521px) {
+          .ar-settings-features > section:first-child { padding-inline-end: 16px; }
+          .ar-settings-features > section + section {
+            border-top: none;
+            padding-inline-start: 16px;
+            border-inline-start: 0.5px solid var(--dsw-alias-border-l2);
+          }
         }
-        .ar-fallback-tab.is-active {
-          background: var(--dsw-alias-bg-layer-1);
-          color: var(--dsw-alias-label-primary);
+        @container (max-width: 520px) {
+          .ar-settings-features { grid-template-columns: minmax(0, 1fr); }
         }
         select.ar-settings-select {
           box-sizing: border-box;
@@ -2028,255 +2068,481 @@ export function AgentRemoteSettingsPage({
           select.ar-settings-select { font-size: 16px; }
         }
       `}</style>
-
       {errorMsg && (
-        <div
-          style={styles.errorBanner}
-          role="alert"
-          data-testid="agent-remote-error"
-        >
+        <div style={styles.errorBanner} role="alert" data-testid="agent-remote-error">
           {errorMsg}
         </div>
       )}
 
-      {(isBinaryDownloading || binary.state === "error") && (
-        <div
-          style={{
-            padding: "10px 0",
-            marginBottom: "10px",
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
-          }}
-          data-testid="binary-alert-bar"
-          aria-live="polite"
-        >
-          <div style={styles.rowBetween}>
-            <div style={styles.row}>
-              <StateDot state={getBinaryStateDot(binary.state)} />
-              <span style={styles.rowTitle}>{t.binary.title}</span>
-              <span style={styles.muted}>
-                {binary.version && `v${binary.version} · `}
-                {t.binary.status[binary.state]}
-                {isBinaryDownloading &&
-                  binary.percent != null &&
-                  ` (${binary.percent}%)`}
-              </span>
-            </div>
-            {binary.state === "error" && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="binary-retry-btn"
-                disabled={busy}
-                onClick={() => void runAction(() => api.ensureBinary())}
-              >
-                {t.binary.retry}
-              </Button>
-            )}
-          </div>
-          {isBinaryDownloading && (
-            <div
-              style={styles.progressTrack}
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={binary.percent ?? 0}
-              data-testid="binary-progress-bar"
-            >
-              <div
-                style={{
-                  width: `${binary.percent ?? 0}%`,
-                  height: "100%",
-                  background: "var(--dsw-alias-link)",
-                  transition: "width 150ms ease",
-                }}
-              />
-            </div>
-          )}
-          {binary.error && <div style={styles.errorText}>{binary.error}</div>}
-        </div>
-      )}
-
-      <div style={styles.tabBarWrap} data-testid="settings-tabs">
-        {typeof SegmentedTabs === "function" ? (
-          <SegmentedTabs
-            size="sm"
-            label={t.tabs.label}
-            value={activeTab}
-            onChange={setActiveTab}
-            items={tabItems}
-          />
-        ) : (
-          <div
-            role="tablist"
-            aria-label={t.tabs.label}
-            className="ar-fallback-tabs"
-          >
-            {tabItems.map((item) => {
-              const selected = activeTab === item.value;
-              return (
-                <button
-                  key={item.value}
-                  id={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`ar-fallback-tab${selected ? " is-active" : ""}`}
-                  onClick={() => setActiveTab(item.value)}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {activeTab === "sharing" && (
-        <section
-          role="tabpanel"
-          aria-labelledby="ar-tab-sharing"
-          style={styles.tabPanel}
-          data-testid="local-sharing-section"
-        >
-          <div
-            className="ar-settings-list"
-            data-testid="local-server-row"
-            aria-busy={localBusy}
-          >
-            <div data-testid="local-ssh-row" style={styles.flatRow}>
-              <div style={styles.rowBetween}>
-                <div style={styles.row}>
-                  <StateDot
-                    state={
-                      localCfg.enabled
-                        ? getLocalStatusDot(localServer.status)
-                        : "idle"
-                    }
-                  />
-                  <strong style={styles.rowTitle}>
-                    {t.remote.modal.transportDirect}
-                  </strong>
-                  {localCfg.enabled && (
-                    <span
-                      style={styles.monoAddress}
-                      data-testid="local-address-summary"
-                    >
-                      {localCfg.baseIp}:{localCfg.sshPort}
-                    </span>
-                  )}
-                </div>
-                <div style={styles.row}>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    data-testid="local-settings-btn"
-                    disabled={localBusy}
-                    aria-label={`${t.remote.edit} ${t.remote.modal.transportDirect}`}
-                    onClick={() => setModal({ kind: "local", mode: "edit" })}
-                  >
-                    {t.remote.edit}
-                  </Button>
-                  <span data-testid="local-enabled-switch">
-                    <Switch
-                      checked={localCfg.enabled}
-                      disabled={localBusy}
-                      label={t.remote.modal.transportDirect}
-                      onChange={(next) => {
-                        if (next && !localCfg.configured) {
-                          setModal({ kind: "local", mode: "first-enable" });
-                          return;
-                        }
-                        void runRowAction("local", "toggle", () =>
-                          api.updateLocalServer({ enabled: next }),
-                        );
-                      }}
-                    />
-                  </span>
-                </div>
+      <details className="ar-settings-group" open data-testid="local-sharing-section">
+        <GroupSummary title={t.local.gatewayTitle} />
+        <div className="ar-settings-list">
+          <div data-testid="local-server-row" aria-busy={localBusy} style={styles.flatRow}>
+            <div data-testid="local-ssh-row" className="ar-sharing-row">
+              <div style={styles.row}>
+                {t.remote.modal.transportDirect}
+                <StateDot state={localCfg.enabled ? getLocalStatusDot(localServer.status) : "idle"} />
               </div>
-            </div>
-
-            <div data-testid="local-remote-row" style={styles.flatRow}>
-              <div style={styles.rowBetween}>
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "4px",
-                    minWidth: 0,
-                    flex: 1,
-                  }}
+              <div className="ar-sharing-detail">
+                {localCfg.enabled && (
+                  <span style={styles.monoAddress} data-testid="local-address-summary">
+                    {localCfg.baseIp}:{localCfg.sshPort}
+                  </span>
+                )}
+              </div>
+              <div className="ar-sharing-actions" style={styles.row}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-settings-btn"
+                  disabled={localBusy}
+                  aria-label={`${t.remote.edit} ${t.remote.modal.transportDirect}`}
+                  aria-expanded={editor?.kind === "local"}
+                  onClick={() => setEditor(editor?.kind === "local" ? null : { kind: "local", mode: "edit" })}
                 >
-                  <ShareInvite
-                    key={canShare ? snapshot.dshRemoteHost.deviceId ?? "enabled" : "disabled"}
-                    enabled={canShare}
-                    api={api}
-                    t={t}
-                  >
-                    <StateDot
-                      state={
-                        localCfg.remoteEnabled &&
-                        snapshot.dshRemoteHost.registered
-                          ? getLocalStatusDot(localServer.status)
-                          : "idle"
-                      }
-                    />
-                    <strong style={styles.rowTitle}>
-                      {t.remote.modal.transportP2p}
-                    </strong>
-                    {snapshot.dshRemoteHost.installed &&
-                    onOpenRemoteSettings ? (
-                      <button
-                        type="button"
-                        className="ar-sharing-link"
-                        style={styles.link}
-                        data-testid="open-remote-settings"
-                        onClick={onOpenRemoteSettings}
-                      >
-                        {t.local.openRemoteSettings}
-                      </button>
-                    ) : !snapshot.dshRemoteHost.installed ? (
-                      <span style={styles.muted}>
-                        {t.local.remoteUnavailable}
-                      </span>
-                    ) : null}
-                  </ShareInvite>
-                  {snapshot.dshRemoteHost.installed && (
-                    <span
-                      style={styles.muted}
-                      data-testid="stream-host-instructions"
-                    >
-                      {snapshot.dshRemoteHost.registered
-                        ? t.remote.modal.localStreamAuth
-                        : t.remote.modal.dshClientUnavailable}
-                    </span>
-                  )}
-                </div>
-                <span data-testid="local-remote-enabled-switch">
+                  {t.remote.edit}
+                </Button>
+                <span data-testid="local-enabled-switch">
                   <Switch
-                    checked={Boolean(localCfg.remoteEnabled)}
-                    disabled={
-                      localBusy ||
-                      (!localCfg.remoteEnabled &&
-                        !snapshot.dshRemoteHost.registered)
-                    }
-                    label={t.remote.modal.transportP2p}
+                    checked={localCfg.enabled}
+                    disabled={localBusy}
+                    label={t.remote.modal.transportDirect}
                     onChange={(next) => {
-                      void runRowAction("local", "toggle", () =>
-                        api.updateLocalServer({ remoteEnabled: next }),
-                      );
+                      if (next && !localCfg.configured) {
+                        setEditor({ kind: "local", mode: "first-enable" });
+                        return;
+                      }
+                      void runRowAction("local", "toggle", () => api.updateLocalServer({ enabled: next }));
                     }}
                   />
                 </span>
               </div>
             </div>
+            {editor?.kind === "local" && (
+              <LocalServerEditor
+                key={editor.mode}
+                mode={editor.mode}
+                snapshot={snapshot}
+                t={t}
+                busy={localBusy}
+                shareTarget={shareTarget}
+                onShareTargetChange={setShareTarget}
+                onSuggestPorts={(input) => api.suggestLocalPorts(input)}
+                onClose={() => setEditor(current => current === editor ? null : current)}
+                onSave={(patch) => runRowAction("local", "save", () => api.updateLocalServer(patch))}
+              />
+            )}
+            <div data-testid="local-remote-row" className="ar-sharing-row">
+              <div style={styles.row}>
+                {t.remote.modal.transportP2p}
+                <StateDot state={localCfg.remoteEnabled && snapshot.dshRemoteHost.registered
+                  ? getLocalStatusDot(localServer.status) : "idle"} />
+              </div>
+              <div className="ar-sharing-detail" style={styles.row}>
+                {onOpenRemoteSettings && snapshot.dshRemoteHost.installed ? (
+                  <button
+                    type="button"
+                    className="ar-sharing-link"
+                    style={styles.link}
+                    data-testid="open-remote-settings"
+                    onClick={onOpenRemoteSettings}
+                  >
+                    {t.local.openRemoteSettings}
+                  </button>
+                ) : (
+                  <span style={styles.muted}>{t.local.remoteUnavailable}</span>
+                )}
+              </div>
+              <div className="ar-sharing-actions" style={styles.row}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="local-remote-settings-btn"
+                  disabled={localBusy}
+                  aria-label={`${t.remote.edit} ${t.remote.modal.transportP2p}`}
+                  aria-expanded={editor?.kind === "local-remote"}
+                  onClick={() => setEditor(editor?.kind === "local-remote" ? null : { kind: "local-remote" })}
+                >
+                  {t.remote.edit}
+                </Button>
+                <span data-testid="local-remote-enabled-switch">
+                  <Switch
+                    checked={Boolean(localCfg.remoteEnabled)}
+                    disabled={localBusy || (!localCfg.remoteEnabled && !snapshot.dshRemoteHost.registered)}
+                    label={t.remote.modal.transportP2p}
+                    onChange={(next) => {
+                      void runRowAction("local", "toggle", () => api.updateLocalServer({ remoteEnabled: next }));
+                    }}
+                  />
+                </span>
+              </div>
+            </div>
+            {editor?.kind === "local-remote" && (
+              <InlineEditor
+                hideTitle
+                title={t.remote.modal.transportP2p}
+                onClose={() => setEditor(null)}
+                footer={<Button type="button" variant="outline" size="sm" onClick={() => setEditor(null)}>{t.remote.modal.close}</Button>}
+              >
+                {snapshot.dshRemoteHost.deviceId && (
+                  <div style={styles.row}>
+                    <span style={styles.muted}>{t.remote.modal.deviceIdLabel}</span>
+                    <span style={styles.monoAddress}>{snapshot.dshRemoteHost.deviceId}</span>
+                  </div>
+                )}
+                <div style={styles.section} data-testid="dsh-remote-host-bar">
+                  <span style={styles.muted} data-testid="stream-host-instructions">
+                    {snapshot.dshRemoteHost.registered
+                      ? t.remote.modal.localStreamAuth
+                      : t.remote.modal.dshClientUnavailable}
+                  </span>
+                </div>
+              </InlineEditor>
+            )}
 
-            {(sharingEnabled(localCfg) || localServer.agents.length > 0) && (
-              <div style={styles.flatRow}>
+            {localServer.error && (
+              <div style={styles.errorText}>{localServer.error}</div>
+            )}
+          </div>
+          {rowErrors.local && <div role="alert" style={styles.errorText}>{rowErrors.local}</div>}
+        </div>
+
+        {sharingEnabled(localCfg) && localServer.status === "running" && (
+          <details className="ar-settings-group" data-testid="shared-members-section">
+            <GroupSummary title={t.members.title} nested>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="add-shared-member-btn"
+                disabled={busy}
+                onClick={() => {
+                  setEditor({ kind: "member", member: null });
+                }}
+              >
+                {t.members.add}
+              </Button>
+            </GroupSummary>
+
+            {editor?.kind === "member" && (
+              <div className="ar-settings-list">
+                <SharedMemberEditor
+                  key={editor.member?.id ?? (canShare ? `invite-${snapshot.dshRemoteHost.deviceId}` : "new")}
+                  inviteApi={canShare ? api : undefined}
+                  initial={editor.member}
+                  localAgents={localServer.agents}
+                  t={t}
+                  busy={busy}
+                  onClose={() => setEditor(current => current === editor ? null : current)}
+                  onCreate={(input) => runAction(() => api.createSharedMember(input))}
+                  onUpdate={(input) => runAction(() => api.updateSharedMember(input))}
+                />
+              </div>
+            )}
+            {sharedMembers.length === 0 ? (
+              <div style={{ ...styles.muted, marginTop: "10px" }} data-testid="shared-members-empty">
+                <span style={styles.muted}>{t.members.empty}</span>
+              </div>
+            ) : (
+              <div className="ar-settings-list">
+                {sharedMembers.map((member) => {
+                  const disabledSet = new Set(member.disabledAgents);
+                  const allowedAgents = localServer.agents.filter(
+                    (a) => !disabledSet.has(a.id),
+                  );
+                  const copyKey = `member-uri-${member.id}`;
+                  return (
+                    <div
+                      key={member.id}
+                      style={styles.flatRow}
+                      data-testid={`shared-member-row-${member.id}`}
+                    >
+                      <div style={styles.rowBetween}>
+                        <div style={{ ...styles.row, minWidth: 0, flex: "1 1 180px" }}>
+                          <strong style={styles.rowTitle} title={member.deviceName ? member.username : undefined}>
+                            {member.deviceName ?? member.username}
+                          </strong>
+                          {member.devicePlatform && <span style={styles.muted}>{member.devicePlatform}</span>}
+                          {member.isDevice && <span className="ar-transport-tag"><Tag tone="info">{t.remote.modal.transportP2p}</Tag></span>}
+                          <StateDot state={member.banned ? "idle" : "done"} />
+                        </div>
+                        <div style={{ ...styles.row, marginInlineStart: "auto" }}>
+                          {member.isDevice || !localCfg.enabled ? null : member.shareSecret ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              icon={<IconCopyOutlineRegular size={13} />}
+                              data-testid={`member-copy-uri-${member.id}`}
+                              onClick={() =>
+                                copyText(copyKey, computeMemberShareUri(member))
+                              }
+                            >
+                              {copiedKey === copyKey
+                                ? t.members.shareLinkCopied
+                                : t.members.copyShareLink}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              data-testid={`member-reset-copy-${member.id}`}
+                              disabled={busy}
+                              onClick={() =>
+                                void runAction(() =>
+                                  api.updateSharedMember({
+                                    userId: member.id,
+                                    rotateSecret: true,
+                                  }),
+                                )
+                              }
+                            >
+                              {t.members.resetAndGenerate}
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid={`member-edit-${member.id}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setEditor({ kind: "member", member });
+                            }}
+                          >
+                            {t.members.edit}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            style={{ color: "var(--dsw-alias-state-error-primary)" }}
+                            data-testid={`member-delete-${member.id}`}
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(() =>
+                                api.deleteSharedMember(member.id),
+                              )
+                            }
+                          >
+                            {t.members.delete}
+                          </Button>
+                          <span data-testid={`member-toggle-${member.id}`}>
+                            <Switch
+                              checked={!member.banned}
+                              disabled={busy}
+                              label={member.deviceName ?? member.username}
+                              onChange={(next) =>
+                                void runAction(() =>
+                                  api.updateSharedMember({
+                                    userId: member.id,
+                                    enabled: next,
+                                  }),
+                                )
+                              }
+                            />
+                          </span>
+                        </div>
+                      </div>
+
+                      {localServer.agents.length > 0 && (
+                        <div className="ar-agent-tags">
+                          {allowedAgents.length > 0 ? (
+                            allowedAgents.map((agent) => (
+                              <Tag key={agent.id} tone="neutral">
+                                {agent.name}
+                              </Tag>
+                            ))
+                          ) : (
+                            <span style={styles.muted}>
+                              {t.members.noAllowedAgents}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </details>
+        )}
+      </details>
+
+      <details className="ar-settings-group" open data-testid="remote-servers-section">
+        <GroupSummary title={t.remote.title}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="add-remote-server-btn"
+            aria-expanded={editor?.kind === "remote" && !editor.card}
+            onClick={() => {
+              setEditor(editor?.kind === "remote" && !editor.card ? null : { kind: "remote", card: null });
+            }}
+          >
+            {t.remote.add}
+          </Button>
+        </GroupSummary>
+
+        <div className="ar-settings-list">
+          {editor?.kind === "remote" && !editor.card && remoteEditor}
+          {settings.remoteServers.length === 0 && editor?.kind !== "remote" && (
+            <div style={styles.flatRow} data-testid="remote-servers-empty">
+              <span style={styles.muted}>{t.remote.empty}</span>
+            </div>
+          )}
+          {settings.remoteServers.map((card) => {
+            const key: RowKey = `remote:${card.id}`;
+            const pending = pendingRows[key];
+            const editing = editor?.kind === "remote" && editor.card?.id === card.id;
+            return (
+              <div
+                key={card.id}
+                aria-busy={Boolean(pending)}
+                data-testid={`remote-card-${card.id}`}
+                style={styles.flatRow}
+              >
+                <div style={styles.rowBetween}>
+                  <div style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}>
+                    <strong style={styles.rowTitle}>
+                      {card.transport === "dsh-remote-p2p" && card.name === card.dshRemoteDeviceId
+                        ? card.name.slice(0, 8) + "…"
+                        : card.name}
+                    </strong>
+                    {card.transport !== "dsh-remote-p2p" && (
+                      <span style={styles.monoAddress}>{card.username}@{card.host}</span>
+                    )}
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                      <span className="ar-transport-tag">
+                        <Tag tone="info">{card.transport === "dsh-remote-p2p" ? t.remote.modal.transportP2p : "SSH"}</Tag>
+                      </span>
+                      <StateDot state={pending ? "ongoing" : getRemoteCardDot(card)} />
+                    </span>
+                  </div>
+
+                  <div style={{ ...styles.row, marginInlineStart: "auto" }}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-testid={`remote-probe-${card.id}`}
+                      disabled={Boolean(pending)}
+                      onClick={() => void runRowAction(key, "probe", () => api.probeRemoteServer(card.id))}
+                    >
+                      {pending === "probe" ? t.remote.probing : t.remote.probe}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-testid={`remote-edit-${card.id}`}
+                      aria-expanded={editing}
+                      disabled={Boolean(pending)}
+                      onClick={() => {
+                        setEditor(editing ? null : { kind: "remote", card });
+                      }}
+                    >
+                      {t.remote.edit}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      style={{ color: "var(--dsw-alias-state-error-primary)" }}
+                      data-testid={`remote-delete-${card.id}`}
+                      disabled={Boolean(pending)}
+                      onClick={() =>
+                        void runRowAction(key, "delete", () => api.deleteRemoteServer(card.id))
+                      }
+                    >
+                      {t.remote.delete}
+                    </Button>
+                    <span data-testid={`remote-toggle-${card.id}`}>
+                      <Switch
+                        checked={card.enabled}
+                        disabled={Boolean(pending)}
+                        label={`${card.name} enabled`}
+                        onChange={(next) =>
+                          void runRowAction(key, "toggle", () => api.toggleRemoteServer(card.id, next))
+                        }
+                      />
+                    </span>
+                  </div>
+                </div>
+
+                {card.transport === "dsh-remote-p2p" &&
+                  (card.dshRemoteWebPort !== undefined || !snapshot.dshRemoteClient.available || card.lastError) && (
+                  <div style={styles.muted}>
+                    {card.dshRemoteWebPort !== undefined ? t.remote.modal.migrate :
+                      !snapshot.dshRemoteClient.available ? t.remote.modal.dshClientUnavailable :
+                      t.remote.modal.streamAuth}
+                  </div>
+                )}
+
+                {card.agents.length > 0 && (
+                  <div className="ar-agent-tags">
+                    {card.agents.map((a) => (
+                      <Tag key={a.id} tone="neutral">{a.name}</Tag>
+                    ))}
+                  </div>
+                )}
+
+                {card.fingerprintMismatch && (
+                  <div
+                    style={styles.errorBanner}
+                    data-testid={`remote-mismatch-${card.id}`}
+                  >
+                    <strong>{t.remote.fingerprintMismatch}</strong>
+                    <span style={styles.monoAddress}>
+                      Expected: {card.fingerprintMismatch.expected} / Got:{" "}
+                      {card.fingerprintMismatch.observed}
+                    </span>
+                    <div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid={`remote-trust-btn-${card.id}`}
+                        disabled={Boolean(pending)}
+                        onClick={() =>
+                          void runRowAction(key, "probe", () =>
+                            api.probeRemoteServer(card.id, {
+                              trustNewFingerprint: true,
+                            }),
+                          )
+                        }
+                      >
+                        {t.remote.trustNewFingerprint}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {card.lastError && !card.fingerprintMismatch && (
+                  <div style={styles.errorText}>{card.lastError}</div>
+                )}
+                {rowErrors[key] && rowErrors[key] !== card.lastError && (
+                  <div role="alert" style={styles.errorText}>{rowErrors[key]}</div>
+                )}
+                {editing && remoteEditor}
+              </div>
+            );
+          })}
+        </div>
+      </details>
+
+      <details className="ar-settings-group" data-testid="local-features-section">
+        <GroupSummary title={t.local.featuresTitle} />
+        <div className="ar-settings-list ar-settings-features">
+          <section data-testid="local-expose-runtime-section" aria-busy={Boolean(pendingRows.runtime)}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: 1 }}>
+              <h3 style={styles.itemTitle}>{t.local.exposeRuntimeTitle}</h3>
+              <span style={styles.muted}>{t.local.exposeRuntimeDescription}</span>
+              {(sharingEnabled(localCfg) || localServer.agents.length > 0) && (
                 <div style={styles.rowBetween}>
                   <div
                     className="ar-agent-tags"
@@ -2309,726 +2575,138 @@ export function AgentRemoteSettingsPage({
                       : t.local.refreshAgents}
                   </Button>
                 </div>
-              </div>
-            )}
-
-            {localServer.error && (
-              <div style={styles.flatRow}>
-                <div style={styles.errorText}>{localServer.error}</div>
-              </div>
-            )}
-            {rowErrors.local && (
-              <div style={styles.flatRow}>
-                <div role="alert" style={styles.errorText}>
-                  {rowErrors.local}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {sharingEnabled(localCfg) && localServer.status === "running" && (
-            <div style={styles.subSection} data-testid="shared-members-section">
-              <div style={styles.rowBetween}>
-                <h3 style={styles.title}>{t.members.title}</h3>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="add-shared-member-btn"
-                  disabled={busy}
-                  onClick={() => setModal({ kind: "member", member: null })}
-                >
-                  {t.members.add}
-                </Button>
-              </div>
-
-              {sharedMembers.length === 0 ? (
-                <div
-                  className="ar-settings-list"
-                  data-testid="shared-members-empty"
-                >
-                  <div style={styles.flatRow}>
-                    <span style={styles.muted}>{t.members.empty}</span>
-                  </div>
-                </div>
-              ) : (
-                <div className="ar-settings-list">
-                  {sharedMembers.map((member) => {
-                    const disabledSet = new Set(member.disabledAgents);
-                    const allowedAgents = localServer.agents.filter(
-                      (a) => !disabledSet.has(a.id),
-                    );
-                    const copyKey = `member-uri-${member.id}`;
-                    return (
-                      <div
-                        key={member.id}
-                        style={styles.flatRow}
-                        data-testid={`shared-member-row-${member.id}`}
-                      >
-                        <div style={styles.rowBetween}>
-                          <div
-                            style={{
-                              ...styles.row,
-                              minWidth: 0,
-                              flex: "1 1 180px",
-                            }}
-                          >
-                            <StateDot state={member.banned ? "idle" : "done"} />
-                            <strong
-                              style={styles.rowTitle}
-                              title={
-                                member.deviceName ? member.username : undefined
-                              }
-                            >
-                              {member.deviceName ?? member.username}
-                            </strong>
-                            {member.devicePlatform && (
-                              <span style={styles.muted}>
-                                {member.devicePlatform}
-                              </span>
-                            )}
-                            {member.isDevice && (
-                              <span className="ar-transport-tag">
-                                <Tag tone="info">
-                                  {t.remote.modal.transportP2p}
-                                </Tag>
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ ...styles.row, marginInlineStart: "auto" }}>
-                            {member.isDevice || !localCfg.enabled ? null : member.shareSecret ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                icon={<IconCopyOutlineRegular size={13} />}
-                                data-testid={`member-copy-uri-${member.id}`}
-                                onClick={() =>
-                                  copyText(
-                                    copyKey,
-                                    computeMemberShareUri(member),
-                                  )
-                                }
-                              >
-                                {copiedKey === copyKey
-                                  ? t.members.shareLinkCopied
-                                  : t.members.copyShareLink}
-                              </Button>
-                            ) : (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                data-testid={`member-reset-copy-${member.id}`}
-                                disabled={busy}
-                                onClick={() =>
-                                  void runAction(() =>
-                                    api.updateSharedMember({
-                                      userId: member.id,
-                                      rotateSecret: true,
-                                    }),
-                                  )
-                                }
-                              >
-                                {t.members.resetAndGenerate}
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              data-testid={`member-edit-${member.id}`}
-                              disabled={busy}
-                              onClick={() =>
-                                setModal({ kind: "member", member })
-                              }
-                            >
-                              {t.members.edit}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              style={{
-                                color: "var(--dsw-alias-state-error-primary)",
-                              }}
-                              data-testid={`member-delete-${member.id}`}
-                              disabled={busy}
-                              onClick={() =>
-                                void runAction(() =>
-                                  api.deleteSharedMember(member.id),
-                                )
-                              }
-                            >
-                              {t.members.delete}
-                            </Button>
-                            <span data-testid={`member-toggle-${member.id}`}>
-                              <Switch
-                                checked={!member.banned}
-                                disabled={busy}
-                                label={member.deviceName ?? member.username}
-                                onChange={(next) =>
-                                  void runAction(() =>
-                                    api.updateSharedMember({
-                                      userId: member.id,
-                                      enabled: next,
-                                    }),
-                                  )
-                                }
-                              />
-                            </span>
-                          </div>
-                        </div>
-
-                        {localServer.agents.length > 0 && (
-                          <div className="ar-agent-tags">
-                            {allowedAgents.length > 0 ? (
-                              allowedAgents.map((agent) => (
-                                <Tag key={agent.id} tone="neutral">
-                                  {agent.name}
-                                </Tag>
-                              ))
-                            ) : (
-                              <span style={styles.muted}>
-                                {t.members.noAllowedAgents}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
               )}
-            </div>
-          )}
-        </section>
-      )}
-
-      {activeTab === "remote" && (
-        <section
-          role="tabpanel"
-          aria-labelledby="ar-tab-remote"
-          style={{ ...styles.tabPanel, gap: "8px" }}
-          data-testid="remote-servers-section"
-        >
-          <div style={styles.rowBetween}>
-            <h2 style={styles.title}>{t.remote.title}</h2>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              data-testid="add-remote-server-btn"
-              onClick={() => setModal({ kind: "remote", card: null })}
-            >
-              {t.remote.add}
-            </Button>
-          </div>
-
-          {!acpAdapterInstalled && settings.remoteServers.length > 0 && (
-            <div style={styles.helperBar} data-testid="remote-acp-helper-bar">
-              <span
-                style={{ ...styles.muted, flex: "1 1 200px", minWidth: 0 }}
-              >
-                {t.banner.acpAdapterMissingBody}
-              </span>
-              <div style={styles.row}>
+              {localCfg.exposeLocalRuntime && binary.state !== "ready" && (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  data-testid="remote-install-acp-btn"
-                  disabled={busy || installingAcp}
-                  onClick={triggerInstallAcpAdapter}
+                  data-testid="local-runtime-download-btn"
+                  disabled={busy || manualDownloadActive || isBinaryDownloading}
+                  onClick={triggerManualBinaryDownload}
                 >
-                  {installingAcp
-                    ? t.banner.installing
-                    : t.banner.installAcpAdapter}
+                  {t.local.downloadComponent}
                 </Button>
+              )}
+              {rowErrors.runtime && <span role="alert" style={styles.errorText}>{rowErrors.runtime}</span>}
+            </div>
+            <div style={styles.row}>
+              <span data-testid="local-expose-switch">
+                <Switch
+                  checked={localCfg.exposeLocalRuntime}
+                  disabled={Boolean(pendingRows.runtime)}
+                  label={t.local.exposeRuntimeTitle}
+                  onChange={(next) =>
+                    void runRowAction("runtime", "toggle", () =>
+                      api.updateLocalServer({ exposeLocalRuntime: next }),
+                    )
+                  }
+                />
+              </span>
+            </div>
+          </section>
+
+          <section data-testid="sandbox-feature-section" aria-busy={Boolean(pendingRows.sandbox)}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0, flex: 1 }}>
+              <h3 style={styles.itemTitle}>{t.sandbox.featureSectionTitle}</h3>
+              <span style={styles.muted}>{t.sandbox.featureSectionDescription}</span>
+              {rowErrors.sandbox && <span role="alert" style={styles.errorText}>{rowErrors.sandbox}</span>}
+            </div>
+            <span data-testid="sandbox-feature-switch">
+              <Switch
+                checked={Boolean(settings.sandboxFeatureEnabled)}
+                disabled={Boolean(pendingRows.sandbox)}
+                label={t.sandbox.featureSectionTitle}
+                onChange={(next) =>
+                  void runRowAction("sandbox", "toggle", () => api.setSandboxFeatureEnabled(next))
+                }
+              />
+            </span>
+          </section>
+        </div>
+      </details>
+
+      <details className="ar-settings-group" data-testid="components-section">
+        <GroupSummary title={t.components.title} />
+        <div className="ar-settings-list">
+          <section style={styles.flatRow} data-testid="optional-acp-adapter">
+            <div className="ar-component-row">
+              <h3 style={styles.itemTitle} title={t.banner.acpAdapterMissingBody}>
+                {t.banner.acpAdapterMissingTitle}
+              </h3>
+              <div className="ar-component-package">
+                <code style={styles.monoAddress} data-testid="acp-adapter-package" title={acpInstallSpec}>
+                  {acpInstallSpec}
+                </code>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  data-testid="remote-goto-general-btn"
-                  onClick={() => setActiveTab("general")}
-                >
-                  {t.remote.goToGeneral}
-                </Button>
+                  style={{ flexShrink: 0, width: "28px", padding: 0 }}
+                  data-testid="copy-acp-package"
+                  aria-label={copyPackageLabel}
+                  title={copyPackageLabel}
+                  icon={packageCopied ? <IconCheckOutlineRegular size={16} /> : <IconCopyOutlineRegular size={16} />}
+                  onClick={() => copyText("acp-package", acpInstallSpec)}
+                />
+              </div>
+              <div className="ar-component-status" data-testid="acp-adapter-status">
+                <StateDot state={acpAdapterInstalled ? "done" : "idle"} />
+                {acpAdapterInstalled ? t.components.installed : t.components.notInstalled}
               </div>
             </div>
-          )}
-
-          <div className="ar-settings-list">
-            {settings.remoteServers.length === 0 && (
-              <div style={styles.flatRow} data-testid="remote-servers-empty">
-                <span style={styles.muted}>{t.remote.empty}</span>
+          </section>
+          <section style={styles.flatRow} data-testid="binary-footer-section">
+            <div className="ar-component-row">
+              <h3 style={styles.itemTitle}>{t.binary.title}</h3>
+              <div className="ar-component-package">
+                <code style={styles.monoAddress} data-testid="binary-package" title={binary.version}>
+                  agent-remote
+                </code>
+              </div>
+              <div className="ar-component-status" data-testid="binary-status-summary" aria-live="polite">
+                <StateDot state={getBinaryStateDot(binary.state)} />
+                <span>
+                  {t.binary.status[binary.state]}
+                  {isBinaryDownloading && binary.percent != null && ` (${binary.percent}%)`}
+                </span>
+                {(binary.state === "error" || binary.state === "idle") && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid={binary.state === "error" ? "binary-retry-btn" : "binary-recheck-btn"}
+                    disabled={busy}
+                    onClick={() => void runAction(() => api.ensureBinary())}
+                  >
+                    {binary.state === "error" ? t.binary.retry : t.binary.recheck}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {isBinaryDownloading && (
+              <div
+                style={styles.progressTrack}
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={binary.percent ?? 0}
+                data-testid="binary-progress-bar"
+              >
+                <div
+                  style={{
+                    width: `${binary.percent ?? 0}%`,
+                    height: "100%",
+                    background: "var(--dsw-alias-link)",
+                    transition: "width 150ms ease",
+                  }}
+                />
               </div>
             )}
-            {settings.remoteServers.map((card) => {
-              const key: RowKey = `remote:${card.id}`;
-              const pending = pendingRows[key];
-              return (
-                <div
-                  key={card.id}
-                  aria-busy={Boolean(pending)}
-                  data-testid={`remote-card-${card.id}`}
-                  style={styles.flatRow}
-                >
-                  <div style={styles.rowBetween}>
-                    <div
-                      style={{ ...styles.row, minWidth: 0, flex: "1 1 200px" }}
-                    >
-                      <StateDot
-                        state={pending ? "ongoing" : getRemoteCardDot(card)}
-                      />
-                      <strong style={styles.rowTitle}>
-                        {card.transport === "dsh-remote-p2p" &&
-                        card.name === card.dshRemoteDeviceId
-                          ? `${card.name.slice(0, 8)}…`
-                          : card.name}
-                      </strong>
-                      {card.transport !== "dsh-remote-p2p" && (
-                        <span style={styles.monoAddress}>
-                          {card.username}@{card.host}
-                        </span>
-                      )}
-                      <span className="ar-transport-tag">
-                        <Tag tone="info">
-                          {card.transport === "dsh-remote-p2p"
-                            ? t.remote.modal.transportP2p
-                            : "SSH"}
-                        </Tag>
-                      </span>
-                    </div>
-
-                    <div style={{ ...styles.row, marginInlineStart: "auto" }}>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        data-testid={`remote-probe-${card.id}`}
-                        disabled={Boolean(pending)}
-                        onClick={() =>
-                          void runRowAction(key, "probe", () =>
-                            api.probeRemoteServer(card.id),
-                          )
-                        }
-                      >
-                        {pending === "probe" ? t.remote.probing : t.remote.probe}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        data-testid={`remote-edit-${card.id}`}
-                        disabled={Boolean(pending)}
-                        onClick={() => setModal({ kind: "remote", card })}
-                      >
-                        {t.remote.edit}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        style={{ color: "var(--dsw-alias-state-error-primary)" }}
-                        data-testid={`remote-delete-${card.id}`}
-                        disabled={Boolean(pending)}
-                        onClick={() =>
-                          void runRowAction(key, "delete", () =>
-                            api.deleteRemoteServer(card.id),
-                          )
-                        }
-                      >
-                        {t.remote.delete}
-                      </Button>
-                      <span data-testid={`remote-toggle-${card.id}`}>
-                        <Switch
-                          checked={card.enabled}
-                          disabled={Boolean(pending)}
-                          label={`${card.name} enabled`}
-                          onChange={(next) =>
-                            void runRowAction(key, "toggle", () =>
-                              api.toggleRemoteServer(card.id, next),
-                            )
-                          }
-                        />
-                      </span>
-                    </div>
-                  </div>
-
-                  {card.transport === "dsh-remote-p2p" &&
-                    (card.dshRemoteWebPort !== undefined ||
-                      !snapshot.dshRemoteClient.available ||
-                      card.lastError) && (
-                      <div style={styles.muted}>
-                        {card.dshRemoteWebPort !== undefined
-                          ? t.remote.modal.migrate
-                          : !snapshot.dshRemoteClient.available
-                            ? t.remote.modal.dshClientUnavailable
-                            : t.remote.modal.streamAuth}
-                      </div>
-                    )}
-
-                  {card.agents.length > 0 && (
-                    <div className="ar-agent-tags">
-                      {card.agents.map((a) => (
-                        <Tag key={a.id} tone="neutral">
-                          {a.name}
-                        </Tag>
-                      ))}
-                    </div>
-                  )}
-
-                  {card.fingerprintMismatch && (
-                    <div
-                      style={styles.errorBanner}
-                      data-testid={`remote-mismatch-${card.id}`}
-                    >
-                      <strong>{t.remote.fingerprintMismatch}</strong>
-                      <span style={styles.monoAddress}>
-                        Expected: {card.fingerprintMismatch.expected} / Got:{" "}
-                        {card.fingerprintMismatch.observed}
-                      </span>
-                      <div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          data-testid={`remote-trust-btn-${card.id}`}
-                          disabled={Boolean(pending)}
-                          onClick={() =>
-                            void runRowAction(key, "probe", () =>
-                              api.probeRemoteServer(card.id, {
-                                trustNewFingerprint: true,
-                              }),
-                            )
-                          }
-                        >
-                          {t.remote.trustNewFingerprint}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-
-                  {card.lastError && !card.fingerprintMismatch && (
-                    <div style={styles.errorText}>{card.lastError}</div>
-                  )}
-                  {rowErrors[key] && rowErrors[key] !== card.lastError && (
-                    <div role="alert" style={styles.errorText}>
-                      {rowErrors[key]}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {activeTab === "general" && (
-        <section
-          role="tabpanel"
-          aria-labelledby="ar-tab-general"
-          style={styles.tabPanel}
-          data-testid="general-settings-section"
-        >
-          <div className="ar-settings-list">
-            <div
-              style={styles.flatRow}
-              data-testid="sandbox-feature-section"
-              aria-busy={Boolean(pendingRows.sandbox)}
-            >
-              <div style={styles.rowBetween}>
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "4px",
-                    minWidth: 0,
-                    flex: 1,
-                  }}
-                >
-                  <h3 style={styles.itemTitle}>
-                    {t.sandbox.featureSectionTitle}
-                  </h3>
-                  <span style={styles.muted}>
-                    {t.sandbox.featureSectionDescription}
-                  </span>
-                  {rowErrors.sandbox && (
-                    <span role="alert" style={styles.errorText}>
-                      {rowErrors.sandbox}
-                    </span>
-                  )}
-                </div>
-                <span data-testid="sandbox-feature-switch">
-                  <Switch
-                    checked={Boolean(settings.sandboxFeatureEnabled)}
-                    disabled={Boolean(pendingRows.sandbox)}
-                    label={t.sandbox.featureSectionTitle}
-                    onChange={(next) =>
-                      void runRowAction("sandbox", "toggle", () =>
-                        api.setSandboxFeatureEnabled(next),
-                      )
-                    }
-                  />
-                </span>
-              </div>
-            </div>
-
-            <div
-              style={styles.flatRow}
-              data-testid="local-expose-runtime-section"
-              aria-busy={Boolean(pendingRows.runtime)}
-            >
-              <div style={styles.rowBetween}>
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "4px",
-                    minWidth: 0,
-                    flex: 1,
-                  }}
-                >
-                  <h3 style={styles.itemTitle}>
-                    {t.local.exposeRuntimeTitle}
-                  </h3>
-                  <span style={styles.muted}>
-                    {t.local.exposeRuntimeDescription}
-                  </span>
-                  {rowErrors.runtime && (
-                    <span role="alert" style={styles.errorText}>
-                      {rowErrors.runtime}
-                    </span>
-                  )}
-                </div>
-                <div style={styles.row}>
-                  {localCfg.exposeLocalRuntime && binary.state !== "ready" && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="local-runtime-download-btn"
-                      disabled={
-                        busy || manualDownloadActive || isBinaryDownloading
-                      }
-                      onClick={triggerManualBinaryDownload}
-                    >
-                      {t.local.downloadComponent}
-                    </Button>
-                  )}
-                  <span data-testid="local-expose-switch">
-                    <Switch
-                      checked={localCfg.exposeLocalRuntime}
-                      disabled={Boolean(pendingRows.runtime)}
-                      label={t.local.exposeRuntimeTitle}
-                      onChange={(next) =>
-                        void runRowAction("runtime", "toggle", () =>
-                          api.updateLocalServer({ exposeLocalRuntime: next }),
-                        )
-                      }
-                    />
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div style={styles.subSection} data-testid="components-section">
-            <h3 style={styles.title}>{t.components.title}</h3>
-            <div className="ar-settings-list">
-              {acpAdapterInstalled ? (
-                <div style={styles.flatRow}>
-                  <div style={styles.rowBetween}>
-                    <h3 style={styles.itemTitle}>
-                      {t.banner.acpAdapterMissingTitle}
-                    </h3>
-                    <span style={styles.muted}>{t.components.installed}</span>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  style={{ ...styles.flatRow, gap: "6px" }}
-                  data-testid="optional-acp-adapter"
-                >
-                  <div style={styles.rowBetween}>
-                    <div
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: "2px",
-                        minWidth: 0,
-                        flex: 1,
-                      }}
-                    >
-                      <h3 style={styles.itemTitle}>
-                        {t.banner.acpAdapterMissingTitle}
-                      </h3>
-                      <span style={styles.muted}>
-                        {t.banner.acpAdapterMissingBody}
-                      </span>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="install-acp-adapter-btn"
-                      disabled={busy || installingAcp}
-                      onClick={triggerInstallAcpAdapter}
-                    >
-                      {installingAcp
-                        ? t.banner.installing
-                        : t.banner.installAcpAdapter}
-                    </Button>
-                  </div>
-                  <div style={{ ...styles.row, flexWrap: "nowrap", gap: "4px" }}>
-                    <code
-                      style={{ ...styles.code, minWidth: 0, userSelect: "all" }}
-                      data-testid="acp-adapter-package"
-                    >
-                      {acpInstallSpec}
-                    </code>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      style={{ flexShrink: 0, width: "28px", padding: 0 }}
-                      data-testid="copy-acp-package"
-                      aria-label={copyPackageLabel}
-                      title={copyPackageLabel}
-                      icon={
-                        packageCopied ? (
-                          <IconCheckOutlineRegular size={16} />
-                        ) : (
-                          <IconCopyOutlineRegular size={16} />
-                        )
-                      }
-                      onClick={() => copyText("acp-package", acpInstallSpec)}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div style={styles.flatRow} data-testid="binary-footer-section">
-                <div style={styles.rowBetween}>
-                  <div
-                    style={styles.row}
-                    data-testid="binary-status-summary"
-                    aria-live="polite"
-                  >
-                    <h3 style={styles.itemTitle}>{t.binary.title}</h3>
-                    <StateDot state={getBinaryStateDot(binary.state)} />
-                    <span style={styles.muted}>
-                      {binary.version && `v${binary.version} · `}
-                      {t.binary.status[binary.state]}
-                      {isBinaryDownloading &&
-                        binary.percent != null &&
-                        ` (${binary.percent}%)`}
-                    </span>
-                  </div>
-                  {(binary.state === "error" || binary.state === "idle") && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid={
-                        binary.state === "error"
-                          ? "binary-retry-btn"
-                          : "binary-recheck-btn"
-                      }
-                      disabled={busy}
-                      onClick={() => void runAction(() => api.ensureBinary())}
-                    >
-                      {binary.state === "error"
-                        ? t.binary.retry
-                        : t.local.downloadComponent}
-                    </Button>
-                  )}
-                </div>
-                {isBinaryDownloading && (
-                  <div
-                    style={styles.progressTrack}
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={binary.percent ?? 0}
-                    data-testid="binary-progress-bar"
-                  >
-                    <div
-                      style={{
-                        width: `${binary.percent ?? 0}%`,
-                        height: "100%",
-                        background: "var(--dsw-alias-link)",
-                        transition: "width 150ms ease",
-                      }}
-                    />
-                  </div>
-                )}
-                {binary.error && (
-                  <div style={styles.errorText}>{binary.error}</div>
-                )}
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {modal?.kind === "local" && (
-        <LocalServerModal
-          key={modal.mode}
-          mode={modal.mode}
-          snapshot={snapshot}
-          t={t}
-          busy={localBusy}
-          shareTarget={shareTarget}
-          onShareTargetChange={setShareTarget}
-          onSuggestPorts={(input) => api.suggestLocalPorts(input)}
-          onClose={() => setModal((current) => (current === modal ? null : current))}
-          onSave={(patch) =>
-            runRowAction("local", "save", () => api.updateLocalServer(patch))
-          }
-        />
-      )}
-
-      {modal?.kind === "remote" && (
-        <RemoteServerModal
-          key={modal.card?.id ?? "new"}
-          initial={modal.card}
-          t={t}
-          busy={
-            modal.card
-              ? Boolean(pendingRows[`remote:${modal.card.id}`])
-              : busy
-          }
-          dshRemoteInstalled={Boolean(snapshot.dshRemoteClient?.installed)}
-          dshRemoteClientAvailable={Boolean(
-            snapshot.dshRemoteClient?.available,
-          )}
-          onListDevices={listDevices}
-          onAcceptInvite={snapshot.dshRemoteClient?.canAcceptInvite ? api.acceptAgentShareInvite : undefined}
-          onClose={() => setModal((current) => (current === modal ? null : current))}
-          onSave={(input) =>
-            input.id
-              ? runRowAction(`remote:${input.id}`, "save", () =>
-                  api.saveRemoteServer(input),
-                )
-              : runAction(() => api.saveRemoteServer(input))
-          }
-        />
-      )}
-
-      {modal?.kind === "member" && (
-        <SharedMemberModal
-          key={modal.member?.id ?? "new"}
-          initial={modal.member}
-          localAgents={localServer.agents}
-          t={t}
-          busy={busy}
-          onClose={() => setModal((current) => (current === modal ? null : current))}
-          onCreate={(input) => runAction(() => api.createSharedMember(input))}
-          onUpdate={(input) => runAction(() => api.updateSharedMember(input))}
-        />
-      )}
+            {binary.error && <div style={styles.errorText}>{binary.error}</div>}
+          </section>
+        </div>
+      </details>
     </div>
   );
 }

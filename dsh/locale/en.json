@@ -23,7 +23,8 @@
   },
   "components": {
     "title": "Components",
-    "installed": "Installed"
+    "installed": "Installed",
+    "notInstalled": "Not installed"
   },
   "binary": {
     "title": "Agent runtime",
@@ -139,12 +140,12 @@
       "placementInside": "Sandbox",
       "cancel": "Cancel",
       "save": "Save",
-      "inviteFriend": "Share with a friend",
+      "generateInvite": "Generate invitation code",
       "creatingInvite": "Generating invitation code…",
       "inviteCode": "One-time invitation code",
       "copyCode": "Copy code",
       "expires": "Expires",
-      "inviteHelp": "Send this one-time code privately. Your friend can select “Use invitation code” in Remote Access.",
+      "inviteHelp": "Send this one-time code privately. Your friend can select “DS Harness Remote - Use invitation code” in Remote Access.",
       "createFailed": "Could not create a code. Check your Remote sign-in and try again.",
       "useInvite": "Use invitation code",
       "friendCode": "Invitation code",
