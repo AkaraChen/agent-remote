@@ -39,9 +39,6 @@ dsh plugin --profile desktop add dsh-agent-share
 
 # Web 端
 dsh plugin --profile web add dsh-agent-share
-
-# 或直接从 Git 仓库安装插件
-dsh plugin --profile web add github:AkaraChen/agent-share
 ```
 
 > [DSH 插件使用指南](dsh/README.md)介绍连接方式和主会话所需的 ACP 适配器。[技术白皮书](docs/whitepaper/README.md)介绍模型推理、Agent 运行和任务执行如何分布在不同机器上。
@@ -76,7 +73,7 @@ dsh plugin --profile web add github:AkaraChen/agent-share
 - **远端大脑，本地干活**：朋友直接操作自己本机的项目目录，文件修改和命令执行遵循当前 DSH 会话的权限设置。
 - **模型与思考强度完整透传**：通过标准 ACP 协议透传远端 Agent 的真实模型列表与 Thinking Effort 档位，切换如本地模型一样顺滑。
 - **会话分叉**。在当前会话末尾创建独立分支。支持原生分叉时优先使用原生历史，否则新会话标题带有 `[文本分叉]`。文本分叉首次续聊时会将最近最多 100 条、合计约 24,000 字符的用户和助手文本发给模型，额外占用上下文，不带入思考记录、工具调用、附件或审批状态。分叉不会复制工作区文件。
-- **按平台安装运行时**：npm 自动选择匹配的原生包，离线插件包内置对应平台的二进制。首次使用时自动校验 SHA-256。Git 源码安装仍可从 GitHub Releases 下载或指定本地路径。
+- **零配置自动下载单二进制**：DSH 插件本身零运行时依赖，首次启用会自动从 GitHub Releases 下载并校验 SHA-256 对应的单二进制运行时，也可指定本地二进制路径。
 - **放心借出的底层保障**：订阅登录态与静态 API Key 永远留在号主本机，默认屏蔽隐私目录与内网访问，无需操心凭证外泄。
 
 ## 支持的接入方式

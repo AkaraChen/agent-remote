@@ -1,4 +1,3 @@
-import { packagedBinary } from "./packaged-binary.ts";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -136,35 +135,77 @@ export class BinaryManager {
     return { ...this.status };
   }
 
-  private packaged() {
-    if (this.version !== DEFAULT_BINARY_VERSION || this.releaseBaseUrl !== DEFAULT_RELEASE_BASE_URL) return null;
-    return packagedBinary(this.dshHome, this.platform, this.arch);
-  }
-
+  /**
+   * Synchronously resolves an already-available local binary (custom path, `AGENT_REMOTE_BIN`,
+   * or cached download) without triggering any network download.
+   */
   resolveExistingBinaryPath(): string | null {
-    const explicit = this.customBinaryPath || this.env.AGENT_REMOTE_BIN?.trim();
-    if (explicit) return isUsableBinaryFile(explicit) ? path.resolve(explicit) : null;
-    const bundled = this.packaged();
-    // A packaged executable must pass verification before it can be used.
-    if (bundled) return this.verifiedPath === bundled.executable ? this.verifiedPath : null;
-    const cached = getCachedBinaryPath(this.dshHome, this.version, this.platform);
-    return isUsableBinaryFile(cached) ? cached : null;
+    const candidates = [
+      this.status.binaryPath,
+      this.customBinaryPath ? path.resolve(this.customBinaryPath) : undefined,
+      this.env.AGENT_REMOTE_BIN?.trim()
+        ? path.resolve(this.env.AGENT_REMOTE_BIN.trim())
+        : undefined,
+      getCachedBinaryPath(this.dshHome, this.version, this.platform),
+    ];
+    for (const candidate of candidates) {
+      if (candidate && isUsableBinaryFile(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
   }
 
+  /**
+   * Synchronously marks an already-available local binary as `ready` without any network call.
+   */
   syncExistingBinary(): string | null {
-    const binaryPath = this.resolveExistingBinaryPath();
-    if (!binaryPath) return null;
-    const source = this.customBinaryPath ? "custom"
-      : this.env.AGENT_REMOTE_BIN?.trim() ? "env"
-      : binaryPath === this.verifiedPath ? "package" : "cache";
-    this.updateStatus({
-      state: "ready", binaryPath, source,
-      downloadedBytes: 0, totalBytes: null, percent: 100, error: null,
-    });
-    return binaryPath;
+    if (this.customBinaryPath) {
+      const resolved = path.resolve(this.customBinaryPath);
+      if (isUsableBinaryFile(resolved)) {
+        this.updateStatus({
+          state: "ready",
+          binaryPath: resolved,
+          source: "custom",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 100,
+          error: null,
+        });
+        return resolved;
+      }
+    }
+    const envBin = this.env.AGENT_REMOTE_BIN?.trim();
+    if (envBin) {
+      const resolved = path.resolve(envBin);
+      if (isUsableBinaryFile(resolved)) {
+        this.updateStatus({
+          state: "ready",
+          binaryPath: resolved,
+          source: "env",
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 100,
+          error: null,
+        });
+        return resolved;
+      }
+    }
+    const cachePath = getCachedBinaryPath(this.dshHome, this.version, this.platform);
+    if (isUsableBinaryFile(cachePath)) {
+      this.updateStatus({
+        state: "ready",
+        binaryPath: cachePath,
+        source: "cache",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 100,
+        error: null,
+      });
+      return cachePath;
+    }
+    return null;
   }
-
-  private verifiedPath?: string;
 
   configure(patch: {
     binaryPath?: string;
@@ -250,17 +291,6 @@ export class BinaryManager {
           error: null,
         });
         return resolved;
-      }
-
-      const bundled = this.packaged();
-      if (bundled) {
-        this.updateStatus({ state: "verifying", version: bundled.version });
-        if (this.verifiedPath !== bundled.executable || !isUsableBinaryFile(bundled.executable)) {
-          this.verifiedPath = await bundled.install();
-        }
-        this.updateStatus({ state: "ready", binaryPath: this.verifiedPath, source: "package",
-          downloadedBytes: 0, totalBytes: null, percent: 100, error: null });
-        return this.verifiedPath;
       }
 
       // 3. Cached binary under $DSH_HOME/cache/agent-remote/<version>/agent-remote[.exe]

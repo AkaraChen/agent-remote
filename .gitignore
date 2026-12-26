@@ -18,4 +18,3 @@ agent-remote/native/agent-credentials-napi/*.node
 agent-remote/native/agent-credentials-napi/*.napi
 
 dsh/*.tgz
-/dsh-agent-share-*.tgz
