@@ -2,13 +2,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { SessionUpdate, ToolKind } from "@agentclientprotocol/sdk";
+import type { QuotaMeter, QuotaPool, Usage as AcpUsage } from "@agentclientprotocol/sdk/unstable";
 import {
   installedSessionCapabilities,
+  type AccountUsageSnapshot,
   type AvailableInstallation,
   type Event as OarEvent,
   type McpServer,
   type Runtime,
   type SessionOptions,
+  type TokenTotals,
 } from "@botiverse/oar";
 import { toolResultText } from "@botiverse/oar/observe";
 import { buildSelfCliInvocation } from "../runtime/self-cli.ts";
@@ -284,7 +287,120 @@ export function translateOarEventToAcpUpdates(event: OarEvent): SessionUpdate[] 
       ];
     }
 
+    case "usage": {
+      const ctx = event.usage.context;
+      if (
+        ctx &&
+        typeof ctx.tokens === "number" &&
+        Number.isFinite(ctx.tokens) &&
+        typeof ctx.contextWindow === "number" &&
+        Number.isFinite(ctx.contextWindow) &&
+        ctx.contextWindow > 0
+      ) {
+        return [
+          {
+            sessionUpdate: "usage_update",
+            used: Math.max(0, Math.round(ctx.tokens)),
+            size: Math.max(1, Math.round(ctx.contextWindow)),
+          },
+        ];
+      }
+      return [];
+    }
+
     default:
       return [];
   }
+}
+
+export function formatIsoDuration(durationMs: number): string | undefined {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    return undefined;
+  }
+  if (durationMs % 86_400_000 === 0) {
+    return `P${durationMs / 86_400_000}D`;
+  }
+  if (durationMs % 3_600_000 === 0) {
+    return `PT${durationMs / 3_600_000}H`;
+  }
+  if (durationMs % 60_000 === 0) {
+    return `PT${durationMs / 60_000}M`;
+  }
+  return `PT${Math.max(1, Math.round(durationMs / 1000))}S`;
+}
+
+export function translateOarTokenTotalsToAcpUsage(totals: TokenTotals): AcpUsage {
+  const inputTokens = Math.max(0, Math.round(totals.input));
+  const outputTokens = Math.max(0, Math.round(totals.output));
+  // OAR's input already includes cache tokens and output already includes reasoning.
+  const totalTokens = inputTokens + outputTokens;
+  return {
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    ...(typeof totals.reasoning === "number" && Number.isFinite(totals.reasoning)
+      ? { thoughtTokens: Math.max(0, Math.round(totals.reasoning)) }
+      : {}),
+    ...(typeof totals.cacheRead === "number" && Number.isFinite(totals.cacheRead)
+      ? { cachedReadTokens: Math.max(0, Math.round(totals.cacheRead)) }
+      : {}),
+    ...(typeof totals.cacheWrite === "number" && Number.isFinite(totals.cacheWrite)
+      ? { cachedWriteTokens: Math.max(0, Math.round(totals.cacheWrite)) }
+      : {}),
+  };
+}
+
+export function translateAccountUsageToQuotaPools(
+  agentId: string,
+  snapshot: AccountUsageSnapshot,
+): QuotaPool[] {
+  if (snapshot.kind !== "available") {
+    const reason = "reason" in snapshot ? snapshot.reason : undefined;
+    return [
+      {
+        poolId: agentId,
+        label: agentId,
+        state: "unavailable",
+        meters: [],
+        _meta: {
+          kind: snapshot.kind,
+          ...(reason ? { reason } : {}),
+        },
+      },
+    ];
+  }
+
+  const meters: QuotaMeter[] = snapshot.windows.map((w, idx) => {
+    const window = w.durationMs !== undefined ? formatIsoDuration(w.durationMs) : undefined;
+    return {
+      meterId: w.id ?? `window_${idx}`,
+      label: w.label,
+      usedPercent: Math.round(Math.min(1, Math.max(0, w.usedRatio)) * 1000) / 10,
+      status: w.usedRatio >= 1 ? "exceeded" : w.usedRatio >= 0.8 ? "warning" : "ok",
+      ...(window !== undefined ? { window } : {}),
+      ...(w.resetsAt !== undefined ? { resetsAt: w.resetsAt } : {}),
+      ...(w.scope ? { _meta: { scope: w.scope } } : {}),
+    };
+  });
+
+  if (snapshot.credits?.available) {
+    meters.push({
+      meterId: "credits",
+      label: "Credits",
+      status: "ok",
+      _meta: {
+        unlimited: Boolean(snapshot.credits.unlimited),
+        ...(snapshot.credits.balance !== undefined ? { balance: snapshot.credits.balance } : {}),
+      },
+    });
+  }
+
+  return [
+    {
+      poolId: agentId,
+      label: snapshot.plan ? `${agentId} (${snapshot.plan})` : agentId,
+      state: snapshot.rateLimited ? "exhausted" : "available",
+      meters,
+    },
+  ];
 }

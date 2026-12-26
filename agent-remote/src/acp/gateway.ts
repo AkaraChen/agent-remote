@@ -13,6 +13,7 @@ import {
   type AgentContext,
   type ContentBlock,
   type PermissionOption,
+  type QuotaPool,
   type SessionConfigSelectOptions,
   type StopReason,
   type ToolKind,
@@ -25,6 +26,7 @@ import {
   type ModelEntry,
   type Runtime,
   type Session as OarSession,
+  type TokenTotals,
 } from "@botiverse/oar";
 import type { ServedMcpTools } from "@botiverse/oar/mcp";
 import { approvalOf, promptAndWait } from "@botiverse/oar/observe";
@@ -49,7 +51,9 @@ import {
   isDestructiveWorkspaceTool,
   startClientMcpBridge,
   startHostUnixRelay,
+  translateAccountUsageToQuotaPools,
   translateOarEventToAcpUpdates,
+  translateOarTokenTotalsToAcpUsage,
   type ClientMcpBridge,
   type HostUnixRelay,
   type OpenReverseTunnelStreamFn,
@@ -150,6 +154,7 @@ interface ActiveManagedSession {
   selectedModel?: string;
   selectedEffort?: string;
   hasCompletedTurn: boolean;
+  latestTurnTokens: TokenTotals | null;
   nextSeq: number;
   allowedAlwaysTools: Set<string>;
   activeTurnAbort: AbortController | null;
@@ -304,6 +309,43 @@ export async function serveAcpOverChannel(
   const managedSessions = new Map<string, ActiveManagedSession>();
   let connectionClosed = false;
   let isDshClient = false;
+
+  const QUOTA_CACHE_TTL_MS = 30_000;
+  let cachedQuotaPools: { pools: QuotaPool[]; fetchedAt: number } | null = null;
+  const readQuotaPools = async (forceRefresh = false): Promise<QuotaPool[]> => {
+    if (typeof admission.runtime.accountUsage !== "function") {
+      return [];
+    }
+    if (
+      !forceRefresh &&
+      cachedQuotaPools &&
+      Date.now() - cachedQuotaPools.fetchedAt < QUOTA_CACHE_TTL_MS
+    ) {
+      return cachedQuotaPools.pools;
+    }
+    try {
+      const snapshot = await admission.runtime.accountUsage(admission.installation, {
+        timeoutMs: 10_000,
+        limitResetDetails: false,
+      });
+      const pools = translateAccountUsageToQuotaPools(options.execCommand.agentId, snapshot);
+      cachedQuotaPools = { pools, fetchedAt: Date.now() };
+      return pools;
+    } catch (err) {
+      return [
+        {
+          poolId: options.execCommand.agentId,
+          label: options.execCommand.agentId,
+          state: "unavailable",
+          meters: [],
+          _meta: {
+            kind: "error",
+            reason: err instanceof Error ? err.message : String(err),
+          },
+        },
+      ];
+    }
+  };
 
   const canUseClientTools =
     Boolean(options.localMode) ||
@@ -489,6 +531,12 @@ export async function serveAcpOverChannel(
     client: AgentContext,
   ): void => {
     managed.unsubscribeEvents = oarSession.events((event) => {
+      if (event.kind === "usage") {
+        const reported = event.usage.tokens ?? event.usage.total;
+        if (reported) {
+          managed.latestTurnTokens = reported;
+        }
+      }
       const updates = translateOarEventToAcpUpdates(event);
       for (const update of updates) {
         persistAndSendUpdate(managed, client, update);
@@ -1050,6 +1098,7 @@ export async function serveAcpOverChannel(
         selectedModel: params.selectedModel,
         selectedEffort: params.selectedEffort,
         hasCompletedTurn: params.hasCompletedTurn,
+        latestTurnTokens: null,
         nextSeq: params.initialNextSeq,
         allowedAlwaysTools,
         activeTurnAbort: null,
@@ -1091,6 +1140,7 @@ export async function serveAcpOverChannel(
             list: {},
             fork: {},
           },
+          ...(typeof admission.runtime.accountUsage === "function" ? { quota: {} } : {}),
         },
         agentInfo: {
           name: "agent-remote",
@@ -1098,6 +1148,7 @@ export async function serveAcpOverChannel(
         },
       };
     })
+    .onRequest("quota/status", async () => ({ pools: await readQuotaPools() }))
     .onRequest("session/new", async ({ params, client }) => {
       const sessionId = crypto.randomUUID();
       const sessionCwd = params.cwd || options.execCommand.cwd || process.cwd();
@@ -1238,7 +1289,7 @@ export async function serveAcpOverChannel(
             nativeSessionId: child?.id, pendingForkSeq: child ? null : initialNextSeq,
             title: child ? source.title : "[文本分叉] " + (source.title ?? "").replace(/^\[文本分叉\] /, ""),
           });
-          copyAcpSessionEvents(tx, source.id, sessionId);
+          copyAcpSessionEvents(tx, source.id, sessionId, { excludeUsageUpdates: !child });
         });
         return { sessionId, configOptions: config.configOptions, _meta: { "agent-share/forkMode": child ? "native" : "text" } };
       } catch (error) {
@@ -1501,6 +1552,7 @@ export async function serveAcpOverChannel(
       signal.addEventListener("abort", onReqAbort, { once: true });
 
       try {
+        managed.latestTurnTokens = null;
         const liveOarSession = await ensureLiveOarSession(managed, client);
         const run = await promptAndWait(liveOarSession, history ? withForkHistory(history, promptText) : promptText, {
           signal: turnAbort.signal,
@@ -1520,6 +1572,30 @@ export async function serveAcpOverChannel(
           ...(!existingRow?.title ? { title: deriveSessionTitle(promptText) } : {}),
         });
 
+        if (
+          run.kind === "ended" &&
+          run.outcome.kind === "failed" &&
+          run.outcome.failure === "quota"
+        ) {
+          if (typeof admission.runtime.accountUsage === "function") {
+            cachedQuotaPools = null;
+            await client
+              .notify("quota/status_update", { pools: await readQuotaPools(true) })
+              .catch(() => {});
+          }
+          throw new RequestError(
+            -32003,
+            run.outcome.reason || "Quota exceeded",
+            {
+              poolId: options.execCommand.agentId,
+              ...(run.outcome.resetsAt ? { resetsAt: run.outcome.resetsAt } : {}),
+              ...(run.outcome.rateLimitType
+                ? { rateLimitType: run.outcome.rateLimitType }
+                : {}),
+            },
+          );
+        }
+
         let stopReason: StopReason = "end_turn";
         if (run.kind === "interrupted") {
           stopReason = "cancelled";
@@ -1533,7 +1609,20 @@ export async function serveAcpOverChannel(
           }
         }
 
-        return { stopReason };
+        let rawTokens: TokenTotals | null = managed.latestTurnTokens;
+        if (!rawTokens && typeof liveOarSession.usage === "function") {
+          try {
+            const usageRes = await liveOarSession.usage();
+            if (usageRes.value.total) {
+              rawTokens = usageRes.value.total;
+            }
+          } catch {
+            // Best-effort usage read; never fail a completed turn.
+          }
+        }
+        const usage = rawTokens ? translateOarTokenTotalsToAcpUsage(rawTokens) : undefined;
+
+        return { stopReason, ...(usage ? { usage } : {}) };
       } finally {
         signal.removeEventListener("abort", onReqAbort);
         if (managed.activeTurnAbort === turnAbort) {
@@ -1568,7 +1657,18 @@ export async function serveAcpOverChannel(
 
       requireDshWorkspace(row.toolsLocation);
       const historyUpdates = getAcpSessionEvents(options.db, row.id);
-      for (const update of historyUpdates) {
+      let lastUsageUpdateIdx = -1;
+      for (let i = historyUpdates.length - 1; i >= 0; i--) {
+        if (historyUpdates[i]?.sessionUpdate === "usage_update") {
+          lastUsageUpdateIdx = i;
+          break;
+        }
+      }
+      for (let i = 0; i < historyUpdates.length; i++) {
+        const update = historyUpdates[i]!;
+        if (update.sessionUpdate === "usage_update" && i !== lastUsageUpdateIdx) {
+          continue;
+        }
         await client.notify("session/update", {
           sessionId: row.id,
           update,
@@ -1611,7 +1711,9 @@ export async function serveAcpOverChannel(
           usableModels,
           selectedModel: builtConfig.selectedModel,
           selectedEffort: builtConfig.selectedEffort,
-          hasCompletedTurn: row.pendingForkSeq === null && historyUpdates.length > 0,
+          hasCompletedTurn:
+            row.pendingForkSeq === null &&
+            historyUpdates.some((u) => u.sessionUpdate !== "usage_update"),
           initialNextSeq: nextSeq,
         });
         configOptions = builtConfig.configOptions;
