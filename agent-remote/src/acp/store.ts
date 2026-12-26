@@ -205,7 +205,25 @@ export function getAcpSessionEvents(db: AppDatabase, sessionId: string, beforeSe
   return updates;
 }
 
-export function copyAcpSessionEvents(db: AppDatabase, sourceId: string, targetId: string): void {
+export function copyAcpSessionEvents(
+  db: AppDatabase,
+  sourceId: string,
+  targetId: string,
+  options?: { excludeUsageUpdates?: boolean },
+): void {
+  if (options?.excludeUsageUpdates) {
+    db.run(sql`
+      INSERT INTO ${acpSessionEvents} (session_id, seq, event_json, created_at)
+      SELECT ${targetId}, seq, event_json, created_at
+      FROM ${acpSessionEvents}
+      WHERE session_id = ${sourceId}
+        AND COALESCE(
+          CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.sessionUpdate') END,
+          ''
+        ) != 'usage_update'
+    `);
+    return;
+  }
   db.run(sql`
     INSERT INTO ${acpSessionEvents} (session_id, seq, event_json, created_at)
     SELECT ${targetId}, seq, event_json, created_at
