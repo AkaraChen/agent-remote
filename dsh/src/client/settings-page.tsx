@@ -300,6 +300,56 @@ function getRemoteCardDot(card: RemoteServerCard): StateDotState {
   return "idle";
 }
 
+function ShareInvite({ api, t }: { api: AgentRemoteRpcApi; t: LocaleBundle }) {
+  const labels = t.remote.modal;
+  const [invite, setInvite] = React.useState<Awaited<ReturnType<typeof api.createAgentShareInvite>>>();
+  const [pending, setPending] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const [copied, setCopied] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!invite) return;
+    const timer = setTimeout(() => setInvite(undefined), Math.max(0, invite.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [invite]);
+
+  const create = async () => {
+    setPending(true);
+    setFailed(false);
+    setCopied(false);
+    try {
+      setInvite(await api.createAgentShareInvite());
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div style={styles.field}>
+      {invite ? (
+        <>
+          <div style={styles.row}>
+            <Input style={{ flex: "1 1 160px", minWidth: 0 }} aria-label={labels.inviteCode} readOnly value={invite.code} onFocus={e => e.target.select()} />
+            <Button type="button" size="sm" variant="outline" data-testid="copy-invite"
+              onClick={() => void copyToClipboard(invite.code).then(setCopied)}>
+              {copied ? t.banner.copied : labels.copyCode}
+            </Button>
+          </div>
+          <span style={styles.muted}>{labels.expires} {new Date(invite.expiresAt).toLocaleTimeString()} · {labels.inviteHelp}</span>
+        </>
+      ) : (
+        <div style={styles.row}>
+          <Button type="button" size="sm" variant="outline" data-testid="create-invite"
+            disabled={pending} onClick={() => void create()}>{labels.inviteFriend}</Button>
+          {failed && <span role="alert" style={styles.errorText}>{labels.createFailed}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RemoteServerModal({
   initial,
   t,
@@ -307,6 +357,7 @@ function RemoteServerModal({
   dshRemoteClientAvailable,
   dshRemoteInstalled,
   onListDevices,
+  onAcceptInvite,
   onClose,
   onSave,
 }: {
@@ -315,6 +366,7 @@ function RemoteServerModal({
   busy: boolean;
   dshRemoteClientAvailable: boolean;
   dshRemoteInstalled: boolean;
+  onAcceptInvite?: AgentRemoteRpcApi["acceptAgentShareInvite"];
   onListDevices: () => Promise<DshRemoteDeviceInfo[]>;
   onClose: () => void;
   onSave: (input: RemoteServerInput) => Promise<boolean>;
@@ -331,6 +383,8 @@ function RemoteServerModal({
     initial?.dshRemoteWebPort !== undefined,
   );
   const [devices, setDevices] = React.useState<DshRemoteDeviceInfo[]>([]);
+  const [inviteCode, setInviteCode] = React.useState("");
+  const [accepting, setAccepting] = React.useState(false);
   const [loadingDevices, setLoadingDevices] = React.useState(false);
   const [username, setUsername] = React.useState(initial?.username ?? "");
   const [authMode, setAuthMode] = React.useState<RemoteAuthMode>(
@@ -452,10 +506,35 @@ function RemoteServerModal({
     }
   }, [transport, dshRemoteClientAvailable, loadDevices]);
 
+  const acceptInvite = async () => {
+    if (!onAcceptInvite || !inviteCode.trim() || accepting || loadingDevices) return;
+    setAccepting(true);
+    setError(null);
+    setPasteNotice(null);
+    try {
+      const { hostDeviceId, hostName } = await onAcceptInvite(inviteCode.trim());
+      setInviteCode("");
+      setDshRemoteDeviceId(hostDeviceId);
+      setP2pPasteValue("");
+      setFingerprint("");
+      setLegacy(false);
+      setPasteNotice(t.remote.modal.accepted);
+      // Redemption is single-use. Keep the accepted host even if discovery is delayed.
+      const list = await onListDevices().catch(() => devices);
+      setDevices(list.some(d => d.id === hostDeviceId) ? list : [...list, {
+        id: hostDeviceId, name: hostName || hostDeviceId, authorization: "agent-share", online: false,
+      }]);
+    } catch {
+      setError(t.remote.modal.acceptFailed);
+    } finally {
+      setAccepting(false);
+    }
+  };
+
   const selectedDevice = devices.find((d) => d.id === dshRemoteDeviceId);
 
   const submitForm = async () => {
-    if (busy) return;
+    if (busy || accepting || (transport === "dsh-remote-p2p" && inviteCode.trim())) return;
     setError(null);
     const isP2p = transport === "dsh-remote-p2p";
     if (isP2p && !dshRemoteClientAvailable) {
@@ -521,7 +600,7 @@ function RemoteServerModal({
         variant="ghost"
         size="sm"
         data-testid="remote-refresh-devices-btn"
-        disabled={loadingDevices || !dshRemoteClientAvailable}
+        disabled={accepting || loadingDevices || !dshRemoteClientAvailable}
         onClick={() => void loadDevices()}
       >
         {loadingDevices
@@ -567,12 +646,9 @@ function RemoteServerModal({
             variant="primary"
             size="sm"
             data-testid="remote-modal-save"
-            disabled={
-              busy ||
-              (transport === "dsh-remote-p2p"
-                ? !dshRemoteClientAvailable || !dshRemoteDeviceId.trim()
-                : !host.trim() || !username.trim())
-            }
+            disabled={busy || accepting || (transport === "dsh-remote-p2p"
+              ? !dshRemoteClientAvailable || !dshRemoteDeviceId.trim() || !!inviteCode.trim()
+              : !host.trim() || !username.trim())}
             onClick={() => void submitForm()}
           >
             {t.remote.modal.save}
@@ -596,7 +672,7 @@ function RemoteServerModal({
                 { value: "direct", label: t.remote.modal.transportDirect },
                 { value: "dsh-remote-p2p", label: t.remote.modal.transportP2p },
               ]}
-              onChange={(next) => setTransport(next)}
+              onChange={(next) => { if (!accepting) setTransport(next); }}
             />
           </div>
         )}
@@ -624,6 +700,24 @@ function RemoteServerModal({
                 data-testid="dsh-remote-client-unavailable"
               >
                 {t.remote.modal.dshClientUnavailable}
+              </div>
+            )}
+
+            {!initial && onAcceptInvite && dshRemoteClientAvailable && (
+              <div style={styles.row}>
+                <Input style={{ flex: "1 1 160px", minWidth: 0 }} data-testid="invite-code" aria-label={t.remote.modal.friendCode}
+                  placeholder={t.remote.modal.friendCode} autoComplete="off" spellCheck={false}
+                  value={inviteCode} disabled={accepting} maxLength={1024}
+                  onChange={e => setInviteCode(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void acceptInvite();
+                    }
+                  }} />
+                <Button type="button" variant="outline" size="sm" data-testid="accept-invite"
+                  disabled={busy || accepting || loadingDevices || !inviteCode.trim()}
+                  onClick={() => void acceptInvite()}>{t.remote.modal.acceptInvite}</Button>
               </div>
             )}
 
@@ -667,7 +761,7 @@ function RemoteServerModal({
                 data-testid="remote-select-dsh-device"
                 className="ar-settings-select"
                 aria-describedby="ar-remote-device-help"
-                disabled={!dshRemoteClientAvailable}
+                disabled={!dshRemoteClientAvailable || accepting}
                 required
                 value={dshRemoteDeviceId}
                 onChange={(e) => {
@@ -685,15 +779,19 @@ function RemoteServerModal({
                       {dshRemoteDeviceId}
                     </option>
                   )}
-                {devices.map((dev) => (
-                  <option key={dev.id} value={dev.id}>
-                    {dev.name} (
-                    {dev.online
-                      ? t.remote.modal.deviceOnline
-                      : t.remote.modal.deviceOffline}
-                    )
-                  </option>
-                ))}
+                {[false, true].map(shared => {
+                    const group = devices.filter(d => (d.authorization === "agent-share") === shared);
+                    const label = shared ? t.remote.modal.sharedDevices : t.remote.modal.ownDevices;
+                    return group.length > 0 && (
+                      <optgroup key={label} label={label}>
+                        {group.map(dev => (
+                          <option key={dev.id} value={dev.id}>
+                            {dev.name} ({dev.online ? t.remote.modal.deviceOnline : t.remote.modal.deviceOffline})
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
               </select>
             </div>
 
@@ -2141,6 +2239,9 @@ export function AgentRemoteSettingsPage({
                   />
                 </span>
               </div>
+              {localCfg.remoteEnabled && snapshot.dshRemoteHost.registered && snapshot.dshRemoteHost.canInvite && (
+                <ShareInvite key={snapshot.dshRemoteHost.deviceId} api={api} t={t} />
+              )}
             </div>
 
             {(sharingEnabled(localCfg) || localServer.agents.length > 0) && (
@@ -2873,6 +2974,7 @@ export function AgentRemoteSettingsPage({
             snapshot.dshRemoteClient?.available,
           )}
           onListDevices={listDevices}
+          onAcceptInvite={snapshot.dshRemoteClient?.canAcceptInvite ? api.acceptAgentShareInvite : undefined}
           onClose={() => setModal((current) => (current === modal ? null : current))}
           onSave={(input) =>
             input.id

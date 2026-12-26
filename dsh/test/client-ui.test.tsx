@@ -429,6 +429,11 @@ function ok<T>(value: T): RemoteResult<T> {
   return { ok: true, value };
 }
 
+const noInvites = {
+  async createAgentShareInvite(): Promise<never> { throw new Error("Unsupported"); },
+  async acceptAgentShareInvite(): Promise<never> { throw new Error("Unsupported"); },
+};
+
 function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
   let state: PluginStateSnapshot = structuredClone(initial);
   const calls: string[] = [];
@@ -619,6 +624,13 @@ function createMockTypertRemoteNamespace(initial: PluginStateSnapshot) {
         },
       };
       return ok(structuredClone(state));
+    },
+    async createAgentShareInvite() {
+      return ok({ code: "invite-test", expiresAt: Date.now() + 600000 });
+    },
+    async acceptAgentShareInvite(code: string) {
+      if (code !== "invite-test") throw new Error("Invalid");
+      return ok({ hostDeviceId: "friend", hostName: "Shared GPU" });
     },
     async listDshRemoteDevices(): Promise<RemoteResult<DshRemoteDeviceInfo[]>> {
       calls.push("listDshRemoteDevices");
@@ -978,8 +990,10 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
           installed: true,
           registered: true,
           deviceId: "this-host",
+          canInvite: true,
         },
         dshRemoteClient: {
+          canAcceptInvite: true,
           available: true,
         },
         networkInterfaces: [
@@ -1059,7 +1073,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
         {
           async $mount(descriptor: { package: string; descriptors: unknown[] }) {
             expect(descriptor.package).toBe("dsh-agent-share");
-            expect(descriptor.descriptors.length).toBe(19);
+            expect(descriptor.descriptors.length).toBe(21);
             remoteMounted = true;
             remoteNamespaceService = namespace;
             return async () => {
@@ -1552,6 +1566,9 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(localTab.querySelector('[data-testid="local-refresh-agents-btn"]')).toBeTruthy();
       expect(container!.querySelector('[data-testid="copy-p2p-share-link-btn"]')).toBeNull();
       expect(container!.querySelector('[data-testid="stream-host-instructions"]')).toBeTruthy();
+      await act(async () => container!.querySelector<HTMLButtonElement>('[data-testid="create-invite"]')!.click());
+      await act(async () => container!.querySelector<HTMLButtonElement>('[data-testid="copy-invite"]')!.click());
+      expect(copiedClipboard.at(-1)).toBe("invite-test");
       expect(container!.querySelector('[data-testid="dsh-remote-allow-port-btn"]')).toBeNull();
 
       const ipSelect = container!.querySelector(
@@ -1813,6 +1830,18 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
       expect(remoteHelp).toContain("dsh-agent-share");
       expect(remoteHelp).toContain("sshDevice");
 
+      const code = container!.querySelector<HTMLInputElement>('[data-testid="invite-code"]')!;
+      const accept = container!.querySelector<HTMLButtonElement>('[data-testid="accept-invite"]')!;
+      await act(async () => setInputValue(code, "bad"));
+      await act(async () => accept.click());
+      expect(deviceSelect.value).toBe("dev-p2p-1");
+      await act(async () => setInputValue(code, "  invite-test  "));
+      await act(async () => accept.click());
+      expect(code.value).toBe("");
+      expect(deviceSelect.value).toBe("friend");
+      expect(Array.from(deviceSelect.querySelectorAll("optgroup"), group => group.label))
+        .toEqual(["My devices", "Shared with me"]);
+
       const directTab = container!.querySelector(
         "#ar-remote-transport-direct",
       ) as HTMLButtonElement;
@@ -2061,6 +2090,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     };
 
     const mockApi: AgentRemoteRpcApi = {
+      ...noInvites,
       async getState() {
         return {
           hostname: "dev-mac.local",
@@ -2383,6 +2413,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
 
     try {
       const mockApi: AgentRemoteRpcApi = {
+        ...noInvites,
         async getState() {
           return {
             hostname: "prod-http-box",
@@ -3356,6 +3387,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     let exposeLocalRuntime = true;
 
     const mockApi: AgentRemoteRpcApi = {
+      ...noInvites,
       async getState() {
         if (binaryState === "checking") {
           pollCount += 1;
@@ -3640,6 +3672,7 @@ describe("dist/client.js ModuleLoader bundle & native DSH UI contracts", () => {
     });
 
     const mockApi: AgentRemoteRpcApi = {
+      ...noInvites,
       async getState() {
         return {
           hostname: "stage19-reg-box",

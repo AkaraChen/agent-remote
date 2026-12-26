@@ -55,15 +55,18 @@ export interface UpdateSessionSandboxInput {
 export interface DshRemoteHostStatus {
   installed: boolean;
   registered: boolean;
+  canInvite?: boolean;
   deviceId?: string;
 }
 
 export interface DshRemoteClientStatus {
+  canAcceptInvite?: boolean;
   installed?: boolean;
   available: boolean;
 }
 
 export interface DshRemoteDeviceInfo {
+  authorization?: "agent-share";
   id: string;
   name: string;
   online: boolean;
@@ -277,6 +280,8 @@ export interface AgentRemoteRpcApi {
     id: string,
     options?: { trustNewFingerprint?: boolean },
   ): Promise<PluginStateSnapshot>;
+  createAgentShareInvite(): Promise<{ code: string; expiresAt: number }>;
+  acceptAgentShareInvite(code: string): Promise<{ hostDeviceId: string; hostName: string }>;
   listDshRemoteDevices(): Promise<DshRemoteDeviceInfo[]>;
   installAcpAdapter(): Promise<PluginStateSnapshot>;
   setSandboxFeatureEnabled(enabled: boolean): Promise<PluginStateSnapshot>;

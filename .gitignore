@@ -17,4 +17,5 @@ agent-remote/native/agent-credentials-napi/target/
 agent-remote/native/agent-credentials-napi/*.node
 agent-remote/native/agent-credentials-napi/*.napi
 
+/*.tgz
 dsh/*.tgz
