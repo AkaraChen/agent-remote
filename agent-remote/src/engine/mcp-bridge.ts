@@ -1,3 +1,5 @@
+import * as net from "node:net";
+import type { DshRoute } from "./dsh-mcp.ts";
 import * as crypto from "node:crypto";
 import * as http from "node:http";
 import type { Duplex } from "node:stream";
@@ -18,6 +20,7 @@ export type OpenReverseTunnelStreamFn = (
 
 export interface StartClientMcpBridgeOptions {
   /** Remote bind address registered by client's `tcpip-forward` (e.g. "127.0.0.1"). */
+  localTargets?: boolean;
   forwardBindAddr: string;
   /** Remote port allocated by server for client's `tcpip-forward`. */
   forwardBindPort: number;
@@ -30,6 +33,7 @@ export interface StartClientMcpBridgeOptions {
 }
 
 export interface ClientMcpBridge {
+  readonly dshRoutes: Map<string, DshRoute>;
   readonly port: number;
   readonly url: string;
   readonly token: string;
@@ -110,6 +114,7 @@ function tryParseToolCall(body: Buffer): {
 export async function startClientMcpBridge(
   options: StartClientMcpBridgeOptions,
 ): Promise<ClientMcpBridge> {
+  const dshRoutes = new Map<string, DshRoute>();
   const bridgeToken = `ar_mcp_${crypto.randomBytes(24).toString("hex")}`;
   let activeAbortController = new AbortController();
   const activeStreams = new Set<Duplex>();
@@ -131,6 +136,11 @@ export async function startClientMcpBridge(
         return;
       }
 
+      const dsh = dshRoutes.get(req.url ?? "");
+      if (!dsh && req.url !== "/mcp") {
+        res.writeHead(404).end();
+        return;
+      }
       let body: Buffer;
       try {
         body = await readRequestBody(req);
@@ -147,7 +157,7 @@ export async function startClientMcpBridge(
       const signal = activeAbortController.signal;
 
       // Intercept destructive tools/call before touching the SSH tunnel.
-      if (req.method === "POST" && options.authorizeToolCall) {
+      if (!dsh && req.method === "POST" && options.authorizeToolCall) {
         const toolCall = tryParseToolCall(body);
         if (toolCall) {
           const readOnly = !isDestructiveWorkspaceTool(toolCall.toolName);
@@ -200,7 +210,7 @@ export async function startClientMcpBridge(
       try {
         tunnelStream = await options.openReverseStream(
           options.forwardBindAddr,
-          options.forwardBindPort,
+          dsh && options.localTargets ? dsh.port : options.forwardBindPort,
         );
       } catch (err) {
         res.writeHead(502, { "content-type": "application/json" });
@@ -220,7 +230,7 @@ export async function startClientMcpBridge(
       const forwardHeaders: http.OutgoingHttpHeaders = {};
       for (const [key, value] of Object.entries(req.headers)) {
         const lower = key.toLowerCase();
-        if (lower === "host" || lower === "authorization" || lower === "connection") {
+        if (lower === "host" || lower === "authorization" || lower === "connection" || lower === "transfer-encoding") {
           continue;
         }
         if (value !== undefined) {
@@ -228,7 +238,8 @@ export async function startClientMcpBridge(
         }
       }
       forwardHeaders.host = "127.0.0.1";
-      forwardHeaders.authorization = `Bearer ${options.clientMcpToken}`;
+      if (dsh && options.localTargets) forwardHeaders.host = `127.0.0.1:${dsh.port}`;
+      else forwardHeaders.authorization = `Bearer ${options.clientMcpToken}`;
       forwardHeaders.connection = "close";
       if (body.byteLength > 0) {
         forwardHeaders["content-length"] = String(body.byteLength);
@@ -237,7 +248,7 @@ export async function startClientMcpBridge(
       const upstreamReq = http.request(
         {
           method: req.method ?? "POST",
-          path: req.url ?? "/mcp",
+          path: dsh && options.localTargets ? dsh.path : req.url ?? "/mcp",
           headers: forwardHeaders,
           createConnection: () => tunnelStream as unknown as import("node:net").Socket,
         },
@@ -294,6 +305,7 @@ export async function startClientMcpBridge(
   }
 
   return {
+    dshRoutes,
     port: addr.port,
     url: `http://127.0.0.1:${addr.port}/mcp`,
     token: bridgeToken,
@@ -326,4 +338,19 @@ export async function startClientMcpBridge(
       });
     },
   };
+}
+
+// Only the client-side listener resolves registered routes to local ports.
+// The gateway forwards the opaque route over its existing workspace tunnel.
+export function startLocalMcpRouter(port: number, token: string) {
+  return startClientMcpBridge({
+    localTargets: true,
+    forwardBindAddr: "127.0.0.1",
+    forwardBindPort: port,
+    clientMcpToken: token,
+    openReverseStream: (host, target) => new Promise((resolve, reject) => {
+      const socket = net.connect({ host, port: target }, () => resolve(socket));
+      socket.once("error", reject);
+    }),
+  });
 }

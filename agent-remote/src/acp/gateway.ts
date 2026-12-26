@@ -1,3 +1,5 @@
+import { dshRoutes } from "../engine/dsh-mcp.ts";
+import { startLocalMcpRouter } from "../engine/mcp-bridge.ts";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -636,6 +638,7 @@ export async function serveAcpOverChannel(
       runtime: admission.runtime,
       installation: managed.effectiveInstallation,
       mcpEndpoint: managed.mcpEndpoint,
+      dshRoutes: [...(managed.clientMcpBridge?.dshRoutes.values() ?? [])],
       tokenFileDir: managed.sessionTempDir,
       env: managed.extraEnv,
       model,
@@ -766,6 +769,11 @@ export async function serveAcpOverChannel(
         };
         const localUrlPort = new URL(sandboxMcpServer.server.url).port;
         mcpPortForRelay = localUrlPort ? Number(localUrlPort) : undefined;
+        if (isDshClient && mcpPortForRelay) {
+          clientMcpBridge = await startLocalMcpRouter(mcpPortForRelay, localToken);
+          mcpEndpoint = { url: clientMcpBridge.url, token: clientMcpBridge.token };
+          mcpPortForRelay = clientMcpBridge.port;
+        }
       } else {
         // NEVER pass the client's remote filesystem path as the server-side OAR cwd:
         // cross-machine paths don't exist on the server (ENOENT) and colliding paths
@@ -911,6 +919,17 @@ export async function serveAcpOverChannel(
       },
     };
   };
+
+  function syncDshServers(managed: ActiveManagedSession, servers: unknown) {
+    const routes = managed.clientMcpBridge?.dshRoutes;
+    if (!isDshClient || !routes || servers === undefined) return;
+    const next = dshRoutes(servers);
+    if (routes.size === next.length && next.every(item => routes.get(item.route)?.name === item.name)) return;
+    routes.clear();
+    for (const target of next) routes.set(target.route, target);
+    // Runtime MCP options are fixed at open. Reopen on the next prompt.
+    managed.oarDirty = true;
+  }
 
   const prepareManagedSession = async (params: {
     sessionId: string;
@@ -1128,7 +1147,7 @@ export async function serveAcpOverChannel(
       });
 
       try {
-        await prepareManagedSession({
+        const managed = await prepareManagedSession({
           sessionId,
           sessionCwd,
           selectedTools: initialTools,
@@ -1139,6 +1158,7 @@ export async function serveAcpOverChannel(
           hasCompletedTurn: false,
           initialNextSeq: 0,
         });
+        syncDshServers(managed, params.mcpServers);
 
         return {
           sessionId,
@@ -1185,6 +1205,7 @@ export async function serveAcpOverChannel(
         selectedModel: config.selectedModel, selectedEffort: config.selectedEffort,
         hasCompletedTurn: true, initialNextSeq,
       });
+      syncDshServers(managed, params.mcpServers);
       try {
         let child: OarSession | undefined;
         if (nativeFork && nativeId) {
@@ -1197,6 +1218,7 @@ export async function serveAcpOverChannel(
               ...buildOarSessionOptions({
                 cwd: managed.workspaceRoot, runtime: admission.runtime,
                 installation: managed.effectiveInstallation, mcpEndpoint: managed.mcpEndpoint,
+                dshRoutes: [...(managed.clientMcpBridge?.dshRoutes.values() ?? [])],
                 tokenFileDir: managed.sessionTempDir, env: managed.extraEnv,
                 model: effective.model, effort: effective.effort, resumeNativeSessionId: nativeId,
               }),
@@ -1616,6 +1638,7 @@ export async function serveAcpOverChannel(
         });
         configOptions = builtConfig.configOptions;
       }
+      syncDshServers(managed, params.mcpServers);
 
       return configOptions ? { configOptions } : {};
     });
